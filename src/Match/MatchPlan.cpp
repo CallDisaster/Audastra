@@ -1,5 +1,7 @@
 #include "War3MapCore/Match/MatchPlan.h"
 
+#include "War3MapCore/Hash.h"
+
 #include <windows.h>
 #include <dxgi1_4.h>
 #include <shellscalingapi.h>
@@ -104,6 +106,19 @@ std::vector<std::string> PlayerNames(std::string_view author, const std::vector<
         names.push_back(i == main && !own.empty() ? own : numbered == own ? plain : std::move(numbered));
     }
     return names;
+}
+std::vector<std::string> MemberNames(const std::vector<std::string>& names) {
+    std::vector<std::string> result;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        const auto wanted = UsableName(names[i]) ? names[i] : "玩家" + std::to_string(i + 1);
+        std::string name(Head(wanted, kMaximumName));
+        for (std::size_t number = 2; std::ranges::find(result, name) != result.end(); ++number) {
+            const auto text = std::to_string(number);
+            name = std::string(Head(wanted, kMaximumName - text.size())) + text;
+        }
+        result.push_back(std::move(name));
+    }
+    return result;
 }
 std::string LanPlayerName() {
     // 游戏按字节存 UTF-8，要用同一个 ANSI 接口读回来。
@@ -211,25 +226,32 @@ bool HasWarVK(const std::filesystem::path& gameRoot) {
     return VerQueryValueW(info.data(), key.data(), reinterpret_cast<void**>(const_cast<wchar_t**>(&product)), &length) && length && std::wstring_view(product) == L"WarVK";
 }
 
+Result<MatchMap> ReadSeatedMap(const std::filesystem::path& map, const std::filesystem::path& gameRoot, const std::vector<SeatChoice>& choices, const std::vector<Seat>& offered) {
+    auto read = ReadMatchMap(map, gameRoot);
+    if (!read.Succeeded()) return read;
+    auto& seats = read.value->table.seats;
+    if (!Fits(read.value->table, choices) || (!offered.empty() && offered != seats))
+        return Result<MatchMap>::Failure("Map.Match", "MATCH_SEATS_CHANGED", "地图的玩家设置和刚才选座位时不一样了，请重新选一次。");
+    for (std::size_t i = 0; i < seats.size(); ++i) {
+        seats[i].computer = choices[i].use == SeatUse::Computer;
+        seats[i].skill = choices[i].skill;
+        if (choices[i].race) seats[i].race = choices[i].race | 0x40;
+    }
+    return read;
+}
+
 Result<LocalMatch> OpenLocalMatch(const LocalMatchRequest& request) {
-    auto map = ReadMatchMap(request.map, request.gameRoot);
+    auto map = ReadSeatedMap(request.map, request.gameRoot, request.choices, request.offered);
     if (!map.Succeeded()) return {std::nullopt, std::move(map.diagnostics)};
     auto table = std::move(map.value->table);
-    if (!Fits(table, request.choices) || (!request.offered.empty() && request.offered != table.seats))
-        return Result<LocalMatch>::Failure("Map.Match", "MATCH_SEATS_CHANGED", "地图的玩家设置和刚才选座位时不一样了，请重新选一次。");
     LocalMatch match;
     MatchServer::Setup setup;
     std::size_t main = 0;
     for (std::size_t i = 0; i < table.seats.size(); ++i) {
-        auto& seat = table.seats[i];
-        const auto& choice = request.choices[i];
-        seat.computer = choice.use == SeatUse::Computer;
-        seat.skill = choice.skill;
-        if (choice.race) seat.race = choice.race | 0x40;
-        if (choice.use != SeatUse::Window) continue;
+        if (request.choices[i].use != SeatUse::Window) continue;
         if (i == request.main) main = match.colours.size();
         setup.game.seats.push_back(i);
-        match.colours.push_back(seat.colour);
+        match.colours.push_back(table.seats[i].colour);
     }
     std::random_device random;
     setup.game.mapPath = request.gamePath;

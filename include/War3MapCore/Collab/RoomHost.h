@@ -1,6 +1,7 @@
 #pragma once
 
-#include "War3MapCore/Collab/FileBlocks.h"
+#include "War3MapCore/Collab/BlockFeed.h"
+#include "War3MapCore/Collab/RoomMatchHost.h"
 #include "War3MapCore/Collab/RoomProtocol.h"
 
 #include <deque>
@@ -57,7 +58,7 @@ public:
     void Remove(std::uint32_t member, std::int64_t nowMs); // 请出房间，凭证作废
     void Close();
 
-    [[nodiscard]] std::vector<Outgoing> TakeOutgoing() { return std::exchange(outgoing_, {}); }
+    [[nodiscard]] std::vector<Outgoing> TakeOutgoing();
     [[nodiscard]] std::vector<Request> TakeRequests() { return std::exchange(requests_, {}); }
     [[nodiscard]] std::vector<Connection> TakeDropped() { return std::exchange(dropped_, {}); } // 发完最后一条后断开
     [[nodiscard]] std::vector<ChatEntry> TakeNewChat() { return std::exchange(newChat_, {}); }  // 供落盘
@@ -67,11 +68,12 @@ public:
     [[nodiscard]] const std::vector<RoomChannel>& Channels() const noexcept { return channels_; }
     [[nodiscard]] std::vector<RoomMember> Members() const;
     [[nodiscard]] bool Admitted(Connection connection) const { const auto link = links_.find(connection); return link != links_.end() && link->second.member; }
+    [[nodiscard]] RoomMatchHost& Matches() noexcept { return match_; } // 一起测试
     // 正在发文件的连接还想要更多数据：每次给出一小段，直到没有为止。调用方按发送缓冲的余量调用，不会一次塞满内存。
+    // 有人在一起测试的时候先不发，免得游戏跟着卡。
     [[nodiscard]] std::optional<Outgoing> NextFileData(Connection connection);
 
 private:
-    struct FileFeed;
     struct Member {
         RoomMember info;
         std::string token; // 本人出示过才有
@@ -91,7 +93,7 @@ private:
         std::uint32_t member = 0;       // 0：还没进来
         std::optional<HelloMessage> hello;
         bool live = false;              // 已经拿过清单，之后的修改要逐条送
-        std::shared_ptr<FileFeed> feed; // 正在给他发的那份文件；房主换了新文件时这一份照样发完
+        std::shared_ptr<BlockFeed> feed; // 正在给他发的那份文件；房主换了新文件时这一份照样发完
     };
     template <class T> void Send(Connection to, const T& message) { outgoing_.push_back({to, std::make_shared<const std::string>(PackMessage(message)), true, WayOf(message)}); }
     template <class T> [[nodiscard]] MessageWay WayOf(const T& message) const;
@@ -106,6 +108,7 @@ private:
     [[nodiscard]] bool EditChannel(EditChannelMessage message);
     void Ask(RoomTask& task, const EditTaskMessage& message, const RoomMember& member) const; // 请不到的人就不请
     void SendMembers(Connection fresh = 0);
+    [[nodiscard]] std::vector<RoomMatchHost::Person> People() const;
     void SendSuccession(Connection fresh = 0); // 变了才发；fresh 是刚进来的，总要给他
     [[nodiscard]] std::map<std::uint32_t, Member>::iterator Known(const std::string& token);
     [[nodiscard]] std::uint64_t LastChat() const noexcept { return chat_.empty() ? 0 : chat_.back().number; }
@@ -146,6 +149,7 @@ private:
     bool leaked_ = false;
     std::map<std::uint64_t, int> declined_; // 问过来的别的房主，该我们过去却几次都没过去
     bool open_ = false, taken_ = false; // taken_：刚接手，自己还没进来
+    RoomMatchHost match_;
 };
 
 } // namespace War3Map::Collab

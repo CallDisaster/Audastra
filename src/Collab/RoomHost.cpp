@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <fstream>
 #include <set>
 #include <tuple>
 #include <type_traits>
@@ -34,12 +33,6 @@ void Unask(RoomTask& task) {
     task.askedName.clear(); task.askerName.clear();
 }
 } // namespace
-
-struct RoomHost::FileFeed {
-    std::shared_ptr<const FileSignature> signature;
-    std::ifstream input;
-    std::deque<BlockRange> ranges;
-};
 
 RoomHost::RoomHost(std::string roomKey, std::string version) : roomKey_(std::move(roomKey)), version_(std::move(version)) {}
 RoomHost::~RoomHost() = default;
@@ -267,6 +260,7 @@ void RoomHost::Admit(Connection connection, std::int64_t nowMs, RoomRights right
     Send(connection, ChannelsMessage{channels_});
     for (const auto& [other, info] : members_)
         for (const auto& [agent, presence] : info.presence) Send(connection, PresenceMessage{other, agent, presence});
+    match_.Arrived(id);
     const bool expected = std::exchange(member.expected, false);
     if (link.own ? std::exchange(taken_, false) : !stayed && !expected)
         Say({0, 0, false, hello.profile.name, std::string(kRoomChannels[0]), link.own ? "host" : "joined", {}, nowMs});
@@ -285,6 +279,24 @@ void RoomHost::Hear(Connection connection, Member& member, std::uint64_t number)
 void RoomHost::SendMembers(Connection fresh) {
     Broadcast(MembersMessage{Members()});
     SendSuccession(fresh);
+    match_.Meet(People());
+}
+
+std::vector<RoomMatchHost::Person> RoomHost::People() const {
+    std::vector<RoomMatchHost::Person> people;
+    for (const auto& [id, member] : members_) {
+        const auto link = links_.find(member.connection);
+        const bool able = link != links_.end() && link->second.hello && HasAbility(link->second.hello->version, kMatchAbility);
+        people.push_back({id, member.info.profile.name, member.info.online && able, member.info.host});
+    }
+    return people;
+}
+
+std::vector<RoomHost::Outgoing> RoomHost::TakeOutgoing() {
+    for (auto& out : match_.TakeOutgoing())
+        if (const auto member = members_.find(out.to); member != members_.end() && member->second.connection)
+            outgoing_.push_back({member->second.connection, std::make_shared<const std::string>(std::move(out.message)), true, out.way});
+    return std::exchange(outgoing_, {});
 }
 
 void RoomHost::SendSuccession(Connection fresh) {
@@ -442,6 +454,7 @@ void RoomHost::Remove(std::uint32_t id, std::int64_t nowMs) {
     member->second.key = DigestOf(NewToken()); // 旧凭证作废，再来要重新等批准
     member->second.places = {};
     Distrust(member->second);
+    match_.Gone(id);
     if (const auto connection = member->second.connection) {
         Send(connection, ClosedMessage{});
         Disconnected(connection, nowMs);
@@ -481,31 +494,25 @@ void RoomHost::SendFileInfo(Connection connection) {
     if (link == links_.end()) return;
     if (!signature_ && unreadable_) { Send(connection, NoFileMessage{}); return; }
     if (!signature_) { waitingForFile_.push_back(connection); return; }
-    auto feed = std::make_shared<FileFeed>();
-    feed->signature = signature_;
-    feed->input.open(base_.file, std::ios::binary);
-    link->second.feed = std::move(feed);
+    link->second.feed = std::make_shared<BlockFeed>(signature_, base_.file);
     Send(connection, FileInfoMessage{base_.map, signature_->blockSize, signature_->EncodeBlocks()});
 }
 
 std::optional<RoomHost::Outgoing> RoomHost::NextFileData(Connection connection) {
     const auto link = links_.find(connection);
-    if (link == links_.end() || !link->second.feed) return std::nullopt;
-    auto& feed = *link->second.feed;
-    if (feed.ranges.empty()) return std::nullopt;
-    auto& range = feed.ranges.front();
-    FileDataMessage message{feed.signature->sha256, range.first, {}};
-    message.bytes.resize(feed.signature->BlockBytes(range.first));
-    feed.input.clear();
-    feed.input.seekg(static_cast<std::streamoff>(static_cast<std::uint64_t>(range.first) * feed.signature->blockSize));
-    if (!feed.input.read(message.bytes.data(), static_cast<std::streamsize>(message.bytes.size()))) { // 副本被人动过
-        link->second.feed.reset();
+    if (link == links_.end() || match_.Playing()) return std::nullopt;
+    // 地图本身已经压缩过，不再压一遍。
+    if (auto block = match_.NextBlock(link->second.member)) return Outgoing{connection, std::make_shared<const std::string>(std::move(block->message)), false, block->way};
+    auto& feed = link->second.feed;
+    if (!feed || !feed->Waiting()) return std::nullopt;
+    auto block = feed->Next();
+    if (!block) { // 副本被人动过
+        feed.reset();
         Send(connection, NoFileMessage{});
         return std::nullopt;
     }
-    ++range.first;
-    if (!--range.count) feed.ranges.pop_front();
-    return Outgoing{connection, std::make_shared<const std::string>(PackMessage(message)), false, WayOf(message)}; // 地图本身已经压缩过
+    const FileDataMessage message{feed->Signature().sha256, block->index, std::move(block->bytes)};
+    return Outgoing{connection, std::make_shared<const std::string>(PackMessage(message)), false, WayOf(message)};
 }
 
 bool RoomHost::Received(Connection connection, std::string_view bytes, std::int64_t nowMs) {
@@ -541,6 +548,7 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
     }
     auto* member = MemberOf(connection);
     if (!member) return *type == RoomMessage::Leave || *type == RoomMessage::SetPresence; // 光标位置走另一路，可能比他进门先到
+    if (RoomMatchHost::Mine(*type)) return match_.Received(link.member, bytes, nowMs);
 
     switch (*type) {
     case RoomMessage::Submit: {
@@ -619,16 +627,8 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
     case RoomMessage::WantBlocks: {
         auto message = UnpackMessage<WantBlocksMessage>(bytes);
         if (!message || !link.feed) return false;
-        if (message->sha256 != link.feed->signature->sha256) { SendFileInfo(connection); return true; }
-        // 每次都是还缺的全部，从前往后不重叠；新的请求代替旧的。
-        const auto blocks = link.feed->signature->blocks.size();
-        std::size_t next = 0;
-        for (const auto& range : message->ranges) {
-            if (!range.count || range.first < next || range.first >= blocks || range.count > blocks - range.first) return false;
-            next = std::size_t{range.first} + range.count;
-        }
-        link.feed->ranges.assign(message->ranges.begin(), message->ranges.end());
-        return true;
+        if (message->sha256 != link.feed->Signature().sha256) { SendFileInfo(connection); return true; }
+        return link.feed->Want(message->ranges);
     }
     case RoomMessage::WantSnapshot: {
         const auto message = UnpackMessage<WantSnapshotMessage>(bytes);
@@ -656,6 +656,7 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
     }
     case RoomMessage::Leave:
         member->places = {}; // 他是自己走的，不用再去找他
+        match_.Gone(link.member);
         Disconnected(connection, nowMs);
         dropped_.push_back(connection);
         return true;

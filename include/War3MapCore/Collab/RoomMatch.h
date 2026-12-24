@@ -1,0 +1,176 @@
+#pragma once
+
+#include "War3MapCore/Collab/ByteStream.h"
+#include "War3MapCore/Collab/RoomProtocol.h"
+#include "War3MapCore/Match/GameHost.h"
+#include "War3MapCore/Match/GameIdentity.h"
+#include "War3MapCore/Match/MatchPlan.h"
+
+// 一起测试：房间里的几个人打一局，试现在这张地图。谁都能发起，被请到的人自己点同意才算参加，只对这一局、这一份地图有效。
+// 发起的人把地图做好，经房主转给同意的人；对局的主机开在房主的编辑器里，各人的魔兽只连自己电脑上的编辑器，
+// 说的话走房间的连接，不另外开端口。房主走了，这一局就结束。
+namespace War3Map::Collab {
+
+struct MatchPlayer { // 请来的一个人，发起的人自己也在里面
+    enum class State : std::uint8_t {
+        Asked,    // 还没回答
+        Declined, // 不参加
+        Fetching, // 同意了，正在取地图
+        Ready,    // 地图到了，随时能开始
+        Unable,   // 来不了，原因在 note 里
+        Playing,  // 开打的时候他在里面
+        Missed,   // 开打的时候他还没准备好
+    };
+    std::uint32_t member = 0;
+    std::uint8_t seat = 0; // 坐 Table::seats 的哪一格
+    State state = State::Asked;
+    std::uint8_t percent = 0; // 地图取了多少
+    bool differs = false;     // 他的 war3patch.mpq 和发起的人的不是同一份，参加计算的资料一样
+    std::string note;
+    static void Fields(auto& self, auto& archive) { archive(self.member, self.seat, self.state, self.percent, self.differs, self.note); }
+    bool operator==(const MatchPlayer&) const = default;
+    static constexpr std::size_t kMaximumNote = 480;
+};
+struct MatchTerms { // 打的是哪张图、谁坐哪里
+    enum class Lua : std::uint8_t { // 地图里的 Lua 用哪个环境跑。各人要一样，不然各算各的
+        Owned, // 没有 Lua，或者手写的 Lua 用编辑器自带的环境
+        Ydwe,  // 手写的 Lua 用 YDWE 的引擎
+        Whole, // 整张图是编辑器生成的 Lua
+    };
+    MapFile map; // 测试用的那一份，不是房间对齐用的那一份
+    Match::GameIdentity game; // 发起的人用的游戏
+    Match::MapCheck check;
+    Match::Table table; // 电脑的位子也定好了；没给人也不是电脑的空着
+    std::vector<MatchPlayer> players; // 按座位的先后
+    Lua lua = Lua::Owned;
+    static void Fields(auto& self, auto& archive) {
+        archive(self.map, self.game.version, self.game.library, self.game.patch, self.game.tables, self.check.size, self.check.crc, self.check.hash, self.check.sha1);
+        archive(self.table.layout, self.table.width, self.table.height);
+        SeatFields(self.table.seats, archive);
+        archive(self.players, self.lua);
+    }
+    [[nodiscard]] const MatchPlayer* Find(std::uint32_t member) const {
+        const auto found = std::ranges::find(players, member, &MatchPlayer::member);
+        return found == players.end() ? nullptr : &*found;
+    }
+    [[nodiscard]] bool Reasonable() const; // 每个数都在游戏和编辑器认得的范围里，一个人只坐一格
+    [[nodiscard]] bool SameMatch(const MatchTerms& other) const; // 除了各人到了哪一步，全都一样
+
+private:
+    template <class Seats> static void SeatFields(Seats& seats, MessageWriter& archive) {
+        archive.out.Number(seats.size());
+        for (const auto& seat : seats) archive(seat.colour, seat.team, seat.race, seat.computer, seat.skill);
+    }
+    template <class Seats> static void SeatFields(Seats& seats, MessageReader& archive) {
+        seats.clear();
+        for (auto count = archive.in.Count(5); count && archive.in.Ok(); --count) {
+            auto& seat = seats.emplace_back();
+            archive(seat.colour, seat.team, seat.race, seat.computer, seat.skill);
+        }
+    }
+};
+struct RoomMatch : MatchTerms {
+    enum class Stage : std::uint8_t { None, Asking, Playing, Over };
+    enum class Ending : std::uint8_t {
+        Played,  // 大家都打完走了，各人的游戏停在哪里就在哪里
+        Stopped, // 发起的人或者房主结束的，见 endedBy
+        Failed,  // 打不成，原因在 note 里
+    };
+    std::uint64_t id = 0; // 每次发起换一个；0：从来没有过
+    Stage stage = Stage::None;
+    std::uint32_t starter = 0;
+    Ending ending = Ending::Played; // stage 为 Over 时才有意义
+    std::uint32_t endedBy = 0;
+    std::string note;
+    static void Fields(auto& self, auto& archive) {
+        MatchTerms::Fields(self, archive);
+        archive(self.id, self.stage, self.starter, self.ending, self.endedBy, self.note);
+    }
+    [[nodiscard]] bool Going() const noexcept { return stage == Stage::Asking || stage == Stage::Playing; }
+};
+// 测试地图放在这个人的游戏目录里的哪里：Maps\Audastra\<16 位十六进制>\test.w3x。各人的不一样，两个编辑器用着同一个游戏目录时也放得下。
+[[nodiscard]] std::string MatchFolder(const RoomMatch& match, std::uint32_t member);
+[[nodiscard]] std::string MatchGamePath(const RoomMatch& match, std::uint32_t member);
+// 来不了、打不成的原因房间里的人都看得到：本机的路径只留文件名，文件夹里常有用户名。
+[[nodiscard]] std::string WithoutFolders(std::string_view text);
+// 告诉自己电脑上的魔兽“局域网里有这一局”；key、port 见 MatchGoMessage。
+[[nodiscard]] std::string MatchAnnouncement(const RoomMatch& match, std::uint32_t member, std::uint32_t key, std::uint16_t port);
+
+// ---- 房主 → 来宾 ----
+struct MatchMessage { // 有变化就整份发一次。刚进来时也发，来宾由此知道房主会这个
+    static constexpr auto kType = RoomMessage::Match;
+    RoomMatch match;
+    std::vector<std::uint32_t> able; // 现在能请的人
+    static void Fields(auto& self, auto& archive) { archive(self.match, self.able); }
+};
+struct MatchNewsRow : Match::GameHost::News { // player 和 sides 里是 MatchTerms::players 的下标
+    static void Fields(auto& self, auto& archive) { archive(self.kind, self.player, self.reason, self.at, self.sides); }
+};
+struct MatchNewsMessage { // 主机那边发生的事，只给参加的人
+    static constexpr auto kType = RoomMessage::MatchNews;
+    std::uint64_t id = 0;
+    std::uint32_t first = 0; // rows 从第几条起；重新连上时从头再给一遍
+    std::vector<MatchNewsRow> rows;
+    Match::GameHost::Tally tally;
+    static void Fields(auto& self, auto& archive) { archive(self.id, self.first, self.rows, self.tally.steps, self.tally.compared, self.tally.apart, self.tally.last); }
+    static constexpr std::size_t kMaximumRows = 1000;
+};
+struct MatchGoMessage { // 可以开游戏了
+    static constexpr auto kType = RoomMessage::MatchGo;
+    std::uint64_t id = 0;
+    std::uint32_t key = 0;  // 他的魔兽进来时说的暗号
+    std::string name;       // 在游戏里叫什么，大家都不一样
+    std::uint16_t port = 0; // 本机的哪个端口。来宾的由他自己的编辑器开了门再填
+    static void Fields(auto& self, auto& archive) { archive(self.id, self.key, self.name, self.port); }
+};
+
+// ---- 来宾 → 房主 ----
+struct OfferMatchMessage {
+    static constexpr auto kType = RoomMessage::OfferMatch;
+    MatchTerms terms;
+    std::uint32_t blockSize = 0; // 地图各块的指纹，见 FileSignature
+    std::string signature;
+    static void Fields(auto& self, auto& archive) { archive(self.terms, self.blockSize, self.signature); }
+};
+struct AnswerMatchMessage {
+    static constexpr auto kType = RoomMessage::AnswerMatch;
+    std::uint64_t id = 0;
+    std::string sha256; // 答应的是哪一份地图
+    bool agree = false;
+    static void Fields(auto& self, auto& archive) { archive(self.id, self.sha256, self.agree); }
+};
+struct ReportMatchMessage { // 同意以后自己这边的进展：只有 Fetching、Ready、Unable。开打以后只有 Unable：他的游戏没能打开
+    static constexpr auto kType = RoomMessage::ReportMatch;
+    std::uint64_t id = 0;
+    MatchPlayer::State state = MatchPlayer::State::Fetching;
+    std::uint8_t percent = 0;
+    bool differs = false;
+    std::string note;
+    static void Fields(auto& self, auto& archive) { archive(self.id, self.state, self.percent, self.differs, self.note); }
+};
+struct ActMatchMessage { // 发起的人和房主才能说
+    static constexpr auto kType = RoomMessage::ActMatch;
+    enum class Action : std::uint8_t { Start, Stop }; // Start：不等没来的，准备好了的先开始。人都答应了、游戏还没都进来时也用它
+    std::uint64_t id = 0;
+    Action action = Action::Stop;
+    static void Fields(auto& self, auto& archive) { archive(self.id, self.action); }
+};
+
+// ---- 游戏和主机之间说的话。说完了就是那一头断开了 ----
+template <RoomMessage Type> struct MatchBytesMessage {
+    static constexpr auto kType = Type;
+    std::uint64_t id = 0;
+    ByteStream::Part part;
+    static void Fields(auto& self, auto& archive) { archive(self.id, self.part); }
+};
+using MatchPlayMessage = MatchBytesMessage<RoomMessage::MatchPlay>;
+using MatchDataMessage = MatchBytesMessage<RoomMessage::MatchData>;
+// 地图：发起的人 → 房主 → 同意的人。
+struct WantMatchFileMessage { static constexpr auto kType = RoomMessage::WantMatchFile; static void Fields(auto&, auto&) {} };
+using MatchFileMessage = FileInfoOf<RoomMessage::MatchFile>;
+using WantMatchBlocksMessage = WantBlocksOf<RoomMessage::WantMatchBlocks>;
+using MatchBlockMessage = FileDataOf<RoomMessage::MatchBlock>;
+using AskMatchBlocksMessage = WantBlocksOf<RoomMessage::AskMatchBlocks>;
+using GiveMatchBlockMessage = FileDataOf<RoomMessage::GiveMatchBlock>;
+
+} // namespace War3Map::Collab

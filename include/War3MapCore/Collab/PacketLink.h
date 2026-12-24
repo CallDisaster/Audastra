@@ -21,7 +21,8 @@ struct PacketKeys {
 
 // 跑在 UDP 上的可靠连接。只处理字节和时间，不碰套接字，所以能在测试里接上模拟的坏网络。
 // 每个包单独加密、单独编号，编号从不重用；丢了哪个包，就把里面的内容装进新的包再发，别的包不用跟着等。
-//   · 两条各自有序的通道：Talk 放修改和聊天，Bulk 放地图数据。有 Talk 要发时 Bulk 让路。
+//   · 三条各自有序的通道：Game 放一起测试时的游戏数据，Talk 放修改和聊天，Bulk 放地图数据。排在前面的有话要发时，后面的让路。
+//     0.8.0 认不得 Game，收到就断开：只能发给说过自己会的人，见 RoomProtocol 的 kMatchAbility。
 //   · 光标位置这类只有最新一份有用的内容走 SendLatest：旧的还没发出去就直接换掉。
 //   · 发多快见 PacketPace：照着量到的送达速度发，不会因为随机丢包就慢下来，也不把路由器的缓冲塞满。
 //   · 丢包的网络上，刚发出的几条小消息会很快再发一份，不等确认说丢了才补。
@@ -33,7 +34,7 @@ public:
     static constexpr std::size_t kWindowBytes = 8u * 1024 * 1024; // 一条通道最多有这么多还没确认
     static constexpr std::size_t kMaximumSlots = 256;
 
-    enum class Lane : std::uint8_t { Talk, Bulk };
+    enum class Lane : std::uint8_t { Talk, Bulk, Game };
     enum class Got : std::uint8_t { Nothing, Late, Newest }; // 不是给这条连接的，或者收过了；迟到的；比收到过的都新
     struct Health {
         Time rtt = 0, shortest = 0; // 平滑后的往返时间；最近最短的一次。还没量到时为 0

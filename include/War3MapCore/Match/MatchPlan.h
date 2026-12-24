@@ -29,6 +29,9 @@ struct SeatChoice {
 // 至少开一个窗口；地图定死的（电脑的位子、种族）没有被改掉。
 [[nodiscard]] bool Fits(const Table& table, const std::vector<SeatChoice>& choices);
 [[nodiscard]] std::size_t WindowsIn(const std::vector<SeatChoice>& choices);
+// 读测试副本，位子照选好的坐：哪些给电脑、水平、种族。和选的时候对不上时失败。
+// offered 是选的时候看到的位子：地图里的和它不一样就不算数，免得坐到别人的位子上；空的不核对。
+[[nodiscard]] Result<MatchMap> ReadSeatedMap(const std::filesystem::path& map, const std::filesystem::path& gameRoot, const std::vector<SeatChoice>& choices, const std::vector<Seat>& offered);
 // 写成一行：w 窗口，c0 c1 c2 简单、中等、疯狂的电脑，- 空着；后面可以跟 :h :o :n :u :r 指定种族；用逗号隔开。
 [[nodiscard]] std::string WriteChoices(const std::vector<SeatChoice>& choices);
 [[nodiscard]] std::optional<std::vector<SeatChoice>> ReadChoices(std::string_view text);
@@ -37,6 +40,8 @@ struct SeatChoice {
 [[nodiscard]] std::string SeatTitle(std::uint8_t colour);
 // 每个窗口的玩家名：主窗口（colours 里的第 main 个）是作者自己的，其余在后面加上玩家编号；都不超过游戏允许的长度。
 [[nodiscard]] std::vector<std::string> PlayerNames(std::string_view author, const std::vector<std::uint8_t>& colours, std::size_t main);
+// 房间里几个人一起打时各叫什么：用他们在房间里的名字，太长的截短，重名的在后面加数字。
+[[nodiscard]] std::vector<std::string> MemberNames(const std::vector<std::string>& names);
 // 作者平时在局域网里用的名字；没有或者读不出来时为空。只读游戏的设置，不改。
 [[nodiscard]] std::string LanPlayerName();
 
@@ -68,7 +73,7 @@ struct LocalMatchRequest {
     std::string gamePath;            // 它在游戏目录里的位置，例如 Maps\Audastra\1234\test.w3x
     std::filesystem::path gameRoot;
     std::vector<SeatChoice> choices; // 与 Table::seats 同序
-    std::vector<Seat> offered;       // 选的时候看到的位子；测试副本里的和它不一样就不开局，免得坐到别人的位子上。空的不核对
+    std::vector<Seat> offered;       // 见 ReadSeatedMap
     std::size_t main = 0;            // 哪一格是主窗口：有声音，一直在最前，用作者自己的名字。不是窗口时用第一个窗口
     std::string author;              // 作者的名字
     std::vector<Area> areas;         // 每个窗口放在哪里，按座位的先后；少了的由游戏自己定

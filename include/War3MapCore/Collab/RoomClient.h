@@ -1,6 +1,7 @@
 #pragma once
 
 #include "War3MapCore/Collab/FileBlocks.h"
+#include "War3MapCore/Collab/RoomMatchClient.h"
 #include "War3MapCore/Collab/RoomProtocol.h"
 #include "War3MapCore/Collab/SharedWorkspace.h"
 
@@ -50,6 +51,9 @@ public:
     void SetProfile(MemberProfile profile);
     void SetPlaces(RoomPlaces places); // 本机当房主的话，别人到哪里找
 
+    [[nodiscard]] RoomMatchClient& Matches() noexcept { return match_; } // 一起测试
+    [[nodiscard]] const RoomMatchClient& Matches() const noexcept { return match_; }
+
     // 房主断了：谁接着开、到哪里找他。名单由房主给，断线以后就用最后收到的那一份。
     [[nodiscard]] const SuccessionMessage& Succession() const noexcept { return succession_; }
     [[nodiscard]] std::uint32_t HandedTo() const noexcept { return handedTo_; } // 房主让位给了谁；接上新房主以后为 0
@@ -58,7 +62,7 @@ public:
     [[nodiscard]] RoomInheritance Inherit() const; // MayTakeOver 时，交给本机新开的 RoomHost::TakeOver；之后把本机也接到它上面
     [[nodiscard]] MeetMessage Greeting() const; // 本机是房主：找到另一个房主时问他的话
 
-    [[nodiscard]] std::vector<std::string> TakeOutgoing() { return std::exchange(outgoing_, {}); }
+    [[nodiscard]] std::vector<std::string> TakeOutgoing();
     [[nodiscard]] Stage CurrentStage() const noexcept { return stage_; }
     [[nodiscard]] bool CanFlush() const noexcept { return stage_ == Stage::Live && !resumeUntil_; } // 断线接回来以后先补齐别人的修改
     [[nodiscard]] EndReason Reason() const noexcept { return reason_; }
@@ -84,7 +88,7 @@ public:
     [[nodiscard]] const std::map<PresenceKey, MemberPresence>& Presences() const noexcept { return presences_; }
 
     // 上次取走以来变过什么，界面据此刷新。
-    struct News { bool stage = false, members = false, presence = false, chat = false, tasks = false, channels = false, items = false, edits = false, succession = false; RoomRights withdrawn = 0; std::optional<std::uint64_t> chatCut; };
+    struct News { bool stage = false, members = false, presence = false, chat = false, tasks = false, channels = false, items = false, edits = false, succession = false, match = false; RoomRights withdrawn = 0; std::optional<std::uint64_t> chatCut; };
     // withdrawn：这几块里有修改作废了。chatCut：换了房主，第几条以后的聊天要重新收
     [[nodiscard]] News TakeNews() noexcept { return std::exchange(news_, {}); }
 
@@ -154,28 +158,31 @@ private:
     RoomPlaces ownPlaces_;
     SuccessionMessage succession_;
     std::optional<WillMessage> will_;
+    RoomMatchClient match_;
     std::uint32_t handedTo_ = 0;
     bool follows_ = false; // 让位的房主自己也跟过来
     std::vector<std::string> outgoing_;
     News news_;
 };
 
-// 下载房主的地图文件：先用本机旧文件拼，再要缺的块。会读写磁盘，放在后台线程用。
+// 从房主那里下载地图：先用本机旧文件拼，再要缺的块。会读写磁盘，放在后台线程用。
 class MapDownload final {
 public:
-    MapDownload(std::filesystem::path target, std::filesystem::path oldFile) : target_(std::move(target)), oldFile_(std::move(oldFile)) {}
-    // 开始时、每次重连后都发一次；房主回 FileInfo，之后只要还缺的块。
-    [[nodiscard]] static std::string Request() { return PackMessage(WantFileMessage{}); }
+    enum class Kind { Room, Match }; // 房间用来对齐的那份；一起测试用的那份
+    MapDownload(std::filesystem::path target, std::filesystem::path oldFile, Kind kind = Kind::Room) : target_(std::move(target)), oldFile_(std::move(oldFile)), kind_(kind) {}
+    // 开始时、每次重连后都发一次；房主先说有哪些块，之后只要还缺的。
+    [[nodiscard]] std::string Request() const { return kind_ == Kind::Match ? PackMessage(WantMatchFileMessage{}) : PackMessage(WantFileMessage{}); }
     struct Step { std::vector<std::string> send; bool done = false; std::vector<Diagnostic> failed; };
-    // 只处理 FileInfo、FileData 和 NoFile。
+    // 只处理 FileInfo、FileData 和 NoFile，或者 MatchFile 和 MatchBlock。
     [[nodiscard]] Step Received(std::string_view message, const KeepGoing& keepGoing = {});
     [[nodiscard]] const MapFile& Map() const noexcept { return map_; }
     [[nodiscard]] std::uint64_t MissingBytes() const noexcept { return missing_; }
     [[nodiscard]] std::uint64_t ReusedBytes() const noexcept { return assembly_ ? assembly_->ReusedBytes() : 0; }
 
 private:
-    [[nodiscard]] std::string WantMissing() const;
+    template <RoomMessage Info, RoomMessage Data, RoomMessage Want> [[nodiscard]] Step Take(std::string_view message, const KeepGoing& keepGoing);
     std::filesystem::path target_, oldFile_;
+    Kind kind_;
     MapFile map_;
     std::optional<FileAssembly> assembly_;
     std::uint64_t missing_ = 0;

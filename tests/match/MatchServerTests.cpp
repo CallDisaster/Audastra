@@ -84,6 +84,7 @@ void TestRoom() {
     std::vector<News> news;
     MatchServer::Setup setup;
     setup.game = SetupOf(3);
+    setup.members = {0, 0, 5};
     setup.changed = [&] { ++calls; };
     setup.toMember = [&](MatchServer::Member member, std::string bytes) { if (member == 5) door->FromHost(std::move(bytes)); };
     std::unique_ptr<MatchServer> server;
@@ -129,6 +130,7 @@ void TestRoom() {
     lines[2].socket = INVALID_SOCKET;
     lines[2].open = false;
     Require(Wait({&lines[0], &lines[1]}, [&] { return lines[0].game.left.contains(3); }), "nobody noticed he left");
+    server->FromMember(6, "nobody"); // 不在这一局里的人不理
     lines[0].game.Leave(7);
     Require(Wait({&lines[0], &lines[1]}, [&] { return lines[1].game.left.contains(1) && lines[0].game.bye && !lines[0].open; }), "leaving");
     server.reset(); // 这一局结束，剩下的也断开

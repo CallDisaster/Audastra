@@ -24,8 +24,11 @@ constexpr Time kIdle = 5000 * kMs;             // 没话说时隔这么久打个
 constexpr std::size_t kGotRanges = 64, kToldRanges = 32;
 constexpr std::uint64_t kEchoBytes = 6 * 1024; // 没确认的小消息不超过这么多时，才提前再发一份
 
-enum Frame : std::uint8_t { kAck = 1, kTalk = 2, kBulk = 3, kLatest = 4, kAsk = 5, kBye = 6 };
+enum Frame : std::uint8_t { kAck = 1, kTalk = 2, kBulk = 3, kLatest = 4, kAsk = 5, kBye = 6, kGame = 7 };
 enum MessageFlag : std::uint8_t { kPacked = 1, kOnlyLatest = 2 };
+constexpr std::size_t kLanes = 3, kNoLane = kLanes;
+// 这种内容属于哪条通道，次序同 PacketLink::Lane。
+constexpr std::size_t LaneOf(std::uint8_t kind) { return kind == kTalk ? 0 : kind == kBulk ? 1 : kind == kGame ? 2 : kNoLane; }
 
 unsigned char* Bytes(std::string& text) { return reinterpret_cast<unsigned char*>(text.data()); }
 const unsigned char* Bytes(std::string_view text) { return reinterpret_cast<const unsigned char*>(text.data()); }
@@ -102,6 +105,7 @@ struct Outgoing {
     }
     [[nodiscard]] std::uint64_t FreshEnd() const { return (std::min)(end, sure + PacketLink::kWindowBytes); }
     [[nodiscard]] bool HasFresh() const { return fresh < FreshEnd(); }
+    [[nodiscard]] bool HasAny() const { return !again.Empty() || HasFresh(); }
     [[nodiscard]] bool Done() const { return sure == end; }
     void Copy(std::uint64_t first, std::uint64_t last, std::string& out) const {
         auto part = std::prev(std::upper_bound(parts.begin(), parts.end(), first, [](std::uint64_t at, const Part& one) { return at < one.first; }));
@@ -154,7 +158,7 @@ struct PacketLink::State {
         std::vector<Piece> pieces;
     };
     struct Slot { std::uint64_t version = 0; PackedMessage message; bool waiting = false; };
-    struct Echo { std::uint64_t first = 0, last = 0; Time since = 0; int times = 0; };
+    struct Echo { std::size_t lane = 0; std::uint64_t first = 0, last = 0; Time since = 0; int times = 0; };
 
     PacketKeys keys;
     PacketPace pace;
@@ -166,12 +170,12 @@ struct PacketLink::State {
     std::uint64_t floor = 0; // 再早的已经不记得，一律当作收过了
     Time newestAt = 0, ackAt = kNever, ackAgainAt = kNever;
     int owed = 0;
-    Incoming incoming[2];
+    std::array<Incoming, kLanes> incoming;
     std::map<std::uint64_t, std::uint64_t> versions;
     // 发
     std::uint64_t next = 1, base = 1; // sent[i] 的编号是 base + i
     std::deque<Sent> sent;
-    Outgoing outgoing[2];
+    std::array<Outgoing, kLanes> outgoing;
     std::map<std::uint32_t, Slot> slots;
     std::multimap<Time, Echo> echoes; // 到时间还没确认就再发一份的小消息
     bool closing = false, byeWaiting = false;
@@ -232,10 +236,10 @@ struct PacketLink::State {
         if (kind != kAck) asks = true;
         switch (kind) {
         case kAck: return Told(in, now);
-        case kTalk: case kBulk: {
+        case kTalk: case kBulk: case kGame: {
             const auto first = in.Number();
             const auto bytes = in.Text(kPacketBytes);
-            return in.Ok() && Arrive(incoming[kind == kBulk], first, bytes, messages);
+            return in.Ok() && Arrive(incoming[LaneOf(kind)], first, bytes, messages);
         }
         case kLatest: {
             const auto slot = in.Number(), version = in.Number();
@@ -351,7 +355,7 @@ struct PacketLink::State {
         while (!sent.empty() && sent.front().fate != Fate::Flying && (sent.front().fate != Fate::Lost || now - sent.front().at > 3 * trip + kAckDelay)) { sent.pop_front(); ++base; }
     }
     void Arrived(const Piece& piece) {
-        if (piece.kind == kTalk || piece.kind == kBulk) outgoing[piece.kind == kBulk].Arrived(piece.first, piece.last);
+        if (const auto lane = LaneOf(piece.kind); lane != kNoLane) outgoing[lane].Arrived(piece.first, piece.last);
         else if (piece.kind == kBye) byeWaiting = false;
     }
 
@@ -370,7 +374,7 @@ struct PacketLink::State {
         if (echo.times < 8) echoes.emplace((std::max)(at, now + kMs), echo);
     }
     void Again(const Piece& piece) {
-        if (piece.kind == kTalk || piece.kind == kBulk) outgoing[piece.kind == kBulk].Repeat(piece.first, piece.last);
+        if (const auto lane = LaneOf(piece.kind); lane != kNoLane) outgoing[lane].Repeat(piece.first, piece.last);
         else if (piece.kind == kLatest) {
             const auto slot = slots.find(static_cast<std::uint32_t>(piece.first));
             if (slot != slots.end() && slot->second.version == piece.last) slot->second.waiting = true;
@@ -408,10 +412,11 @@ struct PacketLink::State {
         }
     }
     [[nodiscard]] bool ByeDue() const { return byeWaiting && outgoing[0].Done() && std::ranges::none_of(slots, [](const auto& slot) { return slot.second.waiting; }); }
-    [[nodiscard]] bool HasSmall() const { return !outgoing[0].again.Empty() || outgoing[0].HasFresh() || ByeDue() || std::ranges::any_of(slots, [](const auto& slot) { return slot.second.waiting; }); }
-    [[nodiscard]] bool HasBulk() const { return !outgoing[1].again.Empty() || outgoing[1].HasFresh(); }
+    [[nodiscard]] bool HasSmall() const { return outgoing[0].HasAny() || outgoing[2].HasAny() || ByeDue() || std::ranges::any_of(slots, [](const auto& slot) { return slot.second.waiting; }); }
+    [[nodiscard]] bool HasBulk() const { return outgoing[1].HasAny(); }
     void Fill(std::string& body, std::vector<Piece>& pieces, Frame kind, bool fresh, Time now) {
-        auto& lane = outgoing[kind == kBulk];
+        const auto number = LaneOf(kind);
+        auto& lane = outgoing[number];
         while (body.size() + 40 <= kBody && (fresh ? lane.HasFresh() : !lane.again.Empty())) {
             auto [first, last] = fresh ? std::pair(lane.fresh, lane.FreshEnd()) : lane.again.Front();
             ItemWriter head;
@@ -424,7 +429,7 @@ struct PacketLink::State {
             pieces.push_back({kind, first, last});
             if (!fresh) { lane.again.Remove(first, last); continue; }
             lane.fresh = last;
-            if (kind == kTalk && lane.fresh - lane.sure <= kEchoBytes) Schedule({first, last, now}, now);
+            if (kind != kBulk && lane.fresh - lane.sure <= kEchoBytes) Schedule({number, first, last, now}, now);
         }
     }
     void FillLatest(std::string& body, std::vector<Piece>& pieces) {
@@ -463,8 +468,9 @@ struct PacketLink::State {
         while (!echoes.empty() && echoes.begin()->first <= now) {
             auto echo = echoes.begin()->second;
             echoes.erase(echoes.begin());
-            if (outgoing[0].Has(echo.first, echo.last)) continue;
-            outgoing[0].Repeat(echo.first, echo.last);
+            auto& lane = outgoing[echo.lane];
+            if (lane.Has(echo.first, echo.last)) continue;
+            lane.Repeat(echo.first, echo.last);
             ++echo.times;
             Schedule(echo, now);
         }
@@ -476,6 +482,8 @@ struct PacketLink::State {
         body.reserve(kBody);
         if (owedProbes > 0 || (bulk && wide) || (small && pace.Open(now, true))) {
             if (owed > 0) Tell(body, now);
+            Fill(body, pieces, kGame, false, now);
+            Fill(body, pieces, kGame, true, now);
             Fill(body, pieces, kTalk, false, now);
             FillLatest(body, pieces);
             Fill(body, pieces, kTalk, true, now);
@@ -589,7 +597,7 @@ std::size_t PacketLink::Waiting(Lane lane) const noexcept {
     return static_cast<std::size_t>(out.end - out.fresh + out.again.Total());
 }
 bool PacketLink::Quiet() const noexcept {
-    return state_->outgoing[0].Done() && state_->outgoing[1].Done() && !state_->byeWaiting && state_->pace.HasNothingOut()
+    return std::ranges::all_of(state_->outgoing, &Outgoing::Done) && !state_->byeWaiting && state_->pace.HasNothingOut()
         && std::ranges::none_of(state_->slots, [](const auto& slot) { return slot.second.waiting; });
 }
 bool PacketLink::Confirmed() const noexcept { return !state_->got.empty(); }

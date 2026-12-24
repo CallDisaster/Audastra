@@ -9,10 +9,15 @@
 namespace War3Map::Match {
 namespace {
 constexpr std::size_t kActionBytes = 1452;           // 一个操作包里最多装这么多，再多就分成几个
-constexpr std::size_t kUnread = 1024 * 1024;         // 对方不收，攒到这么多就断开
+constexpr std::size_t kUnread = 4 * 1024 * 1024;     // 对方不收，攒到这么多就断开
+constexpr std::size_t kWaitingActions = 1024 * 1024; // 一个人的操作攒到这么多还没轮到发就断开他：游戏一步只有几十个字节，等慢的人时一个都不发
+constexpr std::size_t kLongestLine = 1024;           // 一句聊天最长多少字节
+constexpr std::size_t kMostSplits = 32;              // 分组变来变去时最多说几次，以后只数步数
+constexpr std::size_t kMostJoins = 100;              // 开局以前一个人最多进来几次
 constexpr GameHost::Time kPingEvery = 5'000, kNameWithin = 10'000;
 constexpr GameHost::Time kSettle = 1'000;           // 人齐以后停一下再开局：最后一个人的画面还在往房间里走
 constexpr GameHost::Time kBehind = 3'000;            // 落后这么久就停下来等他
+constexpr GameHost::Time kLineEvery = 250, kLines = 20 * kLineEvery; // 聊天：250 毫秒攒下一句，最多攒 20 句，再多的不转
 constexpr std::uint32_t kFull = 9, kStarted = 10;    // 不让进的原因
 constexpr std::uint32_t kLost = 1;                   // 走的原因：断线
 
@@ -81,26 +86,34 @@ struct GameHost::State {
     struct Player {
         std::optional<Link> link; // 正连着的那一条
         std::string name;
-        bool right = false, loaded = false, gone = false; // 地图对得上；读完图了；开局以后走了
+        bool right = false, wrong = false, loaded = false, gone = false; // 地图对得上；说过对不上了；读完图了；开局以后走了
         std::uint64_t steps = 0;                         // 走完了几步
         Time slowSince = kNever;
         bool drop = false;                               // 他说不等慢的人了
         std::uint8_t Id(std::size_t index) const { return static_cast<std::uint8_t>(index + 1); }
     };
+    struct Dues { // 一个人用掉的份额，走了再来也接着算
+        std::size_t joins = 0, waiting = 0;  // 进来过几次；还没轮到发的操作有多少字节
+        Time talked = INT64_MIN / 2;         // 聊天的份额用到了哪个时刻
+    };
     struct Peer {
         std::string in, out;
         std::size_t player = kNobody;
+        bool left = false;          // 他说过要走了，后面再说什么都不算
         Time since = 0;
+        std::size_t only = kNobody; // 他只能是这一个；kNobody：看他说的暗号
     };
 
     Setup setup;
     Stage stage = Stage::Gathering;
     std::vector<Player> players;
+    std::vector<Dues> dues; // 与 players 同序
     std::map<Link, Peer> peers;
     std::vector<std::pair<std::uint8_t, std::string>> actions;                 // 还没发出去的操作
     std::map<std::uint64_t, std::map<std::size_t, std::uint32_t>> checks;      // 每一步各家的校验值，齐了就比
     std::vector<std::vector<std::size_t>> sides;                              // 上次说过的分组
     std::vector<News> news;
+    std::size_t splits = 0;  // 说过几次不同步
     std::uint64_t steps = 0; // 发出了几步
     std::uint64_t compared = 0, apart = 0, last = 0; // 见 Tally
     Time next = kNever, begin = kNever, pinged = -kPingEvery;
@@ -152,7 +165,8 @@ struct GameHost::State {
         in.U16();
         in.U32();
         const auto name = in.Text();
-        if (!in.ok || peer.player != kNobody || index >= players.size() || name.empty() || name.size() > kMaximumName) return false;
+        if (!in.ok || peer.player != kNobody || index >= players.size() || (peer.only != kNobody && peer.only != index) || name.empty() || name.size() > kMaximumName
+            || std::ranges::any_of(name, [](char one) { return static_cast<unsigned char>(one) < 0x20; }) || ++dues[index].joins > kMostJoins) return false;
         auto& player = players[index];
         if (stage != Stage::Gathering || player.link) {
             peer.out += Pack(Packet::Refused, Writer{}.U32(player.link ? kFull : kStarted).bytes);
@@ -164,7 +178,7 @@ struct GameHost::State {
         peer.out += Pack(Packet::Seated, Writer{}.U16(static_cast<std::uint32_t>(seats.size())).Raw(seats).U8(player.Id(index)).Address().bytes);
         for (std::size_t other = 0; other < players.size(); ++other) if (other != index && players[other].link) peer.out += About(other);
         const auto& check = setup.check;
-        peer.out += Pack(Packet::CheckMap, Writer{}.U32(1).Text(setup.mapPath).U32(check.size).U32(check.crc).U32(check.hash)
+        peer.out += Pack(Packet::CheckMap, Writer{}.U32(1).Text(setup.PathOf(index)).U32(check.size).U32(check.crc).U32(check.hash)
             .Raw({reinterpret_cast<const char*>(check.sha1.data()), check.sha1.size()}).bytes);
         ToAll(About(index), index);
         SendSeats();
@@ -176,7 +190,10 @@ struct GameHost::State {
         const auto size = in.U32();
         auto& player = players[index];
         if (!in.ok || stage != Stage::Gathering || player.right) return in.ok;
-        if (state != 1 || size != setup.check.size) { Tell(News::Kind::WrongMap, index); return true; }
+        if (state != 1 || size != setup.check.size) {
+            if (!std::exchange(player.wrong, true)) Tell(News::Kind::WrongMap, index);
+            return true;
+        }
         player.right = true;
         Tell(News::Kind::Arrived, index);
         SendSeats();
@@ -203,7 +220,7 @@ struct GameHost::State {
         next = now + setup.interval;
         Tell(News::Kind::Playing);
     }
-    void Chat(std::size_t index, Reader in) {
+    void Chat(std::size_t index, Reader in, Time now) {
         const auto count = in.U8();
         const auto to = in.Take(count);
         in.U8(); // 他自己的编号，以连接为准
@@ -211,7 +228,10 @@ struct GameHost::State {
         if (kind != 0x10 && kind != 0x20) return; // 换队伍、颜色、种族：座位是定好的
         const auto scope = kind == 0x20 ? in.Take(4) : std::string_view{};
         const auto text = in.Text();
-        if (!in.ok) return;
+        if (!in.ok || text.size() > kLongestLine) return;
+        auto& talked = dues[index].talked;
+        talked = (std::max)(talked, now - kLines) + kLineEvery;
+        if (talked > now) { talked -= kLineEvery; return; }
         for (auto& [link, peer] : peers) {
             if (peer.player == kNobody || peer.player == index || to.find(static_cast<char>(players[peer.player].Id(peer.player))) == to.npos) continue;
             peer.out += Pack(Packet::Chat, Writer{}.U8(count).Raw(to).U8(players[index].Id(index)).U8(kind).Raw(scope).Text(text).bytes);
@@ -230,7 +250,7 @@ struct GameHost::State {
             std::ranges::sort(now);
             if (now.size() > 1 && now != sides) {
                 sides = now;
-                news.push_back({News::Kind::OutOfStep, kNobody, 0, static_cast<Time>(step) * setup.interval, std::move(now)});
+                if (++splits <= kMostSplits) news.push_back({News::Kind::OutOfStep, kNobody, 0, static_cast<Time>(step) * setup.interval, std::move(now)});
             }
             checks.erase(checks.begin());
         }
@@ -242,6 +262,7 @@ struct GameHost::State {
         player.gone = stage != Stage::Gathering;
         if (slow) ToAll(Pack(Packet::LagStop, Writer{}.U8(player.Id(index)).U32(static_cast<std::uint32_t>(now - player.slowSince)).bytes), index);
         player.slowSince = kNever;
+        std::erase_if(actions, [id = player.Id(index)](const auto& one) { return one.first == id; }); // 已经走了的人不再有操作
         ToAll(Pack(Packet::Left, Writer{}.U8(player.Id(index)).U32(reason).bytes), index);
         if (stage == Stage::Gathering) { player = Player{}; SendSeats(); }
         Tell(News::Kind::Left, index, reason);
@@ -255,6 +276,7 @@ struct GameHost::State {
         }
     }
     [[nodiscard]] bool Hear(Link link, Peer& peer, Packet kind, Reader in, Time now) {
+        if (peer.left) return true;
         if (kind == Packet::Join) return Join(link, peer, in);
         if (peer.player == kNobody) return false;
         const auto index = peer.player;
@@ -264,6 +286,7 @@ struct GameHost::State {
         case Packet::Leave: {
             const auto reason = in.U32();
             peer.out += Pack(Packet::LeaveSeen);
+            peer.left = true;
             peer.player = kNobody;
             Depart(index, reason ? reason : kLost, now);
             return true;
@@ -277,8 +300,10 @@ struct GameHost::State {
             return true;
         case Packet::Action:
             in.U32(); // 他算的校验和
-            if (in.ok && stage == Stage::Playing && !in.bytes.empty() && in.bytes.size() <= kActionBytes - 3) actions.emplace_back(player.Id(index), in.bytes);
-            return in.ok;
+            if (!in.ok || stage != Stage::Playing || in.bytes.empty() || in.bytes.size() > kActionBytes - 3) return in.ok;
+            if ((dues[index].waiting += in.bytes.size()) > kWaitingActions) return false;
+            actions.emplace_back(player.Id(index), in.bytes);
+            return true;
         case Packet::Step: {
             in.U8();
             const auto value = in.U32();
@@ -288,7 +313,7 @@ struct GameHost::State {
             Compare();
             return true;
         }
-        case Packet::Say: Chat(index, in); return true;
+        case Packet::Say: Chat(index, in, now); return true;
         case Packet::DropSlow: player.drop = true; return true;
         default: return true; // 量延迟的回音、互相直连的结果之类
         }
@@ -307,6 +332,7 @@ struct GameHost::State {
             body += Writer{}.U8(id).U16(static_cast<std::uint32_t>(bytes.size())).Raw(bytes).bytes;
         }
         actions.clear();
+        for (auto& one : dues) one.waiting = 0;
         flush(Packet::Actions, setup.interval);
         ++steps;
     }
@@ -339,15 +365,16 @@ struct GameHost::State {
 
 GameHost::GameHost(Setup setup) : state_(std::make_unique<State>()) {
     state_->players.resize(setup.seats.size());
+    state_->dues.resize(setup.seats.size());
     state_->setup = std::move(setup);
 }
 GameHost::~GameHost() = default;
 
-std::string GameHost::Announcement(std::size_t player, std::uint16_t port) const {
-    const auto& setup = state_->setup;
+std::string GameHost::Announcement(std::size_t player, std::uint16_t port) const { return Match::Announcement(state_->setup, player, port); }
+std::string Announcement(const GameHost::Setup& setup, std::size_t player, std::uint16_t port) {
     // 速度快、默认视野、同队的人挨着、队伍固定
     constexpr std::uint32_t options = 0x2 | 0x800 | 0x4000 | 0x60000;
-    const auto map = Writer{}.U32(options).U8(0).U16(setup.table.width).U16(setup.table.height).U32(setup.check.hash).Text(setup.mapPath).Text("Audastra").U8(0)
+    const auto map = Writer{}.U32(options).U8(0).U16(setup.table.width).U16(setup.table.height).U32(setup.check.hash).Text(setup.PathOf(player)).Text("Audastra").U8(0)
         .Raw({reinterpret_cast<const char*>(setup.check.sha1.data()), setup.check.sha1.size()}).bytes;
     const auto seats = static_cast<std::uint32_t>(kMaximumSeats);
     // 冰封王座、1.27 的版本号、这一局的编号、暗号、名字、空口令、地图、总共几格、普通的一局、空着几格、开了多久、端口
@@ -355,7 +382,11 @@ std::string GameHost::Announcement(std::size_t player, std::uint16_t port) const
         .Text(WithoutZeros(map)).U32(seats).U32(1).U32(1).U32(seats).U32(1).U16(port).bytes);
 }
 
-void GameHost::Open(Link link, Time now) { state_->peers[link].since = now; }
+void GameHost::Open(Link link, Time now, std::size_t player) {
+    auto& peer = state_->peers[link];
+    peer.since = now;
+    peer.only = player;
+}
 bool GameHost::Receive(Link link, std::string_view bytes, Time now) {
     const auto found = state_->peers.find(link);
     if (found == state_->peers.end()) return false;

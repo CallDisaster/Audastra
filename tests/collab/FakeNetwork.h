@@ -119,7 +119,6 @@ struct Net {
     struct End {
         std::unique_ptr<PacketLink> link;
         std::function<void(const std::string&)> hear;
-        std::array<std::size_t, 2> taken{};
     };
     Time now = 0;
     std::array<End, 2> ends;

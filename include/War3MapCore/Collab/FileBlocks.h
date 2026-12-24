@@ -27,6 +27,10 @@ struct FileSignature {
     // 块数必须与文件大小相符。
     [[nodiscard]] static std::optional<std::vector<Block>> DecodeBlocks(std::string_view bytes, std::uint64_t size, std::uint32_t blockSize);
 };
+struct BlockRange {
+    std::uint32_t first = 0, count = 0;
+    static void Fields(auto& self, auto& archive) { archive(self.first, self.count); }
+};
 using KeepGoing = std::function<bool()>; // 返回 false 时尽快停下
 [[nodiscard]] Result<FileSignature> SignFile(const std::filesystem::path& file, const KeepGoing& keepGoing = {});
 
@@ -38,6 +42,7 @@ public:
         const std::filesystem::path& oldFile, const KeepGoing& keepGoing = {});
     [[nodiscard]] Status Write(std::uint32_t block, std::string_view bytes);
     [[nodiscard]] const std::vector<bool>& Have() const noexcept { return have_; }
+    [[nodiscard]] std::vector<BlockRange> Missing() const; // 从前往后，挨着的并在一起
     [[nodiscard]] std::uint64_t MissingBytes() const noexcept;
     [[nodiscard]] std::uint64_t ReusedBytes() const noexcept { return reused_; }
     [[nodiscard]] bool Complete() const noexcept;

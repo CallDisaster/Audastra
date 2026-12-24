@@ -25,8 +25,9 @@ void RoomClient::Moved() {
 void RoomClient::Connected() {
     if (stage_ == Stage::Ended) return;
     welcomed_ = false;
+    match_.Lost(); // 房主会的话，让进来以后接着就说
     HelloMessage hello;
-    hello.version = version_;
+    hello.version = VersionWithAbilities(version_);
     hello.profile = profile_;
     hello.token = welcome_.token;
     hello.lineage = Position();
@@ -36,6 +37,7 @@ void RoomClient::Connected() {
 void RoomClient::Disconnected() {
     if (stage_ == Stage::Ended) return;
     welcomed_ = false;
+    match_.Lost();
     outgoing_.clear();
     snapshot_.reset(); wanted_.clear(); queued_.clear(); room_.clear(); local_.clear();
     resumeUntil_.reset();
@@ -47,6 +49,11 @@ void RoomClient::Disconnected() {
     }
     news_.members = true;
     SetStage(entered_ ? Stage::Lost : Stage::Greeting);
+}
+
+std::vector<std::string> RoomClient::TakeOutgoing() {
+    std::ranges::move(match_.TakeOutgoing(), std::back_inserter(outgoing_));
+    return std::exchange(outgoing_, {});
 }
 
 void RoomClient::Leave() {
@@ -268,6 +275,11 @@ bool RoomClient::Received(std::string_view bytes) {
     const auto type = MessageType(bytes);
     if (!type || bytes.size() > LargestMessage(*type)) return false;
     if (stage_ == Stage::Ended) return true;
+    if (RoomMatchClient::Mine(*type)) {
+        if (!welcomed_) return true;
+        news_.match = true;
+        return match_.Received(welcome_.member, bytes);
+    }
     switch (*type) {
     case RoomMessage::Waiting:
         if (welcomed_ || stage_ == Stage::Waiting) return false;
@@ -460,27 +472,20 @@ bool RoomClient::Received(std::string_view bytes) {
     }
 }
 
-std::string MapDownload::WantMissing() const {
-    WantBlocksMessage want{assembly_->Signature().sha256, {}};
-    const auto& have = assembly_->Have();
-    for (std::uint32_t i = 0; i < have.size(); ++i) {
-        if (have[i]) continue;
-        if (!want.ranges.empty() && want.ranges.back().first + want.ranges.back().count == i) ++want.ranges.back().count;
-        else want.ranges.push_back({i, 1});
-    }
-    return PackMessage(want);
+MapDownload::Step MapDownload::Received(std::string_view bytes, const KeepGoing& keepGoing) {
+    return kind_ == Kind::Match ? Take<RoomMessage::MatchFile, RoomMessage::MatchBlock, RoomMessage::WantMatchBlocks>(bytes, keepGoing)
+                                : Take<RoomMessage::FileInfo, RoomMessage::FileData, RoomMessage::WantBlocks>(bytes, keepGoing);
 }
 
-
-MapDownload::Step MapDownload::Received(std::string_view bytes, const KeepGoing& keepGoing) {
+template <RoomMessage Info, RoomMessage Data, RoomMessage Want> MapDownload::Step MapDownload::Take(std::string_view bytes, const KeepGoing& keepGoing) {
     Step step;
     const auto fail = [&](std::string code, std::string message) {
         step.failed = Status::Failure("Collab", std::move(code), std::move(message)).diagnostics;
         return step;
     };
     if (MessageType(bytes) == RoomMessage::NoFile) return fail("COLLAB_FILE_UNREADABLE", "房主那边读不出这份地图，请他保存一次地图后再加入。");
-    if (MessageType(bytes) == RoomMessage::FileInfo) {
-        auto message = UnpackMessage<FileInfoMessage>(bytes);
+    if (MessageType(bytes) == Info) {
+        auto message = UnpackMessage<FileInfoOf<Info>>(bytes);
         auto blocks = message ? FileSignature::DecodeBlocks(message->signature, message->map.size, message->blockSize) : std::nullopt;
         if (!blocks || message->blockSize > 1024 * 1024) return fail("COLLAB_FILE_INFO", "房主发来的地图信息不完整。");
         const bool same = assembly_ && assembly_->Signature().sha256 == message->map.sha256; // 重连后还是同一份，接着收
@@ -495,9 +500,9 @@ MapDownload::Step MapDownload::Received(std::string_view bytes, const KeepGoing&
         }
         map_ = std::move(message->map);
         missing_ = assembly_->MissingBytes();
-        if (missing_) step.send.push_back(WantMissing());
+        if (missing_) step.send.push_back(PackMessage(WantBlocksOf<Want>{map_.sha256, assembly_->Missing()}));
     } else {
-        const auto message = UnpackMessage<FileDataMessage>(bytes);
+        const auto message = UnpackMessage<FileDataOf<Data>>(bytes);
         if (!message || !assembly_) return fail("COLLAB_FILE_DATA", "收到的地图数据不完整。");
         if (message->sha256 != assembly_->Signature().sha256) return step; // 换文件前的余量
         const bool had = message->block < assembly_->Have().size() && assembly_->Have()[message->block];

@@ -216,7 +216,7 @@ struct RoomRun {
                 seat.file = root / (seat.name + "-" + std::to_string(random()) + ".map");
                 seat.download = std::make_unique<MapDownload>(seat.file, old.empty() ? seats.front().file.parent_path() / "host0.map" : old);
             }
-            Require(seat.wire->guest.Send(MapDownload::Request()), "want file");
+            Require(seat.wire->guest.Send(seat.download->Request()), "want file");
         }
         if (type == RoomMessage::Welcome) {
             ++(seat.client->Room().resumed ? resumed : compared);

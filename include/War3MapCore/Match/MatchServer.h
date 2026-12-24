@@ -17,6 +17,7 @@ public:
     using Member = std::uint32_t;
     struct Setup {
         GameHost::Setup game;
+        std::vector<Member> members;                                    // 与 game.seats 同序，谁是房间里别的电脑上的人；0 和不够长的是这台电脑上的
         std::function<void()> changed;                                  // 有新消息了，来调用 TakeNews。在主机的线程里调用，不要在里面等别的
         std::function<void(Member member, std::string bytes)> toMember; // 交给房间里的这个人；空的表示让他断开。也在主机的线程里
     };
@@ -28,7 +29,7 @@ public:
     [[nodiscard]] std::uint16_t Port() const noexcept;
     [[nodiscard]] std::string Announcement(std::size_t player) const; // 这台电脑上第 player 个魔兽要的公告
     void Start();                                                     // 不等没来的，已经进来的先开始
-    void FromMember(Member member, std::string bytes);                // 房间转来的；空的表示他那边断了
+    void FromMember(Member member, std::string bytes);                // 房间转来的；空的表示他那边断了。不在 members 里的人不理
     [[nodiscard]] std::vector<GameHost::News> TakeNews();
     [[nodiscard]] GameHost::Tally Count() const;
 

@@ -25,6 +25,7 @@ public:
 
     struct Setup {
         std::string mapPath; // 相对游戏目录，例如 Maps\\Audastra\\1234\\test.w3x
+        std::vector<std::string> ownPaths; // 各人放的地方不一样时：第 n 个人的是第 n 项，mapPath 不用填
         MapCheck check;
         Table table;
         std::vector<std::size_t> seats; // 等几个人，各坐 table 的哪一格
@@ -32,6 +33,7 @@ public:
         std::uint32_t seed = 0;         // 游戏里的随机数从它开始
         Time interval = 50;             // 每隔多久发一次操作
         Time patience = 60'000;         // 一个人卡住这么久就不再等他
+        [[nodiscard]] const std::string& PathOf(std::size_t player) const { return ownPaths.empty() ? mapPath : ownPaths.at(player); }
     };
     enum class Stage { Gathering, Loading, Playing, Over };
     struct News {
@@ -64,10 +66,9 @@ public:
     GameHost(const GameHost&) = delete;
     GameHost& operator=(const GameHost&) = delete;
 
-    // 告诉第 player 个魔兽“局域网里有这一局”的那个包，port 是他要连的本机端口。
-    [[nodiscard]] std::string Announcement(std::size_t player, std::uint16_t port) const;
+    [[nodiscard]] std::string Announcement(std::size_t player, std::uint16_t port) const; // 见下面的 Announcement
 
-    void Open(Link link, Time now);
+    void Open(Link link, Time now, std::size_t player = kNobody); // player：知道这条连接是谁的，他只能是这一个
     // 返回 false：说的不是游戏的话，或者不是这一局的人，应当断开。
     [[nodiscard]] bool Receive(Link link, std::string_view bytes, Time now);
     void Close(Link link, Time now);
@@ -88,5 +89,7 @@ private:
     struct State;
     std::unique_ptr<State> state_;
 };
+// 告诉第 player 个魔兽“局域网里有这一局”的那个包，port 是他要连的本机端口。
+[[nodiscard]] std::string Announcement(const GameHost::Setup& setup, std::size_t player, std::uint16_t port);
 
 } // namespace War3Map::Match

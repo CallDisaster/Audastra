@@ -335,7 +335,7 @@ void GuestWorker::FetchMap(const QString& target, const QString& oldFile) {
         downloadTarget_ = target;
         download_ = std::make_unique<MapDownload>(PathOf(target), PathOf(oldFile));
     }
-    chosen_->Write(PackedMessage::Of(MapDownload::Request()));
+    chosen_->Write(PackedMessage::Of(download_->Request()));
 }
 
 void GuestWorker::Send(const QByteArray& message) {

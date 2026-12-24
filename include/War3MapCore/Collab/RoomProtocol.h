@@ -1,5 +1,6 @@
 #pragma once
 
+#include "War3MapCore/Collab/FileBlocks.h"
 #include "War3MapCore/Collab/ItemBytes.h"
 #include "War3MapCore/Collab/RoomLineage.h"
 #include "War3MapCore/Collab/SecureChannel.h"
@@ -16,15 +17,22 @@
 namespace War3Map::Collab {
 
 inline constexpr std::uint32_t kRoomProtocol = 1; // 消息格式变了就加一；两边不同不能联机
+// 协议号没变，后来的版本又多会了几件事：写在 Hello 的版本号后面（0.8.1+match），房主据此知道哪些话能对他说。
+// 收到认不得的话会断开连接，所以没说过会的，不能把新的话发给他；来宾要等房主先说过，才对房主说。
+inline constexpr std::string_view kMatchAbility = "match"; // 一起测试，见 RoomMatch.h
+[[nodiscard]] std::string VersionWithAbilities(std::string_view version);
+[[nodiscard]] bool HasAbility(std::string_view version, std::string_view ability);
 
 enum class RoomMessage : std::uint8_t {
     // 来宾 → 房主
     Hello = 1, Submit = 2, Say = 3, SetPresence = 4, WantFile = 5, WantBlocks = 6, WantSnapshot = 7, WantItems = 8, SetProfile = 9, Leave = 10,
     EditTask = 11, EditChannel = 12, SetPlaces = 13, Meet = 14,
+    OfferMatch = 15, AnswerMatch = 16, ReportMatch = 17, ActMatch = 18, MatchPlay = 19, WantMatchFile = 20, WantMatchBlocks = 21, GiveMatchBlock = 22,
     // 房主 → 来宾
     Waiting = 32, Refused = 33, Welcome = 34, Change = 35, Accepted = 36, Stale = 37, Members = 38, Chat = 39, Presence = 40,
     FileInfo = 41, FileData = 42, Snapshot = 43, Items = 44, Closed = 45, NoFile = 46, Tasks = 47, Heard = 48, Channels = 49,
     Succession = 50, Will = 51, HandOver = 52, MeetAnswer = 53,
+    Match = 54, MatchNews = 55, MatchGo = 56, MatchData = 57, MatchFile = 58, MatchBlock = 59, AskMatchBlocks = 60,
     // 双向：保持连接、测延迟
     Ping = 64, Pong = 65,
 };
@@ -35,6 +43,7 @@ struct MessageWay {
         Talk,   // 修改、聊天和一问一答
         Bulk,   // 整张地图的数据，给 Talk 让路
         Latest, // 同一格里只有最新的一份有用，旧的可以不送
+        Game,   // 一起测试时游戏说的话，排在所有别的前面
     } kind = Kind::Talk;
     std::uint32_t slot = 0;
 };
@@ -45,8 +54,9 @@ struct MessageWay {
     case RoomMessage::Submit: case RoomMessage::Change: case RoomMessage::Snapshot: case RoomMessage::Items: case RoomMessage::FileInfo:
     case RoomMessage::Members: case RoomMessage::Chat: case RoomMessage::Tasks: return SecureChannel::kMaximumMessage;
     case RoomMessage::WantItems: case RoomMessage::WantBlocks: return 16u * 1024 * 1024;
-    case RoomMessage::Say: case RoomMessage::EditTask: return 1024u * 1024;
-    case RoomMessage::Hello: case RoomMessage::SetProfile: case RoomMessage::FileData: case RoomMessage::Succession: return 128u * 1024;
+    case RoomMessage::Say: case RoomMessage::EditTask: case RoomMessage::OfferMatch: case RoomMessage::MatchFile: return 1024u * 1024;
+    case RoomMessage::Hello: case RoomMessage::SetProfile: case RoomMessage::FileData: case RoomMessage::Succession:
+    case RoomMessage::GiveMatchBlock: case RoomMessage::MatchBlock: case RoomMessage::WantMatchBlocks: case RoomMessage::AskMatchBlocks: case RoomMessage::MatchNews: return 128u * 1024;
     default: return 16u * 1024;
     }
 }
@@ -413,31 +423,31 @@ struct RoomInheritance {
 
 // ---- 地图文件 ----
 struct WantFileMessage { static constexpr auto kType = RoomMessage::WantFile; static void Fields(auto&, auto&) {} };
-struct FileInfoMessage { // 分块的指纹：本机旧文件里有的块不用再传
-    static constexpr auto kType = RoomMessage::FileInfo;
+// 房间对齐用的那份地图，和一起测试用的那份，都是这样传。
+template <RoomMessage Type> struct FileInfoOf { // 分块的指纹：本机旧文件里有的块不用再传
+    static constexpr auto kType = Type;
     MapFile map;
     std::uint32_t blockSize = 0;
     std::string signature;
     static void Fields(auto& self, auto& archive) { archive(self.map, self.blockSize, self.signature); }
 };
 struct NoFileMessage { static constexpr auto kType = RoomMessage::NoFile; static void Fields(auto&, auto&) {} }; // 房主那边读不出这份文件
-struct BlockRange {
-    std::uint32_t first = 0, count = 0;
-    static void Fields(auto& self, auto& archive) { archive(self.first, self.count); }
-};
-struct WantBlocksMessage {
-    static constexpr auto kType = RoomMessage::WantBlocks;
+template <RoomMessage Type> struct WantBlocksOf {
+    static constexpr auto kType = Type;
     std::string sha256; // 要的是哪一份；房主换了新文件时请求作废，重新取 FileInfo
     std::vector<BlockRange> ranges;
     static void Fields(auto& self, auto& archive) { archive(self.sha256, self.ranges); }
 };
-struct FileDataMessage {
-    static constexpr auto kType = RoomMessage::FileData;
+template <RoomMessage Type> struct FileDataOf {
+    static constexpr auto kType = Type;
     std::string sha256;
     std::uint32_t block = 0;
     std::string bytes;
     static void Fields(auto& self, auto& archive) { archive(self.sha256, self.block, self.bytes); }
 };
+using FileInfoMessage = FileInfoOf<RoomMessage::FileInfo>;
+using WantBlocksMessage = WantBlocksOf<RoomMessage::WantBlocks>;
+using FileDataMessage = FileDataOf<RoomMessage::FileData>;
 
 // ---- 内容 ----
 struct WantSnapshotMessage {

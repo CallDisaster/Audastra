@@ -24,24 +24,28 @@ std::string Tagged(char lane, std::uint32_t number, std::string body) {
     return text + body;
 }
 
-// 两条通道、两个方向同时收发大小不一的消息：一条不少、一条不多、先后不变、内容相同。
+constexpr Lane kLanes[] = {Lane::Talk, Lane::Bulk, Lane::Game};
+constexpr std::string_view kLaneTags = "tbg";
+// 三条通道、两个方向同时收发大小不一的消息：一条不少、一条不多、先后不变、内容相同。
 void TestOrder(std::uint64_t seed, const std::string& name, const Weather& weather, bool cuts = false) {
     std::mt19937_64 random(seed);
     Net net(seed, weather);
-    std::vector<std::string> sent[2][2];
+    std::vector<std::string> sent[2][3];
+    std::size_t taken[2][3]{};
     for (int side = 0; side < 2; ++side) net.ends[side].hear = [&, side](const std::string& message) {
-        const int lane = message[0] == 'b';
+        const auto lane = kLaneTags.find(message[0]);
+        Require(lane != kLaneTags.npos, name + ": not one of ours");
         auto& expected = sent[1 - side][lane];
-        auto& at = net.ends[static_cast<std::size_t>(side)].taken[static_cast<std::size_t>(lane)];
+        auto& at = taken[side][lane];
         Require(at < expected.size() && message == expected[at], name + ": wrong message");
         ++at;
     };
     for (int round = 0; round < 60; ++round) {
         for (int side = 0; side < 2; ++side) for (auto count = random() % 6; count; --count) {
-            const int lane = random() % 3 == 0;
+            const auto lane = random() % 3 == 0 ? 1 : random() % 3 == 0 ? 2 : 0;
             const auto size = random() % 40 == 0 ? random() % 200'000 : random() % 8 == 0 ? random() % 9'000 : random() % 300;
-            auto message = Tagged(lane ? 'b' : 't', static_cast<std::uint32_t>(sent[side][lane].size()), Body(random, static_cast<std::size_t>(size)));
-            net.ends[side].link->Send(lane ? Lane::Bulk : Lane::Talk, PackedMessage::Of(message, random() % 2 == 0));
+            auto message = Tagged(kLaneTags[static_cast<std::size_t>(lane)], static_cast<std::uint32_t>(sent[side][lane].size()), Body(random, static_cast<std::size_t>(size)));
+            net.ends[side].link->Send(kLanes[lane], PackedMessage::Of(message, random() % 2 == 0));
             sent[side][lane].push_back(std::move(message));
         }
         if (cuts && random() % 12 == 0) for (auto& wire : net.wires) wire.cut = random() % 2 == 0;
@@ -50,8 +54,7 @@ void TestOrder(std::uint64_t seed, const std::string& name, const Weather& weath
     for (auto& wire : net.wires) wire.cut = false;
     const auto done = [&] { return net.ends[0].link->Quiet() && net.ends[1].link->Quiet(); };
     Require(net.RunUntil(done, 900 * kSecond), name + ": never finished");
-    for (int side = 0; side < 2; ++side) for (int lane = 0; lane < 2; ++lane)
-        Require(net.ends[static_cast<std::size_t>(side)].taken[static_cast<std::size_t>(lane)] == sent[1 - side][lane].size(), name + ": messages missing");
+    for (int side = 0; side < 2; ++side) for (int lane = 0; lane < 3; ++lane) Require(taken[side][lane] == sent[1 - side][lane].size(), name + ": messages missing");
 }
 
 // 随便什么样的网络：慢的、远的、乱序的、断断续续的，都要一条不错地送完。
@@ -142,6 +145,42 @@ void TestTalks(std::uint64_t seed, bool table) {
             ms(file.middle), ms(file.slow), ms(file.worst), ms(same.middle), ms(same.slow), ms(same.worst));
         Require(alone.middle < 70'000 && alone.slow < 130'000, "small messages are slow on their own");
         Require(file.middle < 160'000 && file.slow < 350'000 && file.middle < same.middle / 3, "small messages wait for the file");
+    }
+}
+
+// 一起测试时，房主每 50 毫秒发一步。别人正从他那里下地图、又有人导入了一个大文件，这一步要多久才到。
+Delay TestSteps(std::uint64_t seed, const Weather& weather, bool busy) {
+    std::mt19937_64 random(seed);
+    Net net(seed, weather);
+    std::vector<Time> sentAt, took;
+    net.ends[1].hear = [&](const std::string& message) { if (message[0] == 'g') took.push_back(net.now - sentAt[took.size()]); };
+    const auto block = "b" + Body(random, 64 * 1024), import = "t" + Body(random, 2 * 1024 * 1024);
+    const auto feed = [&] {
+        while (busy && net.ends[0].link->Waiting(Lane::Bulk) < 768 * 1024) net.ends[0].link->Send(Lane::Bulk, PackedMessage::Of(block, false));
+        if (busy && net.ends[0].link->Waiting(Lane::Talk) == 0) net.ends[0].link->Send(Lane::Talk, PackedMessage::Of(import, false));
+        return false;
+    };
+    (void)net.RunUntil(feed, 3 * kSecond);
+    for (int i = 0; i < 600; ++i) {
+        sentAt.push_back(net.now);
+        net.ends[0].link->Send(Lane::Game, PackedMessage::Of("g" + Body(random, 12 + random() % 40), false));
+        (void)net.RunUntil(feed, 50'000);
+    }
+    busy = false;
+    Require(net.RunUntil([&] { return took.size() == sentAt.size(); }, 300 * kSecond), "game steps never arrived");
+    std::ranges::sort(took);
+    return {took[took.size() / 2], took[took.size() * 95 / 100], took.back()};
+}
+void TestGame(std::uint64_t seed, bool table) {
+    const auto ms = [](Time time) { return static_cast<long long>(time / 1000); };
+    std::printf("game steps (ms)          | alone: half, 95%%, worst | with a file and an import\n");
+    for (const double loss : {0.0, 0.05, 0.2}) for (const double speed : {125e3, 1.25e6}) {
+        if (!table && (loss == 0.2 || speed > 1e6)) continue;
+        const Weather weather{.speed = speed, .delay = 40'000, .jitter = 5'000, .loss = loss, .buffer = static_cast<std::size_t>(speed / 4)};
+        const auto alone = TestSteps(seed, weather, false), busy = TestSteps(seed, weather, true);
+        std::printf("%3.0f Mbps, 80 ms, %2.0f%%     | %4lld %4lld %4lld | %4lld %4lld %4lld\n", speed * 8 / 1e6, loss * 100, ms(alone.middle), ms(alone.slow), ms(alone.worst), ms(busy.middle), ms(busy.slow), ms(busy.worst));
+        Require(alone.middle < 60'000 && alone.slow < 120'000, "game steps are slow on their own");
+        Require(busy.middle < 150'000 && busy.slow < 350'000 && busy.worst < 2 * kSecond, "game steps wait for other things");
     }
 }
 
@@ -293,6 +332,7 @@ int main(int argc, char** argv) {
         }
         TestSpeeds(seed, table);
         TestTalks(seed, table);
+        TestGame(seed, table);
         std::cout << "packet link ok\n";
         return 0;
     } catch (const std::exception& error) {

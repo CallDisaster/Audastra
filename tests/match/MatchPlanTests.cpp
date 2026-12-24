@@ -56,6 +56,8 @@ void WindowsAreNamed() {
     Require(PlayerNames("一二三四五六", {0, 1}, 0) == Names{"一二三四五", "一二三四2"}, "不切断一个字");
     Require(PlayerNames("abcdefghijklm11", {0, 10}, 0) == Names{"abcdefghijklm11", "玩家11"}, "截短加编号以后不能和自己的名字一样");
     Require(PlayerNames("\xFF\xFE", {0}, 0)[0] == "玩家1" && PlayerNames("a\nb", {0}, 0)[0] == "玩家1", "不能用的名字换掉");
+    Require(MemberNames({"小明", "小红", "小明", "小明"}) == Names{"小明", "小红", "小明2", "小明3"}, "房间里重名的加数字");
+    Require(MemberNames({"一二三四五六", "一二三四五七", "", "小明2", "小明", "小明"}) == Names{"一二三四五", "一二三四2", "玩家3", "小明2", "小明", "小明3"}, "截短以后也不能重名");
 }
 
 void WindowsAreArranged() {

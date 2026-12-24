@@ -176,6 +176,15 @@ Status FileAssembly::Write(std::uint32_t block, std::string_view bytes) {
     have_[block] = true;
     return Status::Ok();
 }
+std::vector<BlockRange> FileAssembly::Missing() const {
+    std::vector<BlockRange> ranges;
+    for (std::uint32_t i = 0; i < have_.size(); ++i) {
+        if (have_[i]) continue;
+        if (!ranges.empty() && ranges.back().first + ranges.back().count == i) ++ranges.back().count;
+        else ranges.push_back({i, 1});
+    }
+    return ranges;
+}
 std::uint64_t FileAssembly::MissingBytes() const noexcept {
     std::uint64_t bytes = 0;
     for (std::uint32_t i = 0; i < have_.size(); ++i) if (!have_[i]) bytes += signature_.BlockBytes(i);

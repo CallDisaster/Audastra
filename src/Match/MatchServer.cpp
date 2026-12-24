@@ -3,6 +3,7 @@
 #include "GamePacket.h"
 #include "LoopbackPort.h"
 
+#include <algorithm>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -82,7 +83,13 @@ void MatchServer::Start() { state_->port->Post([state = state_.get()](Time now) 
 void MatchServer::FromMember(Member member, std::string bytes) {
     state_->port->Post([state = state_.get(), link = kMembers | member, bytes = std::move(bytes)](Time now) {
         if (bytes.empty()) { if (state->links.contains(link)) state->Closed(link, now); return; }
-        if (!state->links.contains(link)) state->Opened(link, now);
+        if (!state->links.contains(link)) {
+            const auto& members = state->setup.members;
+            const auto at = std::ranges::find(members, link & ~kMembers);
+            if (at == members.end()) return;
+            state->links.insert(link);
+            state->host.Open(link, now, static_cast<std::size_t>(at - members.begin()));
+        }
         if (state->Received(link, bytes, now)) return;
         state->Cut(link);
         state->host.Close(link, now);

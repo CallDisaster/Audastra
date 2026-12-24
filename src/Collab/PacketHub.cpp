@@ -604,7 +604,7 @@ void PacketHub::Send(Peer peer, PacketLink::Lane lane, const PackedMessage& mess
     if (found == state_->links.end() || !found->second.link || found->second.gone) return;
     auto& link = found->second;
     link.link->Send(lane, message);
-    if (lane == PacketLink::Lane::Talk && link.link->Waiting(lane) > kLongestQueue) state_->Leave(peer, link, 0);
+    if (lane != PacketLink::Lane::Bulk && link.link->Waiting(lane) > kLongestQueue) state_->Leave(peer, link, 0);
 }
 void PacketHub::SendLatest(Peer peer, std::uint32_t slot, const PackedMessage& message) {
     if (const auto found = state_->links.find(peer); found != state_->links.end() && found->second.link) found->second.link->SendLatest(slot, message);

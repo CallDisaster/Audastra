@@ -1,4 +1,4 @@
-foreach(match_test GameHost MatchPlan MatchServer MatchTable)
+foreach(match_test GameHost GameIdentity MatchPlan MatchServer MatchTable)
     string(TOLOWER ${match_test} match_test_name)
     add_executable(war3-map-${match_test_name}-tests ${match_test}Tests.cpp)
     target_link_libraries(war3-map-${match_test_name}-tests PRIVATE War3MapEditor::Match ws2_32)

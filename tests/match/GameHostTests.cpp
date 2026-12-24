@@ -45,8 +45,8 @@ struct Table {
         }
     }
     static GameHost::Link Of(std::size_t i) { return static_cast<GameHost::Link>(i + 1); }
-    void Connect(std::size_t i, bool join = true) {
-        host.Open(Of(i), now);
+    void Connect(std::size_t i, bool join = true, std::size_t player = GameHost::kNobody) {
+        host.Open(Of(i), now, player);
         open[i] = true;
         if (join) games[i].Join();
     }
@@ -177,8 +177,13 @@ void TestDoor() { // 谁能进来
     Require(table.Count(News::Kind::WrongMap) == 1 && table.Last(News::Kind::WrongMap).player == 0 && table.host.Present() == 0, "wrong map");
     table.Run(11'000);
     Require(table.host.Unwanted(table.now) == std::vector<GameHost::Link>{5}, "silent connection");
+    // 知道是谁的连接，不能冒充别人。
+    table.games[2] = FakeGame{.name = "not 2", .key = 0x5001};
+    table.Connect(2, true, 0);
+    table.Run(1);
+    Require(!table.open[2] && table.host.Present() == 0, "somebody else's seat");
     // 同一个人连两次。
-    table.Connect(1);
+    table.Connect(1, true, 1);
     table.games[2] = table.games[1];
     table.games[2].out.clear();
     table.Connect(2);
@@ -332,6 +337,74 @@ void TestChat() {
     Require(table.games[0].chat == std::vector<std::string>{std::string("\x02\x01\x03\x03\x20\0\0\0\0go\0", 12)} && table.games[1].chat.size() == 1 && table.games[2].chat.empty(), "chat in the game");
 }
 
+void TestLimits() { // 一个人说得再多，也只断开他自己，别人和主机都不受影响
+    Table table(SetupOf(3), 3);
+    // 开局以前：地图不对只说一次；名字里不能有控制字符；走了再来有个限度。
+    table.games[0].wrongMap = true;
+    table.Connect(0);
+    table.Run(10);
+    for (int i = 0; i < 50; ++i) table.games[0].out += Wrap(0x42, Number(1) + '\x03' + Number(0));
+    table.Run(10);
+    Require(table.Count(News::Kind::WrongMap) == 1 && table.open[0], "one wrong map, one message");
+    table.Cut(0);
+    table.games[0] = FakeGame{.name = "a\nb", .key = 0x5000};
+    table.Connect(0);
+    table.Run(10);
+    Require(!table.open[0], "a line break in the name");
+    int joins = 0;
+    for (; joins < 200; ++joins) {
+        table.games[0] = FakeGame{.name = "again", .key = 0x5000};
+        table.Connect(0);
+        table.Run(1);
+        if (!table.open[0]) break;
+        table.Cut(0);
+    }
+    Require(joins > 50 && joins < 150 && table.host.Present() == 0, "in and out for ever");
+
+    Table play(SetupOf(3), 3);
+    play.Begin(3);
+    // 走的时候后面还跟着话：不算，也不会走两次。
+    play.games[2].Leave(9);
+    play.games[2].Act("late");
+    play.games[2].Leave(9);
+    play.games[2].Join();
+    play.Run(100);
+    Require(play.open[2] && play.games[2].bye && play.Count(News::Kind::Left) == 1 && play.host.Present() == 2 && play.games[0].actions.empty(), "after goodbye");
+    // 聊天刷屏：头二十句到得了，以后一秒四句；太长的不转。
+    for (int i = 0; i < 500; ++i) play.games[0].Say({2}, "line", true);
+    play.games[0].Say({2}, std::string(5'000, 'x'), true);
+    play.Trade();
+    Require(play.games[1].chat.size() == 20, "twenty lines at once");
+    play.Run(1'000);
+    for (int i = 0; i < 500; ++i) play.games[0].Say({2}, "line", true);
+    play.Trade();
+    Require(play.games[1].chat.size() == 24 && play.open[0], "then four a second");
+    // 每一步都换一种分法：说几次就够了，步数照数。
+    Table split(SetupOf(3), 3);
+    split.Begin(3);
+    for (std::uint32_t i = 0; i < 100; ++i) {
+        for (std::uint32_t who = 0; who < 3; ++who) split.games[who].state = who == i % 3;
+        split.Run(50);
+    }
+    Require(split.Count(News::Kind::OutOfStep) == 32 && split.host.Count().apart >= 95, "splits without end");
+    // 大家停下来等慢的人时，还不停地发操作：断开的是发的那个。
+    Table wait(SetupOf(3), 3);
+    wait.Begin(3);
+    wait.games[1].silent = true;
+    wait.Run(5'000);
+    Require(wait.Count(News::Kind::Slow) == 1, "nobody noticed");
+    for (int i = 0; i < 700; ++i) wait.games[0].Act(std::string(1'000, 'a'));
+    wait.Run(100);
+    Require(wait.open[0] && wait.host.Present() == 3, "that much may wait");
+    for (int i = 0; i < 700; ++i) wait.games[0].Act(std::string(1'000, 'a'));
+    wait.Run(100);
+    Require(!wait.open[0] && wait.open[1] && wait.open[2] && wait.games[2].left.contains(1), "he is cut, the others stay");
+    wait.games[1].silent = false;
+    for (auto n = wait.games[1].steps; n < wait.games[2].steps; ++n) wait.games[1].Answer();
+    wait.Run(2'000);
+    Require(wait.host.CurrentStage() == Stage::Playing && wait.host.Present() == 2 && wait.games[2].waiting.empty(), "the match goes on");
+}
+
 void TestGarbage() { // 随便什么字节都不能让它出错，也影响不到别人
     std::mt19937 random(11);
     for (int round = 0; round < 400; ++round) {
@@ -380,7 +453,7 @@ int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"a whole game", [] { TestGame(false); }}, {"a whole game in crumbs", [] { TestGame(true); }}, {"who may come in", TestDoor},
         {"start without the missing", TestStartWithout}, {"leaving while loading", TestLeaveWhileLoading}, {"slow players", TestSlow},
-        {"out of step", TestOutOfStep}, {"many actions", TestManyActions}, {"chat", TestChat}, {"garbage", TestGarbage}, {"announcement", TestAnnouncement}};
+        {"out of step", TestOutOfStep}, {"many actions", TestManyActions}, {"chat", TestChat}, {"limits", TestLimits}, {"garbage", TestGarbage}, {"announcement", TestAnnouncement}};
     int failed = 0;
     for (const auto& [name, run] : tests) {
         try { run(); std::cout << "ok " << name << '\n'; }
