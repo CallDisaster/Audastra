@@ -360,12 +360,14 @@ std::int32_t CheckedCount(std::size_t value, std::string_view field) {
 
 struct ParsedWct {
     WctHeader header;
-    std::vector<RawText> slots;
+    std::vector<RawText> slots; // 个数照文件里写着的；从 written 起文件里没有，当空的
+    std::size_t written = 0;
     bool globalEmptyTerminated = false;
     std::vector<std::size_t> emptyTerminatedSlots;
 };
 
-ParsedWct ParseWct(std::span<const std::byte> data) {
+// mostTriggers：配套的 WTG 最多装得下多少个触发器，写着的个数不可能比它多。
+ParsedWct ParseWct(std::span<const std::byte> data, std::size_t mostTriggers) {
     Reader reader(data, "war3map.wct");
     ParsedWct result;
     result.header.version = reader.ReadI32("version");
@@ -377,15 +379,21 @@ ParsedWct ParseWct(std::span<const std::byte> data) {
         result.header.customComment = reader.ReadCString("custom comment");
         result.header.customCode = ReadSizedText(reader, "custom code", result.globalEmptyTerminated);
     }
-    const std::size_t count = reader.ReadCount("trigger slot count", 4);
+    const std::size_t count = reader.ReadCount("trigger slot count", 0);
+    if (count > mostTriggers && count > reader.Remaining() / 4) {
+        throw FormatError("war3map.wct: trigger slot count is unreasonable: " + std::to_string(count));
+    }
+    // 有的工具只写了个数，没写后面的空记录；世界编辑器照样打得开。断在一条记录中间的不算。
     result.slots.reserve(count);
-    for (std::size_t index = 0; index < count; ++index) {
+    for (std::size_t index = 0; index < count && reader.Remaining(); ++index) {
         bool emptyTerminated = false;
         result.slots.push_back(ReadSizedText(reader, "trigger slot " + std::to_string(index), emptyTerminated));
         if (emptyTerminated) {
             result.emptyTerminatedSlots.push_back(index);
         }
     }
+    result.written = result.slots.size();
+    result.slots.resize(count);
     reader.ExpectEof();
     return result;
 }
@@ -778,8 +786,18 @@ Result<TriggerDocument> WtgWctCodec::Parse(
     const UiCatalog& catalog) const {
     Result<TriggerDocument> result;
     try {
-        ParsedWct parsedWct = ParseWct(wct);
+        constexpr std::size_t kSmallestTrigger = 29; // 旧格式里一个空触发器占的字节数
+        ParsedWct parsedWct = ParseWct(wct, wtg.size() / kSmallestTrigger);
         TriggerDocument document = Detail::DecodeClassicWtg(wtg, catalog, parsedWct.slots, parsedWct.header);
+        const auto written = parsedWct.written;
+        for (std::size_t index = written; index < document.triggers.size(); ++index)
+            if (document.triggers[index].customTextFlag != 0)
+                throw FormatError("war3map.wct 没写完，只有前 " + std::to_string(written) + " 个触发器的内容；“"
+                    + document.triggers[index].name.text + "”是自定义代码，它的内容不在里面。");
+        if (written < document.triggers.size())
+            result.diagnostics.push_back(MakeDiagnostic(DiagnosticSeverity::Info, "wct.slots-missing",
+                "war3map.wct 没写完，少了后面 " + std::to_string(document.triggers.size() - written)
+                    + " 个触发器的记录。它们都不是自定义代码，按空的读，没有丢东西。"));
         ResolveAmbiguousGb18030(document);
         auto sourceSeal = std::make_shared<TriggerDocument::SourceSeal>();
         const auto wtgHash = Sha256(wtg);

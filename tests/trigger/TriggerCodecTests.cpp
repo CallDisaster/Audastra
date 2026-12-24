@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
 #include <span>
 #include <stdexcept>
@@ -465,6 +466,43 @@ void TestNaturalLanguagePresentation(const UiCatalog& catalog) {
         "missing optional UI function was unexpectedly invented");
     Expect(unavailable.text.find("UnavailableThirdPartyAction") != std::string::npos,
         "missing definition did not fall back to the raw WTG function name");
+}
+
+// 有的工具只写了个数，没写后面的空记录；世界编辑器照样打得开。丢了自定义代码的、断在一条记录中间的不能当没事。
+void TestShortWct(const UiCatalog& catalog) {
+    const WtgWctCodec codec;
+    const auto plain = MakeAttachmentWtg(), custom = MakeWtg(); // 各有两个触发器：都不是、都是自定义代码
+    const auto make = [](std::int32_t count, std::initializer_list<std::string_view> texts) {
+        BinaryWriter writer;
+        writer.I32(1); writer.CString("note"); writer.SizedText("// header"); writer.I32(count);
+        for (const auto text : texts) writer.SizedText(text);
+        return writer.Take();
+    };
+    const auto noted = [](const auto& parsed) { return std::ranges::count(parsed.diagnostics, std::string("wct.slots-missing"), &War3Map::Diagnostic::code) == 1; };
+    for (const bool first : {false, true}) {
+        const auto parsed = codec.Parse(plain, first ? make(2, {"left over"}) : make(2, {}), catalog);
+        Expect(parsed.Succeeded() && noted(parsed), "a WCT without its empty slots opens");
+        Expect(parsed.value->wct.customCode.text == "// header" && parsed.value->triggers.size() == 2
+            && parsed.value->triggers[0].customText.text == (first ? "left over" : "") && parsed.value->triggers[1].customText.text.empty(),
+            "what the short WCT holds is kept");
+        const auto written = codec.Serialize(*parsed.value, catalog);
+        Expect(written.Succeeded() && written.value->wtg == plain && written.value->wct == (first ? make(2, {"left over", ""}) : make(2, {"", ""})),
+            "the empty slots are written again");
+        const auto again = codec.Parse(written.value->wtg, written.value->wct, catalog);
+        Expect(again.Succeeded() && !noted(again), "a whole WCT needs no remark");
+    }
+    const auto refused = [&](const ByteVector& wtg, const ByteVector& wct, std::string_view says) {
+        const auto parsed = codec.Parse(wtg, wct, catalog);
+        return !parsed.Succeeded() && std::ranges::any_of(parsed.diagnostics, [&](const auto& one) { return one.message.find(says) != std::string::npos; });
+    };
+    Expect(codec.Parse(custom, make(2, {"one", "two"}), catalog).Succeeded() && refused(custom, make(2, {"one"}), "“Legacy”"), "lost custom code is named");
+    Expect(refused(plain, make(3, {}), "does not match") && refused(plain, make(1, {}), "does not match"), "the counts must agree");
+    Expect(refused(plain, make(0x7fffffff, {}), "unreasonable"), "a senseless count");
+    auto cut = make(2, {"one", "two"});
+    cut.pop_back();
+    Expect(refused(plain, cut, "trigger slot 1"), "cut inside a text");
+    cut.resize(cut.size() - 5);
+    Expect(refused(plain, cut, "trigger slot 1 size"), "cut inside a size");
 }
 
 void TestTriggerCodec(const UiCatalog& catalog) {
@@ -1999,6 +2037,7 @@ int wmain(int argc, wchar_t** argv) {
         TestUiCatalog(*loaded.value);
         TestNaturalLanguagePresentation(*loaded.value);
         TestTriggerCodec(*loaded.value);
+        TestShortWct(*loaded.value);
         TestAmbiguousGb18030(*loaded.value);
         TestWtgSource(*loaded.value, MakeWtg(), MakeWct());
         TestLibraryNodesEditable(*loaded.value);

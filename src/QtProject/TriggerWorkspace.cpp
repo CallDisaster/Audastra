@@ -226,12 +226,13 @@ bool EditorProject::LoadTriggers(PreparedTriggerLoad* prepared) {
     parseTiming.Finish();
     AddDiagnostics(parsed.diagnostics);
     if (!parsed.Succeeded()) {
+        const auto reason = std::ranges::find(parsed.diagnostics, DiagnosticSeverity::Error, &Diagnostic::severity);
         const bool missingFunction = std::any_of(parsed.diagnostics.begin(), parsed.diagnostics.end(),
             [](const Diagnostic& diagnostic) { return diagnostic.code == "wtg.missing-ui-definition"; });
         return fail(missingFunction && uiCatalog_ && uiCatalog_->FromGame()
             ? tr("这张地图用到了游戏没有自带的函数（名称见错误列表），多半来自 YDWE / KKWE。请在“设置 → YDWE / 触发器定义目录…”中选择 YDWE / KKWE 目录。")
             : missingFunction ? tr("WTG 引用了未安装的 UI 函数；诊断保留原函数名，请删除对应节点或补回库。")
-            : tr("WTG/WCT 解析失败；当前会话保持只读且不会生成触发器候选。"));
+            : tr("触发器读不出来，现在只能看：%1").arg(reason == parsed.diagnostics.end() ? tr("原因不明") : QString::fromStdString(reason->message)));
     }
     triggerStatus_.clear();
     auto catalog = std::move(uiCatalog_);

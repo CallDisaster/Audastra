@@ -712,6 +712,8 @@ std::unique_ptr<MapSaveJob> EditorProject::PrepareMapSaveImpl(
         QtCommon::DiagnosticTimingScope scriptTiming("save-prepare-script-inputs");
         const int earlierRows = diagnosticsModel_->rowCount();
         if (PrepareScriptRebuild(*job) == ScriptRebuild::Failed) {
+            if (!triggerDocument_ && !triggerStatus_.isEmpty()) // 打开时就没读出来的，说当时的原因
+                return fail(tr("REPACK_SCRIPT_REJECTED"), tr("触发器没有读出来，重建不了游戏脚本，已中止保存。%1").arg(triggerStatus_));
             // 保存结果窗口只显示这一条，把真正的原因写进来；没有记下原因时才让用户去看错误列表。
             for (int row = earlierRows; row < diagnosticsModel_->rowCount(); ++row) {
                 if (diagnosticsModel_->index(row, 0).data().toString() != tr("错误")) continue;
