@@ -64,6 +64,8 @@ struct LoopbackUpdateSource {
     int requestTimeoutMs = 1000;
     // 显式原创安装树；留空也走失败路径，不能借测试入口跳过当前安装基线校验。
     QString installationDirectory;
+    // 下一个整包最多换多少次连接。正式版用同一个值，测试可以调小。
+    int packageReconnectLimit = 300;
 };
 
 class UpdateClient final : public QObject {
@@ -154,6 +156,8 @@ private:
     bool resetChannelAfterVerification_ = false;
     int timeoutMs_ = 15000;
     int stallMs_ = 0; // 收整包时，多久没有新字节算停住；见 RetryOrFail。
+    int reconnectLimit_ = LoopbackUpdateSource{}.packageReconnectLimit;
+    int reconnects_ = 0; // 这个整包已经换过几次连接，有进展也不清零。
     RequestStage stage_ = RequestStage::Releases;
     int redirects_ = 0;
     QUrl stageUrl_;

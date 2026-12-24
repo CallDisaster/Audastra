@@ -40,7 +40,7 @@ constexpr char kAutomaticKey[] = "update/automaticEnabled";
 constexpr char kChannelKey[] = "update/channel";
 constexpr char kSkipKey[] = "update/skippedVersion";
 constexpr char kAttemptKey[] = "update/lastAutomaticCheckDate";
-// GitHub 资源 CDN 经代理时常见十几秒停顿或断线；包下载只要有进展就重新计数。
+// 更新包只要有进展就重新计数，连续 8 次一个字节都没收到才算失败；换连接的总次数另有上限。
 constexpr int kMetadataRetries = 3;
 constexpr int kPackageRetries = 8;
 // 经系统代理收大文件时，Qt 的代理套接字会偶尔停读，之后这条连接再也不来数据；换一条连接就能接着下。
@@ -128,7 +128,7 @@ UpdateClient::UpdateClient(QObject* parent) : QObject(parent) {
 UpdateClient::UpdateClient(const LoopbackUpdateSource& source, QSettings& settings, QObject* parent)
     : QObject(parent), settings_(&settings), apiRoot_(source.apiRoot), publicKeyHex_(source.trustedPublicKeyHex),
       stagingRoot_(source.stagingDirectory), installationRoot_(source.installationDirectory),
-      loopback_(true), timeoutMs_(std::clamp(source.requestTimeoutMs, 1, 120000)) {
+      loopback_(true), timeoutMs_(std::clamp(source.requestTimeoutMs, 1, 120000)), reconnectLimit_(source.packageReconnectLimit) {
     status_.currentVersion = source.currentVersion;
     if (!SafeRoot(apiRoot_) || !Loopback(apiRoot_) || (apiRoot_.scheme() != QStringLiteral("http") && apiRoot_.scheme() != QStringLiteral("https")))
         configurationError_ = tr("测试更新源必须是明确的回环 HTTP/HTTPS 地址，不能含凭据或参数。");
@@ -651,7 +651,7 @@ bool UpdateClient::Download() {
     if (stagingRoot_.isEmpty()) { Fail(QStringLiteral("UPDATE_STAGING_DIRECTORY"), tr("无法确认更新临时目录的本机身份。")); return false; }
     staging_ = std::make_unique<QTemporaryDir>(QDir(stagingRoot_).filePath(QStringLiteral("download-XXXXXX")));
     if (!staging_->isValid()) { Fail(QStringLiteral("UPDATE_STAGING_DIRECTORY"), tr("无法创建独立的更新下载目录。")); return false; }
-    attempts_ = 0; Publish(UpdateState::Downloading, tr("正在下载并验证更新清单…"));
+    attempts_ = 0; reconnects_ = 0; Publish(UpdateState::Downloading, tr("正在下载并验证更新清单…"));
     if (status_.state != UpdateState::Downloading) return true;
     emit DownloadProgress(0, 0);
     if (status_.state == UpdateState::Downloading) {
@@ -704,6 +704,9 @@ void UpdateClient::RetryOrFail(const QString& code, const QString& message) {
     if (progress > 0) attempts_ = 0; // 本次有进展，只累计连续无进展的失败。
     if (package && responseStarted_) stallMs_ = progress >= kGoodProgressBytes ? kFirstStallMs : std::min(stallMs_ * 2, timeoutMs_);
     if (attempts_ >= (package ? kPackageRetries : kMetadataRetries)) { Fail(code, message); return; }
+    if (package && ++reconnects_ > reconnectLimit_) {
+        Fail(code, tr("下载总是停住，换了 %1 次连接还没有下完，已停止。可以稍后再试，或者从发布页下载完整包。").arg(reconnectLimit_)); return;
+    }
     ++attempts_;
     ClearReply(); response_.clear();
     if (status_.state == UpdateState::Downloading)

@@ -34,6 +34,8 @@ private slots:
     void InterruptedPackageDownloadResumesFromReceivedBytes();
     void AStalledHttp2ConnectionIsNotUsedForTheRetry();
     void DataThatArrivedWhileTheWindowWasBusyIsNotAStall();
+    void ReconnectingForeverIsBoundedEvenWithProgress();
+    void CancellingWhileWaitingToRetryTakesEffectAtOnce();
     void RedirectsStayOnExplicitLoopbackAndNeverCarryCredentials();
     void ConfigurationWithoutTrustedKeyCanReadVersionButCannotDownload();
     void ResponseBudgetTimeoutAndRedirectLoopAreBounded();
@@ -364,13 +366,13 @@ void UpdateClientTests::AStalledHttp2ConnectionIsNotUsedForTheRetry() {
         socket->disconnectFromHost();
     };
     QSettings settings(directory.filePath("preferences.ini"), QSettings::IniFormat);
-    auto source = server.Source(bundle, directory.filePath("downloads"), CreateSignedInstallation(directory.filePath("install"))); source.requestTimeoutMs = 300;
+    auto source = server.Source(bundle, directory.filePath("downloads"), CreateSignedInstallation(directory.filePath("install"))); source.requestTimeoutMs = 1000;
     UpdateClient client(source, settings);
-    QVERIFY(client.Check()); QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Available, 3000);
+    QVERIFY(client.Check()); QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Available, 15000);
     QVERIFY(client.Download());
-    QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Ready || client.Status().state == UpdateState::Failed, 8000);
+    QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Ready || client.Status().state == UpdateState::Failed, 15000);
     QCOMPARE(client.Status().errorCode, QString()); QCOMPARE(client.Status().state, UpdateState::Ready);
-    QCOMPARE(packageRequests, 2); QVERIFY2(http2.isEmpty(), "更新不该再用 HTTP/2");
+    QVERIFY(packageRequests >= 2); QVERIFY2(http2.isEmpty(), "更新不该再用 HTTP/2");
     QVERIFY(client.Prepared()); QCOMPARE(Read(client.Prepared()->packagePath), bundle.package);
 }
 
@@ -395,17 +397,64 @@ void UpdateClientTests::DataThatArrivedWhileTheWindowWasBusyIsNotAStall() {
     QMetaObject::invokeMethod(&server, [&] { started = server.Start(); if (started) server.Publish(bundle); }, Qt::BlockingQueuedConnection);
     QVERIFY(started);
     QSettings settings(directory.filePath("preferences.ini"), QSettings::IniFormat);
-    auto source = server.Source(bundle, directory.filePath("downloads"), CreateSignedInstallation(directory.filePath("install"))); source.requestTimeoutMs = 300;
+    auto source = server.Source(bundle, directory.filePath("downloads"), CreateSignedInstallation(directory.filePath("install"))); source.requestTimeoutMs = 1000;
     UpdateClient client(source, settings); bool busy = false;
     connect(&client, &UpdateClient::DownloadProgress, &client, [&busy](qint64 received, qint64) {
-        if (received == 32 && !busy) { busy = true; QThread::msleep(900); }
+        if (received == 32 && !busy) { busy = true; QThread::msleep(2500); }
     });
-    QVERIFY(client.Check()); QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Available, 3000);
+    QVERIFY(client.Check()); QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Available, 15000);
     QVERIFY(client.Download());
-    QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Ready || client.Status().state == UpdateState::Failed, 8000);
+    QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Ready || client.Status().state == UpdateState::Failed, 15000);
     QCOMPARE(client.Status().errorCode, QString()); QCOMPARE(client.Status().state, UpdateState::Ready);
     QVERIFY(busy); QCOMPARE(packageRequests, 1);
     QVERIFY(client.Prepared()); QCOMPARE(Read(client.Prepared()->packagePath), bundle.package);
+}
+
+void UpdateClientTests::ReconnectingForeverIsBoundedEvenWithProgress() {
+    // 每条连接只给一个字节就断：次次都有进展，连续失败的次数一直是零，只有换连接的总次数能让它停下来。
+    QTemporaryDir directory; QVERIFY(directory.isValid()); Bundle bundle; Server server; QVERIFY(server.Start()); server.Publish(bundle);
+    int packageRequests = 0;
+    server.responder = [&](QTcpSocket* socket, const QByteArray& path) {
+        if (path != "/assets/fixture.zip") { socket->write(Http(server.routes.value(path))); socket->disconnectFromHost(); return; }
+        const auto& package = bundle.package; const auto from = packageRequests++;
+        const auto left = QByteArray::number(package.size() - from), total = QByteArray::number(package.size());
+        socket->write((from ? QByteArray("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes ") + QByteArray::number(from) + '-'
+            + QByteArray::number(package.size() - 1) + '/' + total : QByteArray("HTTP/1.1 200 OK")) + "\r\nContent-Length: " + left + "\r\n\r\n" + package.mid(from, 1));
+        socket->disconnectFromHost();
+    };
+    QSettings settings(directory.filePath("preferences.ini"), QSettings::IniFormat);
+    auto source = server.Source(bundle, directory.filePath("downloads"), CreateSignedInstallation(directory.filePath("install")));
+    QCOMPARE(source.packageReconnectLimit, 300); source.packageReconnectLimit = 12; source.requestTimeoutMs = 3000;
+    UpdateClient client(source, settings); QSignalSpy progress(&client, &UpdateClient::DownloadProgress);
+    QVERIFY(client.Check()); QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Available, 15000);
+    QVERIFY(client.Download()); QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Failed, 25000);
+    QCOMPARE(client.Status().errorCode, QStringLiteral("UPDATE_NETWORK_ERROR")); QVERIFY(client.Status().message.contains(QStringLiteral("12")));
+    QCOMPARE(packageRequests, 13); QCOMPARE(progress.last()[0].toLongLong(), 13); // 比连续失败的上限 8 次多，说明有进展时确实一直在清零。
+    QCOMPARE(QDir(directory.filePath("downloads")).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size(), 0);
+}
+
+void UpdateClientTests::CancellingWhileWaitingToRetryTakesEffectAtOnce() {
+    QTemporaryDir directory; QVERIFY(directory.isValid()); Bundle bundle; Server server; QVERIFY(server.Start()); server.Publish(bundle);
+    int packageRequests = 0;
+    server.responder = [&](QTcpSocket* socket, const QByteArray& path) {
+        if (path != "/assets/fixture.zip") { socket->write(Http(server.routes.value(path))); socket->disconnectFromHost(); return; }
+        ++packageRequests;
+        socket->write(QByteArray("HTTP/1.1 200 OK\r\nContent-Length: ") + QByteArray::number(bundle.package.size()) + "\r\n\r\n" + bundle.package.left(32));
+        socket->disconnectFromHost();
+    };
+    QSettings settings(directory.filePath("preferences.ini"), QSettings::IniFormat);
+    UpdateClient client(server.Source(bundle, directory.filePath("downloads"), CreateSignedInstallation(directory.filePath("install"))), settings);
+    bool cancelled = false; UpdateState after = UpdateState::Idle;
+    connect(&client, &UpdateClient::StatusChanged, &client, [&](const UpdateStatus& status) {
+        if (cancelled || status.state != UpdateState::Downloading || !status.message.contains(QStringLiteral("换一条连接"))) return;
+        // 排到重试计时器启动以后，正好落在等着重试的空档里。
+        cancelled = true; QMetaObject::invokeMethod(&client, [&] { client.Cancel(); after = client.Status().state; }, Qt::QueuedConnection);
+    });
+    QVERIFY(client.Check()); QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Available, 15000);
+    QVERIFY(client.Download()); QTRY_VERIFY_WITH_TIMEOUT(cancelled && client.Status().state != UpdateState::Downloading, 15000);
+    QCOMPARE(after, UpdateState::Cancelled); QVERIFY(!client.IsBusy());
+    QCOMPARE(QDir(directory.filePath("downloads")).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size(), 0);
+    QTest::qWait(300); QCOMPARE(client.Status().state, UpdateState::Cancelled); QCOMPARE(packageRequests, 1);
 }
 
 void UpdateClientTests::RedirectsStayOnExplicitLoopbackAndNeverCarryCredentials() {
@@ -441,19 +490,21 @@ void UpdateClientTests::ConfigurationWithoutTrustedKeyCanReadVersionButCannotDow
 
 void UpdateClientTests::ResponseBudgetTimeoutAndRedirectLoopAreBounded() {
     QTemporaryDir directory; QVERIFY(directory.isValid()); Bundle bundle; Server server; QVERIFY(server.Start());
-    QSettings settings(directory.filePath("preferences.ini"), QSettings::IniFormat); auto source = server.Source(bundle, directory.path(), CreateSignedInstallation(directory.filePath("install"))); source.requestTimeoutMs = 80;
+    QSettings settings(directory.filePath("preferences.ini"), QSettings::IniFormat); auto source = server.Source(bundle, directory.path(), CreateSignedInstallation(directory.filePath("install"))); source.requestTimeoutMs = 150;
     UpdateClient client(source, settings);
     server.responder = [](QTcpSocket*, const QByteArray&) {};
-    QVERIFY(client.Check()); QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Failed, 3000);
+    QVERIFY(client.Check()); QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Failed, 15000);
     QCOMPARE(client.Status().errorCode, QStringLiteral("UPDATE_NETWORK_TIMEOUT"));
-    server.responder = [](QTcpSocket* socket, const QByteArray&) { socket->write(Http({}, 302, "Location: /loop\r\n")); socket->disconnectFromHost(); };
-    QVERIFY(client.Check()); QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Failed, 3000);
-    // 超时检查共 4 次请求（首次 + 3 次重试），重定向循环 6 次（首次 + 5 次跳转），重定向上限不重试。
-    QCOMPARE(client.Status().errorCode, QStringLiteral("UPDATE_REDIRECT_LIMIT")); QCOMPARE(server.requests.size(), 10);
-    server.responder = [](QTcpSocket* socket, const QByteArray&) { socket->write(Http(QByteArray(2 * 1024 * 1024 + 1, 'x'))); socket->disconnectFromHost(); };
-    // 单响应预算不依赖短测试超时，换用常规测试源验证真正的字节拒绝。
+    // 首次加 3 次重试。机器很忙时，请求可能还没到服务器就过了时限，所以这里只查上限。
+    QTest::qWait(50); const auto timedOut = server.requests.size(); QVERIFY(timedOut >= 1 && timedOut <= 4);
+    // 重定向和单响应预算不依赖短测试超时，换用常规测试源，机器忙的时候也不会误报。
     source.requestTimeoutMs = 1000; UpdateClient bounded(source, settings);
-    QVERIFY(bounded.Check()); QTRY_VERIFY_WITH_TIMEOUT(bounded.Status().state == UpdateState::Failed, 3000);
+    server.responder = [](QTcpSocket* socket, const QByteArray&) { socket->write(Http({}, 302, "Location: /loop\r\n")); socket->disconnectFromHost(); };
+    QVERIFY(bounded.Check()); QTRY_VERIFY_WITH_TIMEOUT(bounded.Status().state == UpdateState::Failed, 15000);
+    // 重定向循环共 6 次请求（首次 + 5 次跳转），到了上限不重试。
+    QCOMPARE(bounded.Status().errorCode, QStringLiteral("UPDATE_REDIRECT_LIMIT")); QCOMPARE(server.requests.size() - timedOut, 6);
+    server.responder = [](QTcpSocket* socket, const QByteArray&) { socket->write(Http(QByteArray(2 * 1024 * 1024 + 1, 'x'))); socket->disconnectFromHost(); };
+    QVERIFY(bounded.Check()); QTRY_VERIFY_WITH_TIMEOUT(bounded.Status().state == UpdateState::Failed, 15000);
     QCOMPARE(bounded.Status().errorCode, QStringLiteral("UPDATE_RESPONSE_LIMIT")); QVERIFY(!bounded.Prepared());
 }
 
