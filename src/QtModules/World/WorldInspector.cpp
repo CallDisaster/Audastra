@@ -485,7 +485,7 @@ void WorldModule::UpdateInspector(bool animate) {
         ? worldSelection_.EditStatus(SelectionContext(), *worldSelection_.Version()) : Status{};
     const bool repeated = std::ranges::any_of(editStatus.diagnostics, [](const auto& entry) { return entry.code == "MAP_PLACEMENT_NUMBERS_REPEATED"; });
     const bool inRoom = project_.RoomSeat() != 0;
-    const auto readOnlyNote = editStatus.Succeeded() ? tr("不能一起编辑")
+    const auto readOnlyNote = editStatus.Succeeded() ? tr("只读：%1").arg(SelectionRefusal())
         : repeated && inRoom ? tr("只读：有几件摆放共用一个编号。请先离开房间，换成新编号并保存，再开房间。")
         : tr("只读：%1").arg(WorldDiagnosticText(editStatus.diagnostics));
     renumberPlacements_->setVisible(repeated);

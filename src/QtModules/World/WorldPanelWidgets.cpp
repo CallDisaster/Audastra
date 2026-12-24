@@ -2,12 +2,16 @@
 #include "WorldPanelWidgets.h"
 #include "Widgets/Motion.h"
 
+#include <QAbstractSpinBox>
 #include <QButtonGroup>
+#include <QComboBox>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSlider>
 #include <QStyle>
 
 #include <algorithm>
@@ -22,7 +26,28 @@ public:
         return {std::max(hint.width(), content), hint.height()};
     }
 };
+
+class WheelToPage final : public QObject {
+public:
+    using QObject::QObject;
+    bool eventFilter(QObject* object, QEvent* event) override {
+        if (event->type() != QEvent::Wheel || static_cast<QWidget*>(object)->hasFocus()) return false;
+        event->ignore(); // 交给外面的滚动区
+        return true;
+    }
+};
 } // namespace
+
+void LeaveWheelToPage(QWidget& page) {
+    auto* filter = new WheelToPage(&page);
+    auto widgets = page.findChildren<QWidget*>();
+    widgets.push_back(&page);
+    for (auto* widget : widgets) {
+        if (!qobject_cast<QAbstractSpinBox*>(widget) && !qobject_cast<QComboBox*>(widget) && !qobject_cast<QSlider*>(widget)) continue;
+        widget->setFocusPolicy(Qt::StrongFocus); // 默认滚一下就算点进去了
+        widget->installEventFilter(filter);
+    }
+}
 
 QWidget* ScrollPage(QWidget* page, const char* name) {
     auto* scroll = new PageScroll;
@@ -32,6 +57,7 @@ QWidget* ScrollPage(QWidget* page, const char* name) {
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroll->setWidget(page);
+    LeaveWheelToPage(*page);
     return scroll;
 }
 

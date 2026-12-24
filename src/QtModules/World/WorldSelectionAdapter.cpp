@@ -23,6 +23,7 @@
 #include <QLineEdit>
 #include <QSignalBlocker>
 #include <QTreeView>
+#include <QThread>
 #include <QTimer>
 #include <QUuid>
 #include <algorithm>
@@ -158,7 +159,8 @@ bool WorldModule::SelectObjects(std::span<const Services::WorldObjectId> ids, Se
 }
 
 bool WorldModule::SelectionBoundToCurrentMap() const {
-    return !((viewport_ && !viewport_->ModelPresentationCurrent()) || project_.savingMap_
+    // 摆放要等新模型换上：画面里还是旧姿势。区域和镜头只是画在地上的线，不用等。
+    return !((viewport_ && !viewport_->ModelPresentationCurrent() && !selectedPlacements_.empty()) || project_.savingMap_
         || project_.sourceChangeSuspected_ || project_.sourceChangeConfirmed_
         || !selectionMapData_ || !worldSelection_.Version() || !project_.mapEdits_
         || selectionSessionIdentity_ != project_.mapEdits_->SessionIdentity()
@@ -175,6 +177,18 @@ bool WorldModule::SelectionEditable() const {
 bool WorldModule::SelectionDeletable() const {
     return SelectionBoundToCurrentMap()
         && worldSelection_.DeleteStatus(SelectionContext(), *worldSelection_.Version()).Succeeded();
+}
+
+QString WorldModule::SelectionRefusal(bool deleting) const {
+    if (deleting ? SelectionDeletable() : SelectionEditable()) return {};
+    if (project_.savingMap_) return tr("正在保存地图");
+    if (project_.sourceChangeSuspected_ || project_.sourceChangeConfirmed_) return tr("地图文件已变化，请先核对来源");
+    if (!SelectionBoundToCurrentMap())
+        return selectedPlacements_.empty() || !viewport_ || viewport_->ModelPresentationCurrent() ? tr("场景正在更新")
+            : modelWorker_ || worker_ ? tr("模型还在读取") : tr("新模型没有换上，画面只读");
+    const auto status = deleting ? worldSelection_.DeleteStatus(SelectionContext(), *worldSelection_.Version())
+        : worldSelection_.EditStatus(SelectionContext(), *worldSelection_.Version());
+    return WorldDiagnosticText(status.diagnostics);
 }
 
 std::uint64_t WorldModule::SelectionRevision() const {

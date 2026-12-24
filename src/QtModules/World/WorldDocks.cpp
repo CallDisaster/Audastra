@@ -89,7 +89,7 @@ QPushButton* WorldModule::BuildPanelMenu(QWidget* parent) {
             if (!entry.dock) continue;
             auto* action = menu->addAction(entry.dock->windowTitle());
             action->setCheckable(true);
-            action->setChecked(!entry.dock->isHidden());
+            action->setChecked(InFront(*entry.dock)); // 和工具条的按钮同一个说法：挡在后面的点一下是翻到前面
             connect(action, &QAction::triggered, this, [this, dock = entry.dock] { ToggleDock(dock); });
         }
         menu->addSeparator();

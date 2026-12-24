@@ -293,6 +293,9 @@ public:
     // 射线来自完成帧的视线；返回落点世界坐标，未命中返回空。笔画信号照常是 TerrainStroke*。
     using SurfacePicker = std::function<std::optional<std::array<double, 3>>(const Render::TerrainRay& ray, double maxDistance)>;
     void SetSurfacePicker(SurfacePicker picker);
+    // 笔划是在地上拖出一块范围，不是涂刷：拖开系统规定的距离才开始给出移动，按一下就松手没有移动；
+    // 拖出视口或地形以后，按最靠近的地形边缘给点；中途按下别的鼠标键取消这一笔。
+    void SetAreaStroke(bool area);
     [[nodiscard]] bool StrokeActive() const noexcept { return strokeActive_; }
     void SetTerrainBlockSelection(bool enabled);
     [[nodiscard]] bool TerrainBlockSelection() const noexcept { return terrainBlockSelection_; }
@@ -607,7 +610,11 @@ private:
         const Render::ViewProjectionFrame& frame) const;
     void BeginMove(QPointF point, const Render::ViewProjectionFrame& frame, bool rotate);
     void CancelMove();
+    void DropModelMove(); // 画面换了一套模型
     void CancelTerrainStroke();
+    void ExtendStroke(QPointF position); // 笔划里鼠标到了 position：换成落点发出 TerrainStrokeMoved
+    [[nodiscard]] std::optional<std::array<double, 2>> AreaStrokePoint(QPointF position, const Render::ViewProjectionFrame& frame) const;
+    [[nodiscard]] bool NearPress(QPointF position) const; // 离按下的地方不到系统规定的拖动距离
 
     QLibrary library_;
     QString backendLoadError_; // 渲染后端没载入的原因（LoadRenderBackendLibrary）
@@ -718,6 +725,7 @@ private:
     std::optional<std::uint32_t> selectedRequest_;
     std::optional<std::uint32_t> clickCycleAnchor_; // 来源请求
     bool moving_ = false, moved_ = false; // 按在选中对象上 / 已开始拖动
+    bool movingHandle_ = false; // moving_ 的是区域、镜头这些画在地上的，不是模型
     bool rotating_ = false; // 旋转由编辑命令驱动；Ctrl保留给减选。
     bool selectionBox_ = false;
     Qt::KeyboardModifiers selectionModifiers_ = Qt::NoModifier;
@@ -728,6 +736,9 @@ private:
     bool brushMode_ = false;
     SurfacePicker surfacePicker_;
     bool strokeActive_ = false;
+    bool areaStroke_ = false;
+    bool strokeDragged_ = false;
+    double strokeHeight_ = 0; // 落笔处的地面高度，拖出地形以后按这个高度算
     QPointF strokeLastPickPixel_;
     std::array<double, 2> pressGround_{};
     std::function<bool(double, double)> handleTest_;

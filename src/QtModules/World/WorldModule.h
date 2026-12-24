@@ -291,7 +291,10 @@ private:
     // 文档编辑/撤销/重做：静态路径原位重排；动画场景重建一次新身份与静态包。
     // 临时拖动和播放只传动态矩阵。区域/镜头叠加与选择一并更新。
     void RefreshPlacements();
+    // 模型还在读的时候又改了地图：只动了区域、镜头的话读着的照样能用，返回 true；别的修改要等读完重来。
+    [[nodiscard]] bool KeepModelLoad();
     bool StagePlacementInstances(const MapDocument& document, const WorldPlacementRefreshTimings& refresh = {});
+    void BeginInstanceTiming(const WorldPlacementRefreshTimings& refresh = {}); // 这一次修订的增量从现在开始计时
     void QueuePlacementInstances();
     [[nodiscard]] std::optional<Services::WorldInstanceBinding> CurrentPlacementBinding() const;
     void RememberCreatedPlacements(std::span<const MapData::PlacementId> rows,
@@ -397,6 +400,8 @@ private:
     // 删除可混选区域、镜头与摆放；其余身份与来源条件同 SelectionEditable。
     [[nodiscard]] bool SelectionDeletable() const;
     [[nodiscard]] bool SelectionBoundToCurrentMap() const;
+    // 选中的对象现在不能改（deleting 时：不能删）的原因；能改时为空。
+    [[nodiscard]] QString SelectionRefusal(bool deleting = false) const;
     [[nodiscard]] std::uint64_t SelectionRevision() const;
     void SelectAllWorldObjects();
     void NudgeSelection(double dx, double dy);
@@ -497,6 +502,8 @@ private:
     void DeletePlacementSelection();
     void RenumberPlacements(); // 共用编号的摆放换成新编号，换完才能修改
     void DuplicateSelectedAuxiliary();
+    // 现在能不能新建区域或镜头；不能时说明原因，写明怎么解决。
+    [[nodiscard]] bool CanCreateAuxiliary(MapDataKind kind);
     void CreateAuxiliary(MapDataKind kind);
     void EditSelectedAuxiliary();
     void DeleteSelectedAuxiliary();
@@ -511,8 +518,7 @@ private:
     void SetScatterActive(bool active);
     void SyncScatterScene();
     // “新建区域”工具（WorldRegionTool.cpp）：按住左键拖出一块，松手就新建；落笔在已选区域的手柄上时改这个区域。
-    struct RegionStroke { std::array<double, 2> from{}, to{}; bool editing = false; };
-    [[nodiscard]] bool RegionToolAllowed(); // 不能修改地图时在状态栏说明原因
+    struct RegionStroke { std::array<double, 2> from{}, to{}; bool editing = false; bool dragged = false; };
     void SetRegionToolActive(bool active);
     void UpdateRegionTool(); // 地形显示、清空后调用
     void StartRegionStroke(double x, double y);
@@ -525,6 +531,7 @@ private:
     void CreateRegion(const std::array<float, 4>& bounds); // 左、下、右、上
     // 地形、散布、新建区域这三个按住左键拖的工具一起收掉。
     void ReleaseBrushTools();
+    void LeaveTools(); // 放下手里的工具，回到选择
     // 散布和新建区域自己管视口的笔画：地形规则重读、地形重建时不打断它们。
     [[nodiscard]] bool OwnBrush() const { return CurrentTool() == Tool::Scatter || CurrentTool() == Tool::Region; }
     void ActivatePlacementTool();
@@ -555,7 +562,7 @@ private:
     [[nodiscard]] const MapData::CameraRecord* SelectedCamera() const;
     // 单击处的区域 / 镜头：编辑时只命中镜头目标与区域边框（内部留给框选）；点选时区域内部也算，锁定的也能选。
     [[nodiscard]] std::optional<Services::WorldObjectId> AuxiliaryAt(double x, double y, bool picking) const;
-    // 点到的区域：inside 为 false 时只碰边框；叠在一起时取面积最小的一个。
+    // 点到的区域：inside 为 false 时只碰边框；为 true 时先看鼠标在里面的，再看边框外侧附近的。叠在一起时取面积最小的一个。
     [[nodiscard]] std::optional<Services::WorldObjectId> RegionAt(double x, double y, bool inside,
         const std::function<bool(const Services::WorldObjectId&)>& usable) const;
     // 点选模式（WorldMapPick.cpp）：随请求进入 / 退出；有请求时把点到的对象交给请求方，返回 true 表示已处理。
@@ -805,6 +812,7 @@ private:
     std::vector<WorldUnresolvedPlacement> stagedUnresolved_;
     std::uint64_t allowedInstanceEditRevision_ = 0;
     std::shared_ptr<std::uint64_t> instanceRevisionGate_;
+    std::shared_ptr<std::uint64_t> loadingRevisionGate_; // modelWorker_ 正在读的动画模型用在哪一次修订上
     std::uint64_t modelGeneration_ = 0; // 模型线程运行期间又换代时，结束后按此补一次加载
     std::shared_ptr<const MapData::TerrainGridSnapshot> terrain_;
     std::optional<float> waterSurfaceOffset_, deepWaterLevel_; // 与 terrain_ 同时发布，单位浮水用

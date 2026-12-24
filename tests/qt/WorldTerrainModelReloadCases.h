@@ -277,6 +277,69 @@ void WorldModuleTests::UndoOfAnEditOlderThanTheSceneIsQuiet() {
     QCOMPARE(scene.Complaints(), QStringList{});
 }
 
+void WorldModuleTests::MarkerEditsKeepTheRunningModelLoad_data() {
+    QTest::addColumn<bool>("moveUnit"); QTest::addColumn<bool>("several");
+    QTest::newRow("regions-only") << false << false;
+    QTest::newRow("several-at-once") << false << true; // 房间里别人的修改一批送来，只通知一次
+    QTest::newRow("and-a-unit") << true << false;
+}
+
+// 模型还在读的时候新建、改动、撤销区域：读着的那份照样用，读完补上现在的修订，不重读。同时挪过单位才要重来。
+void WorldModuleTests::MarkerEditsKeepTheRunningModelLoad() {
+    QFETCH(bool, moveUnit); QFETCH(bool, several);
+    PlacementEditScene scene; QVERIFY(scene.Open(QStringLiteral("regions-while-loading.w3x")));
+    scene.page->show();
+    QTRY_VERIFY_WITH_TIMEOUT(scene.player->Ready() && scene.module->Viewport()->HasAnimationScene(), 10000);
+    scene.player->SetPlaying(false);
+    WORLD_TRY_VERIFY(*scene.player, !scene.player->Busy() && !scene.player->InstancesBusy());
+    const auto loading = [&] { return scene.module->PlaybackDiagnosticSnapshot()["model_load"].toObject()["worker_running"].toBool(); };
+    const auto region = [&](float left, bool tell = true) {
+        const MapData::RegionsDocument regions{5, {{left, -16, left + 32, 16, "Drawn while loading", 7, {}, "", {0, 0, 0, 255}}}, {}};
+        const bool done = scene.project.mapEdits_->EditRegions(regions).Succeeded();
+        return tell ? scene.Push(done) : done;
+    };
+    const auto submits = scene.state.rosterSubmits;
+    scene.player->Clear(); // 动画服务没了：下一次修改就整份重读
+    QVERIFY(region(-16) && loading());
+    // 不分派后台的完成通知，下面几次都算在读取途中。
+    QVERIFY(region(0, !several) && region(32));
+    if (moveUnit) QVERIFY(scene.Move(16.0f));
+    else scene.project.mapDataUndoStack_->undo();
+    QVERIFY(loading());
+    QTRY_VERIFY_WITH_TIMEOUT(scene.UpToDate() && !loading(), 10000);
+    QCOMPARE(scene.ShownX(), (std::vector{moveUnit ? 16.0f : -32.0f, 96.0f}));
+    QCOMPARE(scene.state.rosterSubmits - submits, std::uint64_t{moveUnit ? 0u : 1u}); // 补的那一次；重读的直接就是新的
+    QVERIFY(scene.Move(24.0f)); // 后面的修改照常接得上
+    QTRY_VERIFY(scene.UpToDate());
+    QCOMPARE(scene.ShownX(), (std::vector{24.0f, 96.0f}));
+    QCOMPARE(scene.state.rosterSubmits - submits, std::uint64_t{moveUnit ? 1u : 2u});
+    QCOMPARE(scene.Complaints(), QStringList{});
+}
+
+// 画面还是先前那一份、模型正在重读：属性栏照样跟上每一次修改，连着输入几个数都算数，画在地上的线也跟着动。
+void WorldModuleTests::TypedRegionNumbersCountWhileModelsReload() {
+    PlacementEditScene scene; QVERIFY(scene.Open(QStringLiteral("typing-while-loading.w3x")));
+    const auto region = [&] { return scene.project.mapEdits_->Snapshot().Regions()->entries.at(0); };
+    const MapData::RegionsDocument regions{5, {{-16, -16, 128, 16, "Typed", 7, {}, "", {0, 0, 0, 255}}}, {}};
+    QVERIFY(scene.Push(scene.project.mapEdits_->EditRegions(regions).Succeeded()));
+    scene.page->show();
+    QTRY_VERIFY_WITH_TIMEOUT(scene.player->Ready() && scene.module->Viewport()->HasAnimationScene(), 10000);
+    scene.player->SetPlaying(false);
+    WORLD_TRY_VERIFY(*scene.player, !scene.player->Busy() && !scene.player->InstancesBusy());
+    auto* left = scene.page->findChild<QDoubleSpinBox*>("worldRegionLeft"); QVERIFY(left);
+    QTRY_VERIFY(SelectAuxiliaryRow(*scene.page, MapData::MakeRegionId(0, region())) && left->isEnabled());
+    scene.player->Clear(); // 动画服务没了：下一次修改就整份重读，完成的通知在这中间不分派
+    auto steps = scene.project.mapDataUndoStack_->count();
+    for (const double value : {0.0, 32.0, 64.0}) {
+        left->setFocus(); left->setValue(value); QTest::keyClick(left, Qt::Key_Return);
+        QCOMPARE(region().left, static_cast<float>(value)); QCOMPARE(scene.project.mapDataUndoStack_->count(), ++steps);
+        QCOMPARE(left->value(), value); QVERIFY(left->isEnabled());
+        QVERIFY(scene.module->PlaybackDiagnosticSnapshot()["model_load"].toObject()["worker_running"].toBool());
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(scene.UpToDate(), 10000);
+    QCOMPARE(scene.Complaints(), QStringList{});
+}
+
 // 修改交给了渲染器、还没画完，渲染器就重建了（换渲染方式、重启渲染器、窗口重建）：重新交给新的渲染器，
 // 重建中间来的修改和后面的修改也都画得出来。世界页藏着时，交上去的修改要等它再显示才画得完，最容易碰上。
 void WorldModuleTests::PlacementEditsSurviveARebuiltRenderer_data() {

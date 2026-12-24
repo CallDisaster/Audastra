@@ -277,10 +277,10 @@ void WorldModule::StartDrag(double x, double y) {
 }
 
 void WorldModule::DragSelection(double x, double y) {
+    if (!dragStart_) return; // 没能起拖，或者半路取消了（地图被改过）：松开以前不再接着拖。从半路重新起拖会认错手柄
     if (!std::isfinite(x) || !std::isfinite(y)) { CancelDrag(); return; }
     if (!SelectionEditable()) { CancelDrag(); return; }
-    if (!dragStart_) StartDrag(x, y);
-    if (!dragStart_ || !dragSelectionVersion_ || dragMapKey_ != MapKey() || dragGeneration_ != generation_
+    if (!dragSelectionVersion_ || dragMapKey_ != MapKey() || dragGeneration_ != generation_
         || !worldSelection_.Snapshot(SelectionContext(), *dragSelectionVersion_).Succeeded()) { CancelDrag(); return; }
     const double dx = x - (*dragStart_)[0], dy = y - (*dragStart_)[1];
     if (const auto* region = SelectedRegion()) {
@@ -474,7 +474,11 @@ void WorldModule::FinishDrag() {
 }
 
 void WorldModule::DeleteSelection() {
-    if (MapPicking() || !SelectionDeletable()) return;
+    if (MapPicking() || selectionIds_.empty()) return;
+    if (const auto refusal = SelectionRefusal(true); !refusal.isEmpty()) {
+        selectionStatus_->setText(tr("不能删除：%1").arg(refusal));
+        return;
+    }
     const auto snapshot = worldSelection_.Snapshot(SelectionContext(), *worldSelection_.Version());
     if (!snapshot.Succeeded()) return;
     // 选择里有区域或镜头时（含与摆放混选）走共用删除事务，合成一次撤销。

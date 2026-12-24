@@ -172,6 +172,10 @@ WorldMinimapPreview::WorldMinimapPreview(QtProject::EditorProject& project, QWid
         Refresh();
     });
 }
+int WorldMinimapPreview::SteadyHeight() const {
+    const int height = minimumSizeHint().height();
+    return state_->isHidden() ? height : height - state_->minimumSizeHint().height() - layout()->spacing();
+}
 void WorldMinimapPreview::Refresh(bool force) {
     preview_.Request(options_, force);
 }

@@ -670,7 +670,7 @@ void WorldModule::Refresh() {
     if (buildingSplatPresenter_) buildingSplatPresenter_->Clear();
     buildingSplatGeneration_ = Render::NextAnimationSerial();
     if (modelStatus_) modelStatus_->setProperty("buildingSplatPreview", QVariant{});
-    instanceRegistry_.reset(); stagedInstanceRegistry_.reset(); instanceRevisionGate_.reset();
+    instanceRegistry_.reset(); stagedInstanceRegistry_.reset(); instanceRevisionGate_.reset(); loadingRevisionGate_.reset();
     pendingPlacements_.Clear(); placementCompletedScene_.reset(); placementCompletedFrame_.reset();
     const auto generation = ++generation_;
     loadStarted_ = std::chrono::steady_clock::now();
@@ -1236,6 +1236,14 @@ void WorldModule::RefreshBuildingSplats(bool rebindParent, const MapDocument* ca
     if (rebindParent) buildingSplatPresenter_->RebindParent();
 }
 
+bool WorldModule::KeepModelLoad() {
+    if (!modelWorker_ || worker_ || placementsDirty_ || !loadingRevisionGate_ || !project_.mapEdits_ || !project_.archiveSession_
+        || !viewport_->HasInstanceRosterSupport() // 有归档、能只改几个：装好以后补一次修改要用
+        || !project_.mapEdits_->OnlyMarkersSince(*loadingRevisionGate_)) return false;
+    *loadingRevisionGate_ = project_.mapEdits_->Revision();
+    return true;
+}
+
 void WorldModule::RefreshPlacements() {
     if (!page_ || !viewport_ || generation_ == 0) return;
     WorldPlacementRefreshTimings refresh;
@@ -1275,8 +1283,11 @@ void WorldModule::RefreshPlacements() {
     // 刷新typed选择和目录；缺模型、旧后端或重建路径保持原来的同步顺序。
     const bool outlinerAfterQueue = refresh.splatsDeferredToRoster;
     if (!outlinerAfterQueue) refresh.outlinerNs = refreshOutliner();
-    if (modelWorker_ || worker_) { placementsDirty_ = true; return; }
-    if (viewport_->VertexCount() == 0) { placementsDirty_ = true; return; }
+    if (modelWorker_ || worker_ || viewport_->VertexCount() == 0) {
+        if (!KeepModelLoad()) placementsDirty_ = true;
+        if (scene_) { UpdateOverlay(); UpdateSelectionText(); } // 还留着先前的画面：区域和镜头是画在地上的线，不用等模型。没有画面的，刷新目录时已经画过
+        return;
+    }
     if (!scene_) {
         // 异步场景过期时可能尚无可用旧场景；地形完成后仍须消费重试。
         // 明确失败已清 dirty，不在每次刷新时无限重试相同错误。

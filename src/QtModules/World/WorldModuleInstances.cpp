@@ -109,6 +109,17 @@ void WorldModule::RememberCreatedPlacements(std::span<const MapData::PlacementId
         placementInputStartedNs_, placementTransactionCompletedNs_);
     UpdateOverlay(); // 在后续整表registry准备前，渲染线程即可画出真正新增行的占位。
 }
+void WorldModule::BeginInstanceTiming(const WorldPlacementRefreshTimings& refresh) {
+    stagedInstanceTiming_ = {};
+    stagedInstanceTiming_.refresh = refresh;
+    stagedInstanceTiming_.generation = generation_;
+    stagedInstanceTiming_.editSessionIdentity = project_.mapEdits_->SessionIdentity();
+    stagedInstanceTiming_.documentRevision = project_.mapEdits_->Revision();
+    stagedInstanceTiming_.commandIdentity = project_.mapEdits_->LastAppliedEdit().CommandIdentity();
+    stagedInstanceTiming_.inputStartedNs = std::exchange(placementInputStartedNs_, 0);
+    stagedInstanceTiming_.transactionCompletedNs = std::exchange(placementTransactionCompletedNs_, 0);
+    stagedInstanceTiming_.captureStartedNs = WorldInstanceNowNs();
+}
 bool WorldModule::StagePlacementInstances(const MapDocument& document, const WorldPlacementRefreshTimings& refresh) {
     if (!animation_ || !instanceRegistry_ || !stagedInstanceRegistry_ || !instanceRevisionGate_
         || !project_.mapEdits_ || !viewport_->HasInstanceRosterSupport()) return false;
@@ -125,15 +136,7 @@ bool WorldModule::StagePlacementInstances(const MapDocument& document, const Wor
     }
     // 整张表换过的修改没有逐行对应关系，只能整页重建；这是正常做法，不报错。
     if (const auto receipt = project_.mapEdits_->LastAppliedEdit(); receipt.ChangesPlacements() && !receipt.HasPlacementLineage()) return false;
-    stagedInstanceTiming_ = {};
-    stagedInstanceTiming_.refresh = refresh;
-    stagedInstanceTiming_.generation = generation_;
-    stagedInstanceTiming_.editSessionIdentity = project_.mapEdits_->SessionIdentity();
-    stagedInstanceTiming_.documentRevision = revision;
-    stagedInstanceTiming_.commandIdentity = project_.mapEdits_->LastAppliedEdit().CommandIdentity();
-    stagedInstanceTiming_.inputStartedNs = std::exchange(placementInputStartedNs_, 0);
-    stagedInstanceTiming_.transactionCompletedNs = std::exchange(placementTransactionCompletedNs_, 0);
-    stagedInstanceTiming_.captureStartedNs = WorldInstanceNowNs();
+    BeginInstanceTiming(refresh);
     const auto& receipt = project_.mapEdits_->LastAppliedEdit();
     const auto& binding = stagedInstanceRegistry_->Binding();
     const auto activeScene = animation_->Scene();

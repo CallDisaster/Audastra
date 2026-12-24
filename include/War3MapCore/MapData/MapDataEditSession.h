@@ -104,6 +104,7 @@ public:
         [[nodiscard]] bool Restoring() const noexcept { return restoring_; } // Replay/Undo/Redo，不能当首次新增。
         [[nodiscard]] bool HasPlacementLineage() const noexcept;
         [[nodiscard]] bool ChangesPlacements() const noexcept;
+        [[nodiscard]] bool OnlyMarkers() const noexcept; // 只改了区域、镜头：地形和摆放一个字节也没有动
         [[nodiscard]] std::span<const PlacementRowLineage> PlacementLineage() const noexcept;
         // 本次应用方向的原生成员字节；未变化成员返回空，span由回执持有的命令保活。
         [[nodiscard]] std::optional<std::span<const std::byte>> PlacementMemberBytes(MapDataKind kind, bool after) const noexcept;
@@ -402,6 +403,8 @@ public:
     [[nodiscard]] EditReceipt LastEdit() const;
     // 最近一次真实应用（提交/Replay/Undo/Redo）；LastEdit仍供原统一撤销栈取得命令。
     [[nodiscard]] EditReceipt LastAppliedEdit() const { return lastApplied_; }
+    // 从那次修订以来有修改，而且改的只是区域、镜头。
+    [[nodiscard]] bool OnlyMarkersSince(std::uint64_t revision) const noexcept { return revision_ > revision && contentRevision_ <= revision; }
     [[nodiscard]] std::uint64_t SessionIdentity() const noexcept { return sessionIdentity_; }
     // 按回执重放（撤销/重做）。只核对本事务触及的成员；W3I被另一分区改过时，
     // 若本事务只改世界字段或只改设置字段且本侧仍等于预期，则只搬运本侧字段，否则拒绝。
@@ -542,6 +545,7 @@ private:
     [[nodiscard]] std::uint32_t CommandLane(const Command& command) const noexcept;
     [[nodiscard]] static MapDataEditLane InferEditLane(const Command& command) noexcept;
     [[nodiscard]] static bool OrdinaryMembersOnly(const Command& command) noexcept;
+    void Applied(std::shared_ptr<const Command> command, bool forward, bool restoring); // 改完以后：修订往前走一步，留下回执
     [[nodiscard]] static bool ChangesShape(const Command& command) noexcept; // 改地图大小或可玩范围
     [[nodiscard]] Status AllowedInRoom(const Command& command) const;
     [[nodiscard]] std::string TerrainHistoryStateFingerprint() const;
@@ -668,7 +672,7 @@ private:
     std::shared_ptr<const TerrainHistoryState> terrainHistoryEpoch_;
     std::size_t terrainJournalSavedCursor_ = 0;
     std::size_t cursor_ = 0;
-    std::uint64_t revision_ = 0;
+    std::uint64_t revision_ = 0, contentRevision_ = 0; // 后一个：最近一次不只是改区域、镜头的
     std::uint64_t sessionIdentity_ = 0, nextCommandIdentity_ = 1;
     std::uint64_t terrainSourceRevision_ = 0;
     EditReceipt lastApplied_;

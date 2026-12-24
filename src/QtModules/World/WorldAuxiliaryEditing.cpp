@@ -2,6 +2,7 @@
 #include "WorldAuxiliaryDialog.h"
 #include "WorldViewport.h"
 #include "EditorProject.h"
+#include "Modules/ModuleHost.h"
 #include "ProjectAuxiliaryEdits.h"
 #include "Widgets/ElidedLabel.h"
 #include "War3MapCore/MapData/PlacementEditing.h"
@@ -127,8 +128,30 @@ void WorldModule::ShowAuxiliaryDialog(Services::AuxiliaryEditRequest request,
     dialog->open();
 }
 
+bool WorldModule::CanCreateAuxiliary(MapDataKind kind) {
+    const auto title = kind == MapDataKind::Cameras ? tr("不能新建镜头") : tr("不能新建区域");
+    const auto binding = QtProject::CaptureAuxiliaryEditBinding(project_);
+    if (binding.Succeeded() && project_.triggerDocument_) return true;
+    // 新名称要和触发器里用到的名称核对，触发器没读出来时共用服务会拒绝；原因用触发器页的那一句，里面写着怎么解决。
+    const auto reason = !binding.Succeeded() ? WorldDiagnosticText(binding.diagnostics)
+        : project_.triggerStatus_.isEmpty() ? tr("这张地图的触发器还没有读出来。") : project_.triggerStatus_;
+    project_.AddDiagnostics(binding.diagnostics);
+    if (selectionStatus_) selectionStatus_->setText(tr("%1：%2").arg(title, reason));
+    if (host_ && binding.Succeeded()) {
+        War3Map::Plugins::NotificationPost post;
+        post.source = "world";
+        post.key = "world.auxiliary.triggers";
+        post.level = War3Map::Plugins::NotificationLevel::Warning;
+        post.title = title.toStdString();
+        post.text = tr("新名称要和触发器核对，触发器还没有读出来。%1").arg(reason).toStdString();
+        host_->PostNotification(post);
+    }
+    return false;
+}
+
 void WorldModule::CreateAuxiliary(MapDataKind kind) {
     if (kind != MapDataKind::Regions && kind != MapDataKind::Cameras) return;
+    if (!CanCreateAuxiliary(kind)) return;
     auto prepared = PrepareNew(project_, selectionStatus_, kind);
     if (!prepared) return;
     float x = 0, y = 0;
@@ -208,7 +231,7 @@ void WorldModule::DeleteSelectedAuxiliary() {
 }
 
 void WorldModule::DuplicateSelectedAuxiliary() {
-    if (!SelectionEditable()) return;
+    if (!SelectionEditable() || !CanCreateAuxiliary(selectedRegion_ ? MapDataKind::Regions : MapDataKind::Cameras)) return;
     const auto binding = QtProject::CaptureAuxiliaryEditBinding(project_);
     if (!binding.Succeeded()) { Report(project_, selectionStatus_, binding.diagnostics); return; }
     const auto sourceShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。

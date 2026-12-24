@@ -489,6 +489,7 @@ QWidget* WorldModule::BuildTerrainPage() {
         swatchName_->setText(terrainSwatches_->button(id)->toolTip());
         UpdateToolHint();
     });
+    LeaveWheelToPage(*terrainPalette_);
     return scroll;
 }
 

@@ -1,5 +1,5 @@
 // “新建区域”工具：在视口里按住左键拖出一块地，松手就新建这个区域。落笔在已选区域的角、边、中心上时改的是这个区域；
-// 单击选中点到的区域，Delete 删除，Esc 或再点一次按钮回到选择。修改经共用的区域服务提交，进同一个撤销栈。
+// 没有拖开就松手是单击，选中点到的区域。Delete 删除，Esc 或再点一次按钮回到选择。修改经共用的区域服务提交，进同一个撤销栈。
 #include "WorldModule.h"
 #include "WorldEditShapes.h"
 #include "WorldViewport.h"
@@ -16,13 +16,14 @@
 namespace War3Map::Modules {
 namespace WorldShapes {
 namespace {
-constexpr float kLift = 6.0f, kHandleLift = 8.0f, kCornerSize = 12.0f;
+constexpr float kLift = 6.0f, kHandleLift = 8.0f;
 
 float ShortSide(const Bounds& region) { return std::min(region[2] - region[0], region[3] - region[1]); }
 } // namespace
 
-RegionHandle PickRegionHandle(const Bounds& region, double x, double y) {
+RegionHandle PickRegionHandle(const Bounds& region, double x, double y, double outside) {
     RegionHandle handle;
+    if (x < region[0] - outside || x > region[2] + outside || y < region[1] - outside || y > region[3] + outside) return handle;
     // 中间的圈先判断：小区域处处离角很近，不先留出中心就只能改大小、移不动。
     const double cx = (double(region[0]) + region[2]) / 2, cy = (double(region[1]) + region[3]) / 2;
     if (std::hypot(cx - x, cy - y) <= std::min(kRegionReach, ShortSide(region) / 4.0)) { handle.centre = true; return handle; }
@@ -81,14 +82,21 @@ using namespace WorldShapes;
 void WorldModule::StartNewRegion() {
     (void)Widget();
     regionToolWanted_.clear();
-    if (regionTool_->isEnabled()) { regionTool_->setChecked(true); return; }
+    const bool settled = !needsRefresh_; // 等着重读时，画面、按钮和读取结果都还是上一张地图的
+    if (settled && regionTool_->isEnabled()) {
+        regionTool_->setChecked(true);
+        if (regionTool_->isChecked()) viewport_->setFocus(Qt::OtherFocusReason);
+        return;
+    }
     if (!project_.mapEdits_) { selectionStatus_->setText(tr("打开地图后才能新建区域")); return; }
-    if (terrain_ || terrainLoadFailed_) {
+    if (settled && (terrain_ || terrainLoadFailed_)) {
         selectionStatus_->setText(tr("这张地图不能在画面上拖出区域，请在场景目录的“新建”里按坐标新建"));
         return;
     }
-    // 地形还没显示出来：记下是哪张地图，显示后再切过去；期间换了地图就不算了。
+    // 地形还没显示出来：记下是哪张地图，显示后再切过去；期间换了地图或选了别的工具就不算了。
+    LeaveTools(); // 现在手里的不算“后来选的”
     regionToolWanted_ = MapKey();
+    selectionStatus_->setText(tr("地形显示后开始新建区域"));
 }
 
 void WorldModule::UpdateRegionTool() {
@@ -98,21 +106,14 @@ void WorldModule::UpdateRegionTool() {
     regionTool_->setEnabled(ready);
     if (!ready && regionTool_->isChecked()) regionTool_->setChecked(false);
     if (!ready || regionToolWanted_.isEmpty()) return;
-    const bool wanted = regionToolWanted_ == MapKey();
+    const bool wanted = regionToolWanted_ == MapKey() && !MapPicking();
     regionToolWanted_.clear();
-    if (wanted) regionTool_->setChecked(true);
-}
-
-bool WorldModule::RegionToolAllowed() {
-    const auto binding = QtProject::CaptureAuxiliaryEditBinding(project_);
-    if (binding.Succeeded()) return true;
-    project_.AddDiagnostics(binding.diagnostics);
-    if (selectionStatus_) selectionStatus_->setText(tr("不能新建区域：%1").arg(WorldDiagnosticText(binding.diagnostics)));
-    return false;
+    if (wanted) regionTool_->setChecked(true); // 等的时候可能已经在别处打字，不把光标抢过来
 }
 
 void WorldModule::SetRegionToolActive(bool active) {
     if (!viewport_) return;
+    viewport_->SetAreaStroke(active);
     if (!active) {
         CancelRegionStroke();
         regionCursor_.reset();
@@ -124,7 +125,6 @@ void WorldModule::SetRegionToolActive(bool active) {
     if (!SelectedRegion()) ClearSelection();
     viewport_->SetBrushMode(true);
     viewport_->setCursor(Qt::CrossCursor);
-    viewport_->setFocus(Qt::OtherFocusReason); // Esc 直接有效
 }
 
 void WorldModule::ReleaseBrushTools() {
@@ -134,8 +134,9 @@ void WorldModule::ReleaseBrushTools() {
 
 bool WorldModule::OnRegionHandle(double x, double y) const {
     const auto* region = SelectedRegion();
-    return region && SelectionEditable()
-        && PickRegionHandle({region->left, region->bottom, region->right, region->top}, x, y).Hit();
+    // 区域外面只有画出来的方块那么宽算在手柄上：再远一点落笔就是新的一块，能贴着已有的区域接着画。
+    return region && worldSelection_.Flags(*selectedRegion_).visible
+        && PickRegionHandle({region->left, region->bottom, region->right, region->top}, x, y, kCornerSize).Hit();
 }
 
 void WorldModule::HoverRegionTool(std::optional<std::array<double, 2>> point) {
@@ -154,17 +155,27 @@ void WorldModule::HoverRegionTool(std::optional<std::array<double, 2>> point) {
 
 void WorldModule::StartRegionStroke(double x, double y) {
     const bool editing = OnRegionHandle(x, y);
+    if (!editing && !CanCreateAuxiliary(MapDataKind::Regions)) return; // 落笔时就说明原因，不等拖完才拒绝
     regionCursor_ = std::array{x, y};
     regionStroke_ = RegionStroke{{x, y}, {x, y}, editing};
-    if (editing) StartDrag(x, y);
     UpdateOverlay();
 }
 
 void WorldModule::ExtendRegionStroke(double x, double y) {
     if (!regionStroke_) return;
+    const bool first = !std::exchange(regionStroke_->dragged, true);
     const auto before = DrawnRegion(regionStroke_->from, regionStroke_->to, terrain_.get());
     regionStroke_->to = {x, y};
-    if (regionStroke_->editing) { DragSelection(x, y); return; }
+    if (regionStroke_->editing) {
+        // 已选的区域现在不能改（锁着、正在保存等）时说明原因，这一笔不改它，也不在上面另画一个。
+        if (first) {
+            const auto refusal = SelectionRefusal();
+            if (refusal.isEmpty()) StartDrag(regionStroke_->from[0], regionStroke_->from[1]);
+            else if (selectionStatus_) selectionStatus_->setText(tr("不能修改这个区域：%1").arg(refusal));
+        }
+        DragSelection(x, y);
+        return;
+    }
     const auto drawn = DrawnRegion(regionStroke_->from, regionStroke_->to, terrain_.get());
     if (drawn == before) return;
     UpdateOverlay();
@@ -176,9 +187,12 @@ void WorldModule::ExtendRegionStroke(double x, double y) {
 void WorldModule::FinishRegionStroke() {
     if (!regionStroke_) return;
     const auto stroke = *std::exchange(regionStroke_, std::nullopt);
-    if (stroke.editing) { FinishDrag(); return; }
+    if (stroke.editing && stroke.dragged) {
+        if (dragStart_) FinishDrag();
+        return;
+    }
     regionCursor_ = stroke.to;
-    if (const auto drawn = DrawnRegion(stroke.from, stroke.to, terrain_.get())) {
+    if (const auto drawn = stroke.editing ? std::nullopt : DrawnRegion(stroke.from, stroke.to, terrain_.get())) {
         UpdateToolHint();
         CreateRegion(*drawn);
         UpdateOverlay(); // 没建成时也要收掉刚才拖的框
@@ -196,9 +210,8 @@ void WorldModule::FinishRegionStroke() {
 
 void WorldModule::CancelRegionStroke() {
     if (!regionStroke_) return;
-    const bool editing = regionStroke_->editing;
     regionStroke_.reset();
-    if (editing) CancelDrag();
+    if (dragStart_) CancelDrag();
     else { UpdateOverlay(); UpdateSelectionText(); }
 }
 
@@ -217,7 +230,7 @@ void WorldModule::AppendRegionToolOverlay(Render::OverlayLines& lines) const {
 std::optional<Services::WorldObjectId> WorldModule::RegionAt(double x, double y, bool inside,
     const std::function<bool(const Services::WorldObjectId&)>& usable) const {
     std::optional<Services::WorldObjectId> found;
-    double smallest = 0;
+    std::pair<bool, double> best; // 鼠标在里面的先于只碰到边框外侧的，其次面积小的
     for (std::uint32_t i = 0; i < regions_.size(); ++i) {
         const auto& region = regions_[i];
         if (x < region.left - kRegionReach || x > region.right + kRegionReach
@@ -227,8 +240,9 @@ std::optional<Services::WorldObjectId> WorldModule::RegionAt(double x, double y,
         if (!border && !inside) continue;
         const Services::WorldObjectId id = MapData::MakeRegionId(i, region);
         if (!usable(id)) continue;
-        const double area = double(region.right - region.left) * double(region.top - region.bottom);
-        if (!found || area < smallest) { smallest = area; found = id; }
+        const bool beside = inside && (x < region.left || x > region.right || y < region.bottom || y > region.top);
+        const std::pair rank{beside, double(region.right - region.left) * double(region.top - region.bottom)};
+        if (!found || rank < best) { best = rank; found = id; }
     }
     return found;
 }

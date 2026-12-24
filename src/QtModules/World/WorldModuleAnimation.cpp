@@ -1666,12 +1666,12 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
             work->diagnostics.push_back({DiagnosticSeverity::Error,"World","WORLD_ANIMATION_BUILD",e.what(),std::nullopt});
         }
     });
-    modelWorker_=worker;
+    modelWorker_=worker; loadingRevisionGate_=revisionGate;
     RecordModelLoad("preparing-animated");
     connect(worker,&QThread::finished,this,[this,work,placed,generation,cliffs,revision,mapKey,revisionGate,selectionSources,
         groundSerial = groundObjectsSerial_, catalogRevision = presentationVersion.catalogRevision, cliffLayer] {
         QtCommon::DiagnosticTimingScope installTiming("world-models-install");
-        modelWorker_=nullptr;
+        modelWorker_=nullptr; loadingRevisionGate_.reset();
         for (const auto& [variant, target] : work->variants) modelVariants_.insert_or_assign(variant, target);
         if (!page_) return;
         const auto current=[this,generation,revisionGate,mapKey,catalogRevision] {
@@ -1679,6 +1679,14 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
                 selectionCatalogRevision_==catalogRevision &&
                 (project_.mapEdits_?project_.mapEdits_->Revision():0)==*revisionGate;
         };
+        // 读的时候改过区域、镜头（见 KeepModelLoad）：登记挪到现在的修订，装好以后按平常的一次修改补给画面。
+        auto registry=work->registry;
+        if (work->frame && current() && *revisionGate!=revision) {
+            const auto now=CurrentDocument();
+            const auto moved=now && registry ? registry->AtRevision(*now,*revisionGate) : Result<decltype(registry)>{};
+            registry=moved.Succeeded() ? *moved.value : nullptr;
+            if (!registry) placementsDirty_=true;
+        }
         if (!current() || cliffs_ != cliffs || placementsDirty_) {
             placementsDirty_=true; modelGeneration_=generation_;
             if (viewport_->VertexCount()) StartModels(generation_);
@@ -1749,9 +1757,9 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
             SyncEditorHelperArt();
         }
         stagedPresentations_ = placed->presentations;
-        instanceRegistry_ = work->registry; stagedInstanceRegistry_ = work->registry;
+        instanceRegistry_ = work->registry; stagedInstanceRegistry_ = std::move(registry);
         stagedRequests_ = requests_; stagedPlacementIds_ = placementIds_; stagedUnresolved_ = unresolvedPlacements_;
-        instanceRevisionGate_ = revisionGate; allowedInstanceEditRevision_ = revision;
+        instanceRevisionGate_ = revisionGate; allowedInstanceEditRevision_ = *revisionGate;
         if (selectionPresenter_) {
             selectionPresenter_->SetSource(selectionSources, {work->service->Scene()->generation, revision, selectionSources.archiveSha},
                 [this, generation, mapKey] { return page_ && generation_ == generation && MapKey() == mapKey; });
@@ -1762,6 +1770,7 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
         if (placing_ || pasting_) StartPlacementPreview();
         ValidateSelection(); BindInstanceDiagnostics(); UpdateOverlay(); UpdateSelectionText();
         (void)viewport_->RefreshEditorVisibility(); // 分类只在真实accepted世界发布后加入独立显隐。
+        if (stagedInstanceRegistry_ != instanceRegistry_) { BeginInstanceTiming(); QueuePlacementInstances(); }
     });
     connect(worker,&QThread::finished,worker,&QObject::deleteLater); worker->start(QThread::LowPriority);
 }

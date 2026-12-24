@@ -332,10 +332,14 @@ Status MapDataEditSession::CommitCommand(Command value, const std::function<Stat
     }
     if (nextRestrictions) pathingRestrictions_.swap(nextRestrictions);
     cursor_ = history_.size();
-    const auto beforeRevision = revision_;
-    ++revision_;
-    lastApplied_ = EditReceipt(command, this, beforeRevision, revision_, true, command->replayed);
+    Applied(command, true, command->replayed);
     return Status::Ok();
+}
+
+void MapDataEditSession::Applied(std::shared_ptr<const Command> command, bool forward, bool restoring) {
+    const auto before = revision_++;
+    lastApplied_ = EditReceipt(std::move(command), this, before, revision_, forward, restoring);
+    if (!lastApplied_.OnlyMarkers()) contentRevision_ = revision_;
 }
 
 Status MapDataEditSession::EditSettings(const MapSettings& requested) {
@@ -706,6 +710,12 @@ bool MapDataEditSession::EditReceipt::ChangesPlacements() const noexcept {
         return change.kind == MapDataKind::Units || change.kind == MapDataKind::Doodads;
     });
 }
+bool MapDataEditSession::EditReceipt::OnlyMarkers() const noexcept {
+    return command_ && !command_->changes.empty() && OrdinaryMembersOnly(*command_) && !command_->startsAfter && !command_->nativePathingTouched
+        && std::all_of(command_->changes.begin(), command_->changes.end(), [](const auto& change) {
+            return change.kind == MapDataKind::Regions || change.kind == MapDataKind::Cameras;
+        });
+}
 bool MapDataEditSession::EditReceipt::HasPlacementLineage() const noexcept {
     if (!command_ || !command_->placements) return false;
     return std::all_of(command_->changes.begin(), command_->changes.end(), [this](const auto& change) {
@@ -969,20 +979,18 @@ void MapDataEditSession::Restore(const Command& command, bool forward) {
 bool MapDataEditSession::Undo() {
     if (!CanUndo() || revision_ == std::numeric_limits<std::uint64_t>::max()) return false;
     const auto command = history_[cursor_ - 1];
-    Restore(*history_[cursor_ - 1], false);
+    Restore(*command, false);
     --cursor_;
-    const auto beforeRevision = revision_++;
-    lastApplied_ = EditReceipt(command, this, beforeRevision, revision_, false, true);
+    Applied(command, false, true);
     return true;
 }
 
 bool MapDataEditSession::Redo() {
     if (!CanRedo() || revision_ == std::numeric_limits<std::uint64_t>::max()) return false;
     const auto command = history_[cursor_];
-    Restore(*history_[cursor_], true);
+    Restore(*command, true);
     ++cursor_;
-    const auto beforeRevision = revision_++;
-    lastApplied_ = EditReceipt(command, this, beforeRevision, revision_, true, true);
+    Applied(command, true, true);
     return true;
 }
 

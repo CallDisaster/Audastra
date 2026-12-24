@@ -126,7 +126,7 @@ struct BackendState {
     std::uint32_t width = 0, height = 0;
     std::uint64_t revision = 0;
     std::size_t vertices = 0;
-    WorldViewport* viewport = nullptr;
+    QPointer<WorldViewport> viewport; // 单位预览是另一个视口，可能比这个晚销毁
     bool destroyedBeforeWindow = true;
     bool stoppedBeforeDestroy = true;
     War3RenderCameraV2 camera{};
@@ -658,7 +658,7 @@ bool BindTerrain(WorldViewport& viewport, std::shared_ptr<const MapData::Terrain
 
 bool InstallAuxiliaryEditFixture(QtProject::EditorProject& project, const QString& root,
     const MapData::RegionRecord& region, const MapData::CameraRecord& camera,
-    const std::vector<MapData::CameraRecord>& moreCameras = {}) {
+    const std::vector<MapData::CameraRecord>& moreCameras = {}, const std::vector<MapArchiveMember>& more = {}) {
     auto grid = FlatGrid(5, 5);
     grid->header.mainTileset = 'A';
     grid->header.groundTilesets = {"Ldrt"}; grid->header.cliffTilesets = {"Cldi"};
@@ -674,7 +674,8 @@ bool InstallAuxiliaryEditFixture(QtProject::EditorProject& project, const QStrin
     auto opened = DirectoryWorkspace::Open(project.projectRoot_);
     if (!opened.Succeeded()) return false;
     project.directorySnapshot_ = std::make_unique<DirectoryWorkspace>(std::move(*opened.value));
-    const std::vector<MapArchiveMember> members{{"war3map.w3r", *regions.value}, {"war3map.w3c", *cameras.value}};
+    std::vector<MapArchiveMember> members{{"war3map.w3r", *regions.value}, {"war3map.w3c", *cameras.value}};
+    members.insert(members.end(), more.begin(), more.end());
     project.mapDocument_ = std::make_unique<MapDocument>(MapDocument::FromMembers(members));
     project.mapEdits_ = std::make_unique<MapData::MapDataEditSession>(*project.mapDocument_);
     if (!project.mapEdits_->AttachTerrain(*terrain.value).Succeeded()) return false;
@@ -853,6 +854,9 @@ private slots:
     void ResourceProblemsFollowPlacementEdits();
     void HiddenRestartKeepsTheBackendLoaded();
     void UndoOfAnEditOlderThanTheSceneIsQuiet();
+    void MarkerEditsKeepTheRunningModelLoad_data();
+    void MarkerEditsKeepTheRunningModelLoad();
+    void TypedRegionNumbersCountWhileModelsReload();
     void PlacementEditsSurviveARebuiltRenderer_data();
     void PlacementEditsSurviveARebuiltRenderer();
     void TerrainOnlySceneRequiresKnownEmptyPlacements_data();
@@ -952,8 +956,15 @@ private slots:
     void NativePlacementFrames();
     void DockWorkspaceUsesLeftTabsAndRestoresBottomAssets();
     void RegionToolDrawsEditsAndSelectsRegions();
+    void RegionToolTellsClicksFromDrags();
+    void RegionsStayEditableWhileModelsLoad();
+    void RegionToolSaysWhyTriggersAreMissing();
+    void PendingNewRegionYieldsToOtherToolsAndTyping();
+    void NewModelsDoNotDropADraggedRegion();
+    void NewRegionWaitsForTheReload();
     void PanelButtonsBringClosedPanelsBack();
     void LowWindowKeepsTheRegionCommands();
+    void ScrollingPagesDoesNotChangeNumbers();
     void ShadowRelationMemoRejectsForeignSourcesAndReusesRevision();
     void ShadowRelationMemoTracksHeightUndoRedoAndSavedBaseline();
     void ShadowRelationMemoTracksAttachGenerationsAndSessionIdentity();
@@ -3934,6 +3945,24 @@ void WorldModuleTests::PlacementClickDragAndKeys() {
     Mouse(viewport, QEvent::MouseMove, empty + QPointF(40, 0), Qt::NoButton, Qt::LeftButton);
     Mouse(viewport, QEvent::MouseButtonRelease, empty + QPointF(40, 0), Qt::LeftButton, Qt::NoButton);
     QVERIFY(started.count() == 1 && finished.count() == 1);
+    // 拖动途中画面换了一套模型：拖着地上的手柄就接着拖；拖着的是模型就到此为止，剩下的一段也不会变成转镜头。
+    for (const bool handle : {true, false}) {
+        if (!handle) viewport.SetSelectedRequest(37u);
+        const auto from = handle ? empty : center;
+        const auto view = viewport.SaveCamera();
+        finished.clear(); cancelled.clear();
+        Mouse(viewport, QEvent::MouseMove, from, Qt::NoButton, Qt::NoButton);
+        QTRY_VERIFY(viewport.HoverCoordinate().has_value());
+        Mouse(viewport, QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        Mouse(viewport, QEvent::MouseMove, from + QPointF(20, 0), Qt::NoButton, Qt::LeftButton);
+        QVERIFY(viewport.Moving());
+        QVERIFY(viewport.SetAnimationScene((*service.value)->Scene(), current, scene));
+        QCOMPARE(viewport.Moving(), handle); QCOMPARE(cancelled.count(), handle ? 0 : 1);
+        Mouse(viewport, QEvent::MouseMove, from + QPointF(40, 10), Qt::NoButton, Qt::LeftButton);
+        Mouse(viewport, QEvent::MouseButtonRelease, from + QPointF(40, 10), Qt::LeftButton, Qt::NoButton);
+        QCOMPARE(finished.count(), handle ? 1 : 0); QCOMPARE(viewport.SaveCamera(), view);
+    }
+    viewport.SetSelectedRequest(std::nullopt);
     // 摆放模式：单击地面发出摆放请求，不做实例点选；Esc 退出。
     QSignalSpy place(&viewport, &WorldViewport::PlaceRequested);
     QSignalSpy placingCancelled(&viewport, &WorldViewport::PlacingCancelled);
@@ -6076,6 +6105,7 @@ void WorldModuleTests::AuxiliaryDragCancellationAndIdentity() {
     viewport->MoveStarted(0, 64); viewport->MoveDragged(64, 64);
     QVERIFY(tableModule.EditCell(MapDataKind::Regions, 0, "right", "160").Succeeded());
     const auto newerRevision = project.mapEdits_->Revision();
+    for (const double at : {96.0, 64.0, 0.0}) viewport->MoveDragged(at, at); // 接着动也不会从半路重新起拖，把改大小变成挪走
     viewport->MoveFinished();
     QCOMPARE(project.mapEdits_->Revision(), newerRevision); QCOMPARE(project.mapDataUndoStack_->count(), 1);
     QCOMPARE(project.mapEdits_->Snapshot().Regions()->entries.front().left, 0.0f);

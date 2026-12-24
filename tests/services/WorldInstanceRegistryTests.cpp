@@ -149,6 +149,34 @@ void RefreshedModelsKeepIdentityAndDifferences() {
     Require(change.Succeeded() && change.value->delta.edits.size() == 1 && change.value->delta.additions.empty() && change.value->delta.removals.empty(),
         "only the moved unit changes, no model is replaced");
 }
+// 只改区域、镜头的修改认得出来；登记挪到新的修订以后身份不变、差别是空的，后面的修改照常接得上。摆放动过就不能这样挪。
+void MarkerEditsOnlyMoveTheRevision() {
+    const auto document = Source(); MapDataEditSession edits(document); const auto initial = Create(document,edits);
+    const auto region = [&](float left) { return edits.EditRegions({5,{{left,0,left + 64,64,"Area",1,{},"",{0,0,0,255}}},{}}).Succeeded(); };
+    Require(region(0) && edits.LastAppliedEdit().OnlyMarkers() && region(32) && edits.Undo() && edits.LastAppliedEdit().OnlyMarkers(),
+        "region edits and their undo are marker edits");
+    Require(edits.EditCameras({0,{{1,2,0,0,0,1650,0,70,5000,100,"View"}},{}}).Succeeded() && edits.LastAppliedEdit().OnlyMarkers(), "camera edits too");
+    const auto start = initial->Binding().editRevision, markers = edits.Revision();
+    Require(markers == start + 4 && edits.OnlyMarkersSince(start) && !edits.OnlyMarkersSince(markers), "several marker edits in a row, and nothing after the last one");
+    const auto moved = initial->AtRevision(edits.Snapshot(),edits.Revision());
+    Require(moved.Succeeded() && (*moved.value)->Binding().editRevision == edits.Revision() && (*moved.value)->Binding().mapRevision == edits.Revision(),
+        "the copy belongs to the current revision");
+    const auto unit = MakePlacementId(PlacementFile::Units,0,document.Units()->units[0]);
+    const auto difference = initial->DeltaTo(**moved.value);
+    Require((*moved.value)->Find(unit) == initial->Find(unit) && difference.Succeeded() && difference.value->additions.empty()
+        && difference.value->removals.empty() && difference.value->edits.empty() && difference.value->rows.empty(), "no instance changes");
+    Require(!(*moved.value)->AtRevision(edits.Snapshot(),initial->Binding().editRevision).Succeeded(),"never back to an earlier revision");
+    const PlacementMove move{unit,{20,30,40},{}};
+    Require(MovePlacements(edits,std::span(&move,1)).Succeeded() && !edits.LastAppliedEdit().OnlyMarkers(),"moving a unit is no marker edit");
+    const auto stale = (*moved.value)->AtRevision(edits.Snapshot(),edits.Revision());
+    Require(!stale.Succeeded() && stale.diagnostics.front().code == "WORLD_INSTANCE_MEMBER_STALE","changed placements need a real difference");
+    const auto change = Advance(**moved.value,edits);
+    Require(change.delta.edits.size() == 1 && change.delta.additions.empty() && change.delta.removals.empty(),"later edits continue from the moved copy");
+    const auto unitMoved = edits.Revision();
+    Require(!edits.OnlyMarkersSince(start) && !edits.OnlyMarkersSince(markers) && region(16) && edits.OnlyMarkersSince(unitMoved)
+        && edits.Undo() && edits.OnlyMarkersSince(unitMoved) && edits.Undo() && !edits.OnlyMarkersSince(unitMoved),"a moved unit counts, and so does its undo");
+    MapDataEditSession terrain(document); Require(!terrain.LastAppliedEdit().OnlyMarkers(),"no edit, no marker edit");
+}
 void TailAndReorderedCapturesKeepExactDifferences() {
     const auto document = Source(); MapDataEditSession edits(document);
     const auto capture = [](const MapDocument& source) {
@@ -226,7 +254,7 @@ void TailAndReorderedCapturesKeepExactDifferences() {
 }
 }
 int main() {
-    try { DeleteMoveCopyAndReplayKeepExactIdentities(); ReusedCreationNumbersAndUntrustedTablesCannotReuseIdentity(); PreparedDifferencesRemainOwnedAndCoalesced(); RefreshedModelsKeepIdentityAndDifferences(); TailAndReorderedCapturesKeepExactDifferences(); }
+    try { DeleteMoveCopyAndReplayKeepExactIdentities(); ReusedCreationNumbersAndUntrustedTablesCannotReuseIdentity(); PreparedDifferencesRemainOwnedAndCoalesced(); RefreshedModelsKeepIdentityAndDifferences(); MarkerEditsOnlyMoveTheRevision(); TailAndReorderedCapturesKeepExactDifferences(); }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
     std::cout << "world instance registry tests passed\n"; return 0;
 }

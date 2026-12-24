@@ -294,6 +294,7 @@ void WorldScatterBrush::RebuildPalette() {
         paletteTable_->setItem(row, 1, new QTableWidgetItem(QString::fromStdString(entry.rawcode)));
         auto* weight = Number(paletteTable_, "worldScatterWeight", 0.01, 1000, entry.weight, 2);
         paletteTable_->setCellWidget(row, 2, weight);
+        WorldUi::LeaveWheelToPage(*weight);
         connect(weight, &QDoubleSpinBox::valueChanged, this, [this, code = entry.rawcode](double value) {
             for (auto& item : palette_) if (item.rawcode == code) item.weight = value;
         });

@@ -21,6 +21,8 @@ class WorldMinimapPreview final : public QWidget {
 public:
     explicit WorldMinimapPreview(QtProject::EditorProject& project, QWidget* parent = nullptr,
         WorldViewport* viewport = nullptr);
+    // 最少要多高，不算“更新中…”这类会自己出现又消失的状态行：按它决定放不放得下，改一下地图小地图不会跟着消失。
+    [[nodiscard]] int SteadyHeight() const;
 
 private:
     void Refresh(bool force = false);

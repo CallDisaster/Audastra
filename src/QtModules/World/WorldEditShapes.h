@@ -12,6 +12,7 @@ namespace War3Map::Modules::WorldShapes {
 
 inline constexpr float kGrid = 32.0f;      // 原版区域按 32 单位对齐
 inline constexpr double kRegionReach = 32; // 离区域的角、边多近算碰到
+inline constexpr float kCornerSize = 12;   // 四角方块的半边长
 inline constexpr Render::OverlayColor kSelected{0.36f, 0.92f, 0.68f}; // R03 薄荷绿
 
 using Bounds = std::array<float, 4>; // 左、下、右、上
@@ -25,7 +26,8 @@ struct RegionHandle {
     bool centre = false;
     [[nodiscard]] bool Hit() const noexcept { return corner >= 0 || edge >= 0 || centre; }
 };
-[[nodiscard]] RegionHandle PickRegionHandle(const Bounds& region, double x, double y);
+// outside：在区域外面多远仍算碰到。
+[[nodiscard]] RegionHandle PickRegionHandle(const Bounds& region, double x, double y, double outside = kRegionReach);
 
 // 从 from 拖到 to 圈出的区域：两头对齐网格；只拖开一个方向时另一个方向补一格（朝鼠标那一侧，不出地形）。
 // 两个方向都没拖开时为空。

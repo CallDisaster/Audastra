@@ -934,7 +934,16 @@ void WorldViewport::BeginMove(QPointF point, const Render::ViewProjectionFrame& 
         else ClearCoordinates(PickDiagnostic(hits.diagnostics));
         rotating_ = moving_ && rotate;
     }
-    if (!moving_ && handleTest_) moving_ = handleTest_(pressGround_[0], pressGround_[1]);
+    movingHandle_ = !moving_ && handleTest_ && handleTest_(pressGround_[0], pressGround_[1]);
+    moving_ = moving_ || movingHandle_;
+}
+
+// 按住的模型不在了，这一次拖动到此为止，剩下的一段也不当作转镜头。区域和镜头跟模型没有关系，接着拖。
+void WorldViewport::DropModelMove() {
+    if (moving_ && movingHandle_) return;
+    const bool dragged = moving_ && moved_;
+    CancelMove();
+    if (dragged) { dragButton_ = Qt::NoButton; dragging_ = false; }
 }
 
 void WorldViewport::CancelMove() {
@@ -956,7 +965,7 @@ bool WorldViewport::SetModelScene(std::shared_ptr<const Render::WorldModelScene>
         return false;
     }
     animationRenderer_.reset(); animationScene_.reset(); animationFrame_.reset();
-    if (models != models_) { CancelMove(); selectedInstance_.reset(); selectedRequest_.reset(); }
+    if (models != models_) { DropModelMove(); selectedInstance_.reset(); selectedRequest_.reset(); }
     models_ = std::move(models);
     return true;
 }
@@ -1112,6 +1121,12 @@ void WorldViewport::SetSurfacePicker(SurfacePicker picker) {
     ScheduleHover();
 }
 
+void WorldViewport::SetAreaStroke(bool area) {
+    if (areaStroke_ == area) return;
+    CancelTerrainStroke();
+    areaStroke_ = area;
+}
+
 void WorldViewport::SetTerrainBlockSelection(bool enabled) {
     if (terrainBlockSelection_ == enabled && !placing_) return;
     CancelTerrainStroke(); CancelMove();
@@ -1129,6 +1144,53 @@ void WorldViewport::CancelTerrainStroke() {
     dragging_ = false;
     pressView_.reset();
     emit TerrainStrokeCancelled();
+}
+
+bool WorldViewport::NearPress(QPointF position) const {
+    const auto displacement = position - pressPosition_;
+    return std::abs(displacement.x()) + std::abs(displacement.y()) < QApplication::startDragDistance();
+}
+
+std::optional<std::array<double, 2>> WorldViewport::AreaStrokePoint(QPointF position, const Render::ViewProjectionFrame& frame) const {
+    if (!strokeTerrain_) return std::nullopt;
+    const QPointF inside(std::clamp(position.x(), 0.0, std::max(0.0, width() - 1.0)),
+        std::clamp(position.y(), 0.0, std::max(0.0, height() - 1.0)));
+    const auto picked = PickAt(inside, frame, strokeTerrain_.get());
+    if (!picked.Succeeded()) return std::nullopt;
+    if (picked.value->hit) return std::array{picked.value->hit->position[0], picked.value->hit->position[1]};
+    // 鼠标下面没有地形：取视线落到落笔高度的那一点，再收回到地形的边上。看向天上时没有这样的点，留在上一个位置。
+    const auto view = Render::MakeViewRayFromLogical(frame,
+        {static_cast<std::uint32_t>(width()), static_cast<std::uint32_t>(height()), devicePixelRatioF()}, {inside.x(), inside.y()});
+    if (!view.Succeeded()) return std::nullopt;
+    const auto& [origin, direction] = view.value->ray;
+    if (direction[2] > -1e-6 || origin[2] <= strokeHeight_) return std::nullopt;
+    const double distance = (strokeHeight_ - origin[2]) / direction[2];
+    const auto& header = strokeTerrain_->header;
+    const auto along = [&](std::size_t axis, std::uint32_t vertices) {
+        const double low = header.offset[axis], high = low + (double(vertices) - 1) * MapData::TerrainGridSnapshot::tileSize;
+        return std::clamp(origin[axis] + distance * direction[axis], low, std::max(low, high));
+    };
+    return std::array{along(0, header.width), along(1, header.height)};
+}
+
+void WorldViewport::ExtendStroke(QPointF position) {
+    if (areaStroke_ && !strokeDragged_) {
+        if (NearPress(position)) return;
+        strokeDragged_ = true;
+    }
+    const auto frame = ReadPickingFrame();
+    if (!frame.Succeeded()) return;
+    std::optional<std::array<double, 2>> point;
+    if (surfacePicker_) {
+        if (const auto surface = PickSurfaceAt(position, *frame.value)) point = {(*surface)[0], (*surface)[1]};
+    } else if (areaStroke_) {
+        point = AreaStrokePoint(position, *frame.value);
+    } else if (const auto picked = PickAt(position, *frame.value, strokeTerrain_.get()); picked.Succeeded() && picked.value->hit) {
+        point = {picked.value->hit->position[0], picked.value->hit->position[1]};
+    }
+    if (!point) return;
+    strokeLastPickPixel_ = position;
+    emit TerrainStrokeMoved((*point)[0], (*point)[1]);
 }
 
 bool WorldViewport::SetGroundMesh(std::shared_ptr<const Render::TerrainGroundMesh> ground) {
@@ -1379,6 +1441,7 @@ void WorldViewport::mousePressEvent(QMouseEvent* event) {
         if (placing_ && event->button() == Qt::RightButton) {
             placing_ = false; emit PlacingCancelled(); event->accept(); return;
         }
+        if (strokeActive_ && areaStroke_ && event->button() != dragButton_) { CancelTerrainStroke(); event->accept(); return; }
         setFocus();
         ++selectionGestureSerial_; selectionRetries_ = 0; lastPickSourceFailure_.clear();
         selectionBox_ = false;
@@ -1408,8 +1471,9 @@ void WorldViewport::mousePressEvent(QMouseEvent* event) {
                 } else if (dragButton_ == Qt::LeftButton && brushMode_) {
                     const auto picked = PickAt(pressPosition_, *frame.value);
                     if (picked.Succeeded() && picked.value->hit) {
-                        strokeActive_ = true;
+                        strokeActive_ = true; strokeDragged_ = false;
                         strokeTerrain_ = terrain_;
+                        strokeHeight_ = picked.value->hit->position[2];
                         strokeLastPickPixel_ = pressPosition_;
                         dragging_ = true;
                         emit TerrainStrokeStarted(picked.value->hit->position[0], picked.value->hit->position[1]);
@@ -1442,27 +1506,12 @@ void WorldViewport::mouseMoveEvent(QMouseEvent* event) {
     }
     if (strokeActive_) {
         mousePosition_ = event->position();
-        const auto frame = ReadPickingFrame();
-        if (frame.Succeeded() && surfacePicker_) {
-            if (const auto surface = PickSurfaceAt(event->position(), *frame.value)) {
-                strokeLastPickPixel_ = event->position();
-                emit TerrainStrokeMoved((*surface)[0], (*surface)[1]);
-            }
-        } else if (frame.Succeeded()) {
-            const auto picked = PickAt(event->position(), *frame.value, strokeTerrain_.get());
-            if (picked.Succeeded() && picked.value->hit) {
-                strokeLastPickPixel_ = event->position();
-                emit TerrainStrokeMoved(picked.value->hit->position[0], picked.value->hit->position[1]);
-            }
-        }
+        ExtendStroke(event->position());
         event->accept(); return;
     }
     if (brushMode_ && dragButton_ == Qt::LeftButton) { event->accept(); return; }
     if (!dragging_) {
-        const auto displacement = event->position() - pressPosition_;
-        if (std::abs(displacement.x()) + std::abs(displacement.y()) < QApplication::startDragDistance()) {
-            event->accept(); return;
-        }
+        if (NearPress(event->position())) { event->accept(); return; }
         dragging_ = true;
         if (dragButton_ == Qt::LeftButton && !moving_ && !placing_ && !brushMode_
             && !selectionModifiers_.testFlag(Qt::AltModifier)) {
@@ -1522,17 +1571,7 @@ void WorldViewport::mouseReleaseEvent(QMouseEvent* event) {
             ScheduleHover(); event->accept(); return;
         }
         if (strokeActive_) {
-            if (event->position() != strokeLastPickPixel_) {
-                const auto frame = ReadPickingFrame();
-                if (frame.Succeeded() && surfacePicker_) {
-                    if (const auto surface = PickSurfaceAt(event->position(), *frame.value))
-                        emit TerrainStrokeMoved((*surface)[0], (*surface)[1]);
-                } else if (frame.Succeeded()) {
-                    const auto picked = PickAt(event->position(), *frame.value, strokeTerrain_.get());
-                    if (picked.Succeeded() && picked.value->hit)
-                        emit TerrainStrokeMoved(picked.value->hit->position[0], picked.value->hit->position[1]);
-                }
-            }
+            if (event->position() != strokeLastPickPixel_) ExtendStroke(event->position());
             strokeActive_ = false;
             strokeTerrain_.reset();
             emit TerrainStrokeFinished();
@@ -1549,9 +1588,7 @@ void WorldViewport::mouseReleaseEvent(QMouseEvent* event) {
             ScheduleHover(); event->accept(); return;
         }
         moving_ = rotating_ = false;
-        const auto displacement = event->position() - pressPosition_;
-        if (dragButton_ == Qt::LeftButton && !brushMode_ && !dragging_ &&
-            std::abs(displacement.x()) + std::abs(displacement.y()) < QApplication::startDragDistance()) {
+        if (dragButton_ == Qt::LeftButton && !brushMode_ && !dragging_ && NearPress(event->position())) {
             if (terrainBlockSelection_) FinishTerrainBlockSelection(event->position());
             else if (placing_) FinishPlacement(event->position(), event->modifiers().testFlag(Qt::ControlModifier),
                 selectionGestureSerial_, pressCameraSerial_, 0);

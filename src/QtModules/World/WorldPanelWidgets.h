@@ -17,6 +17,8 @@ namespace War3Map::Modules::WorldUi {
 [[nodiscard]] QWidget* Surface(QWidget* parent = nullptr);
 // 内容可能比面板高的一页：装进上下滚动的区域。宽度仍跟着内容，高度不再撑大面板。
 [[nodiscard]] QWidget* ScrollPage(QWidget* page, const char* name);
+// page（和里面）的数字框、下拉框、滑条没点进去时不吃滚轮：滚动页面经过它们，数值不会跟着变。后加进来的控件再调一次。
+void LeaveWheelToPage(QWidget& page);
 // 小号大写分组标题。
 [[nodiscard]] QLabel* SectionLabel(const QString& text, QWidget* parent);
 // 动态属性变化后重新套用样式。

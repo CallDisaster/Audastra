@@ -124,13 +124,26 @@ Result<std::shared_ptr<const WorldInstanceRegistry>> WorldInstanceRegistry::Crea
     if (const auto status = output->Capture(requests,rows,defaults); !status.Succeeded()) return {std::nullopt,status.diagnostics};
     return Output::Success(std::move(output));
 }
-std::shared_ptr<const WorldInstanceRegistry> WorldInstanceRegistry::WithModels(std::span<const Render::ModelInstanceRequest> requests) const {
-    if (requests.size() != captured_.size()) return nullptr;
+std::shared_ptr<WorldInstanceRegistry> WorldInstanceRegistry::Copy() const {
     auto next = std::shared_ptr<WorldInstanceRegistry>(new WorldInstanceRegistry(*this));
     next->snapshotIdentity_ = std::make_shared<const SnapshotIdentity>();
     next->previousSnapshotIdentity_.reset(); next->previousDelta_.reset();
+    return next;
+}
+std::shared_ptr<const WorldInstanceRegistry> WorldInstanceRegistry::WithModels(std::span<const Render::ModelInstanceRequest> requests) const {
+    if (requests.size() != captured_.size()) return nullptr;
+    auto next = Copy();
     for (std::size_t i = 0; i < requests.size(); ++i) next->captured_[i].model = requests[i];
     return next;
+}
+Result<std::shared_ptr<const WorldInstanceRegistry>> WorldInstanceRegistry::AtRevision(const MapDocument& document, std::uint64_t revision) const {
+    using Output = Result<std::shared_ptr<const WorldInstanceRegistry>>;
+    const auto hashes = Hashes(document); if (!hashes.Succeeded()) return {std::nullopt, hashes.diagnostics};
+    if (revision < binding_.editRevision || *hashes.value != memberHashes_)
+        return Output::Failure("World.Instances", "WORLD_INSTANCE_MEMBER_STALE", "登记以后摆放变过，不能只换修订。");
+    auto next = Copy();
+    next->binding_.mapRevision = next->binding_.editRevision = revision;
+    return Output::Success(std::move(next));
 }
 Result<WorldInstanceRegistryChange> WorldInstanceRegistry::Prepare(const MapData::MapDataEditSession::EditReceipt& receipt,
     const WorldInstanceBinding& expected, std::uint64_t nextMapRevision, const MapDocument& nextDocument,

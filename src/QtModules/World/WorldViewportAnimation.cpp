@@ -98,7 +98,7 @@ Result<War3RenderInstanceRosterResultV2> WorldViewport::PollAnimationRoster(std:
     auto result = animationRenderer_->PollRoster(ticket);
     if (!result.Succeeded() || result.value->state == WAR3_RENDER_ROSTER_QUEUED) return result;
     if (result.value->state == WAR3_RENDER_ROSTER_COMPLETED) {
-        CancelMove(); selectedInstance_.reset(); selectedRequest_.reset();
+        DropModelMove(); selectedInstance_.reset(); selectedRequest_.reset();
         models_ = std::move(pendingInstanceRoster_->picking);
         animationScene_ = std::move(pendingInstanceRoster_->scene);
         animationFrame_ = std::move(pendingInstanceRoster_->frame);
@@ -177,7 +177,7 @@ void WorldViewport::InvalidateAnimationPicking() {
     bugPreparationHistory_.clear(); bugPreparationFailure_ = {};
     if (!animationScene_) return;
     animationPickingCurrent_ = false;
-    CancelMove(); pressView_.reset(); pressModelPolicy_.reset();
+    DropModelMove(); pressView_.reset(); pressModelPolicy_.reset();
     ClearCoordinates(tr("动画画面已冻结，只读；等待同来源的新模型场景"));
 }
 bool WorldViewport::SubmitAnimation() {
@@ -236,7 +236,7 @@ bool WorldViewport::SetAnimationScene(std::shared_ptr<const Render::AnimatedMode
     if (renderer_) {
         if (!SubmitAnimation(scene, frame, bridge)) return false;
     }
-    CancelMove(); selectedInstance_.reset(); selectedRequest_.reset(); models_=std::move(picking);
+    DropModelMove(); selectedInstance_.reset(); selectedRequest_.reset(); models_=std::move(picking);
     animationScene_=std::move(scene); animationFrame_=std::move(frame); animationRenderer_=std::move(bridge);
     animationPickingCurrent_ = true;
     RetainAnimationPickFrame();

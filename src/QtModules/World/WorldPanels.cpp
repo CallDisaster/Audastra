@@ -229,7 +229,7 @@ QString Integer(double value) { return QString::number(static_cast<long long>(st
 class ToolPanel final : public QFrame {
 public:
     using QFrame::QFrame;
-    void SetParts(QWidget* page, QWidget* minimap) { page_ = page; minimap_ = minimap; }
+    void SetParts(QWidget* page, WorldMinimapPreview* minimap) { page_ = page; minimap_ = minimap; }
     [[nodiscard]] QSize minimumSizeHint() const override {
         const auto hint = QFrame::minimumSizeHint();
         return page_ ? QSize(hint.width(), page_->minimumSizeHint().height()) : hint;
@@ -245,10 +245,10 @@ private:
     static constexpr int kListRoom = 96; // 显示小地图时，目录至少比最小高度多出这么多（约四行）
     void Fit() {
         if (page_ && minimap_)
-            minimap_->setVisible(height() >= page_->minimumSizeHint().height() + kListRoom + minimap_->minimumSizeHint().height());
+            minimap_->setVisible(height() >= page_->minimumSizeHint().height() + kListRoom + minimap_->SteadyHeight());
     }
     QWidget* page_ = nullptr;
-    QWidget* minimap_ = nullptr;
+    WorldMinimapPreview* minimap_ = nullptr;
 };
 
 } // namespace
@@ -662,15 +662,7 @@ void WorldModule::BuildStatusBar(QVBoxLayout* layout) {
 void WorldModule::ConnectEditing() {
     connect(showRegions_, &QPushButton::toggled, this, &WorldModule::UpdateOverlay);
     connect(showCameras_, &QPushButton::toggled, this, &WorldModule::UpdateOverlay);
-    connect(selectTool_, &QPushButton::clicked, this, [this] {
-        StopTerrainBlockTool();
-        StopPlacing();
-        ReleaseBrushTools();
-        // 松手核验期间按钮已暂时取消勾选，不能只依赖toggled(false)取消事务。
-        CancelTerrainStroke();
-        resumeBrushAfterRender_ = false;
-        UpdateToolState();
-    });
+    connect(selectTool_, &QPushButton::clicked, this, &WorldModule::LeaveTools);
     connect(placeToggle_, &QPushButton::toggled, this, [this](bool shown) {
         if (shown) {
             StopTerrainBlockTool();
@@ -711,7 +703,7 @@ void WorldModule::ConnectEditing() {
         if (shown) { RefreshAssetBrowser(); if (assetDock_) { assetDock_->show(); assetDock_->raise(); } }
     });
     connect(regionTool_, &QPushButton::toggled, this, [this](bool shown) {
-        if (shown && !RegionToolAllowed()) {
+        if (shown && !CanCreateAuxiliary(MapDataKind::Regions)) {
             const QSignalBlocker blocker(regionTool_);
             regionTool_->setChecked(false);
             return;
@@ -731,6 +723,9 @@ void WorldModule::ConnectEditing() {
         UpdateOverlay();
         // 场景目录里能看到画出来的区域；关掉的不强行打开。
         if (shown && toolDock_ && !toolDock_->isHidden()) toolDock_->raise();
+    });
+    connect(regionTool_, &QPushButton::clicked, this, [this](bool on) {
+        if (on) viewport_->setFocus(Qt::OtherFocusReason); // Esc、Delete 直接有效
     });
     connect(scatter_, &WorldScatterBrush::OverlayChanged, this, &WorldModule::UpdateOverlay);
     connect(scatter_, &WorldScatterBrush::StatusText, this, [this](const QString& text) { if (selectionStatus_) selectionStatus_->setText(text); });
@@ -928,6 +923,17 @@ void WorldModule::ActivatePlacementTool() {
     UpdateToolState();
 }
 
+void WorldModule::LeaveTools() {
+    StopTerrainBlockTool();
+    StopPlacing();
+    ReleaseBrushTools();
+    // 松手核验期间按钮已暂时取消勾选，不能只依赖toggled(false)取消事务。
+    CancelTerrainStroke();
+    resumeBrushAfterRender_ = false;
+    regionToolWanted_.clear();
+    UpdateToolState();
+}
+
 WorldModule::Tool WorldModule::CurrentTool() const {
     if (regionTool_ && regionTool_->isChecked()) return Tool::Region;
     if (scatterToggle_ && scatterToggle_->isChecked()) return Tool::Scatter;
@@ -942,6 +948,7 @@ void WorldModule::UpdateToolState() {
     if (pointLightPlacing_ && (CurrentTool() != Tool::Select || terrainBlockPasting_ || pasting_ || !viewport_ || !viewport_->Placing()))
         StopPointLightPlacing(false);
     const auto tool = CurrentTool();
+    if (tool != Tool::Select) regionToolWanted_.clear(); // 等地形的时候选了别的工具
     // 点选期间换了工具或开始摆放 / 粘贴：结束点选，参数保持原值。
     if (mapPickShown_ && MapPicking()
         && (tool != Tool::Select || pasting_ || pointLightPlacing_ || terrainBlockSelecting_ || terrainBlockPasting_))
