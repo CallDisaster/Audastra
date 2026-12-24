@@ -9,7 +9,7 @@
 
 namespace Audastra::Runtime32 {
 inline constexpr std::uint32_t kMagic = 0x41555254;
-inline constexpr std::uint32_t kVersion = 14;
+inline constexpr std::uint32_t kVersion = 15;
 inline constexpr DWORD kRuntimeFailure = 0xA001;
 inline constexpr std::size_t kPathCapacity = 4096;
 inline constexpr std::size_t kLuaProbePayloadCapacity = 512 * 1024;
@@ -115,6 +115,18 @@ struct SharedEvidence {
     LONG cursorLock = 0;
     LONG cursorLockInstalled = 0;
     LONG cursorClips = 0;
+    // 多开测试的一个窗口：和别的窗口分开、放好位置，自己走进编辑器开的那一局。内容见 War3Map::Runtime::MatchWindow。
+    LONG matchWindow = 0;
+    LONG matchWindowInstalled = 0;
+    LONG matchStage = 0;
+    LONG matchQuiet = 0;
+    LONG matchSilent = 0;
+    LONG matchSystemGraphics = 0;
+    RECT matchPlace{};
+    char matchName[16]{};
+    wchar_t matchTitle[128]{};
+    DWORD matchAnnouncementBytes = 0;
+    char matchAnnouncement[600]{};
     DWORD errorWin32 = 0;
     char errorStage[96]{};
     char nativeObserverFailureText[4096]{};

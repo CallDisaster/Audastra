@@ -1,5 +1,6 @@
 #include "../RuntimeProtocol.h"
 #include "../RuntimeFiles.h"
+#include "War3MapCore/Runtime/MatchWindow.h"
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -312,7 +313,14 @@ void Case(const std::filesystem::path& base, const std::filesystem::path& launch
 // 窗口隐身与游戏版本无关，原创游戏建的顶层窗口必须被隐身、不进任务栏、不激活。
 // 静音同样与版本无关：要求静音时 Miles 替身打开声卡必须失败，没要求时必须照常成功。
 // Display：作者看着的测试的显示设置（无边框窗口化 + OpenGL + 限制鼠标），不带静音。
-enum class BareHook { None, BackgroundPlay, WindowCloak, Display };
+// MatchWindows：多开三个窗口，每个窗口一个启动器、一份回执；原创 Game.dll 不是 1.27a，三个都必须拒绝。
+enum class BareHook { None, BackgroundPlay, WindowCloak, Display, MatchWindows };
+std::wstring MatchWindowArgument(std::string name) {
+    War3Map::Runtime::MatchWindow window;
+    window.name = std::move(name);
+    window.announcement = std::string("\xF7\x30\x14\x00", 4) + std::string(16, '\x01');
+    return L" --match-window " + War3Map::Runtime::WriteMatchWindow(window);
+}
 void BareCase(const std::filesystem::path& base, const std::filesystem::path& launcher,
     const std::filesystem::path& bootstrap, const std::filesystem::path& fakeWar3,
     const std::filesystem::path& fakeGame, const char* name, BareHook hook) {
@@ -368,6 +376,9 @@ void BareCase(const std::filesystem::path& base, const std::filesystem::path& la
     Require(run(prefix + L" --cursor-lock on", 5000) == 64 && !std::filesystem::exists(receipt), "cursor lock accepts only explicit enabled");
     Require(run(prefix + L" --game-window borderless --window-cloak enabled", 5000) == 64 && !std::filesystem::exists(receipt),
         "display settings never combine with the unseen cloaked window");
+    Require(run(prefix + L" --match-window 1;0;0;0;0;0;61;;f730", 5000) == 64 && !std::filesystem::exists(receipt), "a match window must be complete");
+    Require(run(prefix + MatchWindowArgument("a") + L" --background-play enabled", 5000) == 64 && !std::filesystem::exists(receipt),
+        "a match window decides about foreground, sound and place itself");
     // 静音不走游戏命令行（1.27a 不认 -nosound，会连带丢掉 -loadfile），由 bootstrap 让 Miles 替身打不开声卡。
     const bool muted = hook == BareHook::BackgroundPlay || hook == BareHook::WindowCloak;
     auto command = prefix;
@@ -375,8 +386,22 @@ void BareCase(const std::filesystem::path& base, const std::filesystem::path& la
     if (hook == BareHook::BackgroundPlay) command += L" --background-play enabled";
     if (hook == BareHook::WindowCloak) command += L" --window-cloak enabled";
     if (hook == BareHook::Display) command += L" --game-window borderless --game-renderer opengl --cursor-lock enabled";
+    if (hook == BareHook::MatchWindows) command += MatchWindowArgument("one") + MatchWindowArgument("two") + MatchWindowArgument("three");
     const auto exit = run(command, 22000);
     const auto text = Read(receipt);
+    if (hook == BareHook::MatchWindows) {
+        Require(exit == kRuntimeFailure, "the first bad exit code is returned after every window has ended");
+        for (const auto& [file, player] : {std::pair{L"receipt.json", "one"}, std::pair{L"receipt-2.json", "two"}, std::pair{L"receipt-3.json", "three"}}) {
+            const auto one = Read(work / file);
+            Require(one.find("match-window-game-identity") != std::string::npos && one.find("\"runtimeInitialized\":false") != std::string::npos
+                && one.find("\"matchWindow\":{\"installed\":false,\"stage\":0,\"name\":\"" + std::string(player) + "\"") != std::string::npos,
+                "every window has its own launcher, receipt and player");
+            Require(one.find("\"-window\"]") != std::string::npos && one.find("-loadfile") == std::string::npos, "a match window starts at the main menu");
+        }
+        CleanupOwned(base, work, ownedFiles, RuntimeLayout::Flat);
+        std::cout << "PASS " << name << " (receipts in owned task directory)\n";
+        return;
+    }
     Require(text.find("\"runtimeMode\":\"bare\"") != std::string::npos, "receipt reports bare mode");
     Require(text.find("\"gameRuntimeVerified\":false") != std::string::npos, "bare fixture cannot claim gameplay");
     Require(text.find("\"fixturePluginBits\":0") != std::string::npos, "bare mode loads no extension runtime");
@@ -590,7 +615,7 @@ int wmain(int argc, wchar_t** argv) {
         Require(std::filesystem::create_directory(base), "unique root");
         const std::filesystem::path launcher(argv[1]), bootstrap(argv[2]), war3(argv[3]), game(argv[4]), runtime(argv[5]);
         if (onlyProbeCase) {
-            std::cout << "FILTERED diagnostic 1 case: probe-blocked-duplicate; this is not the default 38-case suite.\n";
+            std::cout << "FILTERED diagnostic 1 case: probe-blocked-duplicate; this is not the default 42-case suite.\n";
             ProbeCase(base, launcher, bootstrap, war3, game, runtime, L"probe-blocked-duplicate", false);
             std::cout << "FILTERED 1/1 original diagnostic fixture passed; not a full-suite result.\n";
             return 0;
@@ -617,6 +642,7 @@ int wmain(int argc, wchar_t** argv) {
         BareCase(base, launcher, bootstrap, war3, game, "bare-background-play-identity", BareHook::BackgroundPlay);
         BareCase(base, launcher, bootstrap, war3, game, "bare-window-cloak", BareHook::WindowCloak);
         BareCase(base, launcher, bootstrap, war3, game, "bare-display", BareHook::Display);
+        BareCase(base, launcher, bootstrap, war3, game, "bare-match-windows", BareHook::MatchWindows);
         ProbeCase(base, launcher, bootstrap, war3, game, runtime, L"probe-valid", true);
         ProbeCase(base, launcher, bootstrap, war3, game, runtime, L"probe-sandbox", true);
         ProbeCase(base, launcher, bootstrap, war3, game, runtime, L"probe-redirect", true);
@@ -636,7 +662,7 @@ int wmain(int argc, wchar_t** argv) {
         ProbeCase(base, launcher, bootstrap, war3, game, runtime, L"probe-blocked-short-duplicate", false);
         ProbeCase(base, launcher, bootstrap, war3, game, runtime, L"probe-blocked-capacity", false);
         ProbeCase(base, launcher, bootstrap, war3, game, runtime, L"probe-blocked-invalid", false);
-        std::cout << "38/38 original console fixtures passed; no Warcraft/YDWE/GUI/GPU executed.\n";
+        std::cout << "42/42 original console fixtures passed; no Warcraft/YDWE/GUI/GPU executed.\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << "FAIL " << error.what() << '\n'; return 1; }
 }

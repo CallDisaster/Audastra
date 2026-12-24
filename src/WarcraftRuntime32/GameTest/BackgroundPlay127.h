@@ -13,4 +13,7 @@ namespace Audastra::Runtime32::GameTest {
 // 入口事实取自同一作者的 WarVK（Game.dll 1.27a 生命周期钩子），代码按本项目重写。
 [[nodiscard]] bool InstallBackgroundPlay127(const OwnLua::GameImage127& image, std::string& error);
 
+// 失焦后消息循环每圈空等几毫秒，存在游戏的这个变量里；与 1.27a 不符时为空。
+[[nodiscard]] volatile DWORD* IdleSleepValue127(const OwnLua::GameImage127& image);
+
 } // namespace Audastra::Runtime32::GameTest

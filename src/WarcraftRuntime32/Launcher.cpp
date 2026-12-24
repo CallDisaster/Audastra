@@ -1,12 +1,14 @@
 #include "RuntimeProtocol.h"
 #include "RuntimeFiles.h"
 #include "War3MapCore/Runtime/LuaTestMailboxValidation.h"
+#include "War3MapCore/Runtime/MatchWindow.h"
 #include <detours.h>
 #include <charconv>
 #include <cstdio>
 #include <cstring>
 #include <cwctype>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 
 using namespace Audastra::Runtime32;
@@ -477,6 +479,10 @@ struct RunReceipt {
         json += ",\"cursorLock\":" + std::string(flag(evidence && evidence->cursorLock));
         json += ",\"cursorLockInstalled\":" + std::string(flag(evidence && evidence->cursorLockInstalled));
         json += ",\"cursorClips\":" + std::to_string(evidence ? evidence->cursorClips : 0);
+        if (evidence && evidence->matchWindow) {
+            json += ",\"matchWindow\":{\"installed\":" + std::string(flag(evidence->matchWindowInstalled)) + ",\"stage\":" + std::to_string(evidence->matchStage);
+            json += ",\"name\":" + Json(evidence->matchName) + ",\"systemGraphics\":" + flag(evidence->matchSystemGraphics) + '}';
+        }
         if (evidence && evidence->runtimeMode == RuntimeMode::OwnedLua) {
             const auto& owned = evidence->ownedLua;
             json += ",\"ownedLua\":{\"mapSha256\":" + Json(owned.mapSha256) + ",\"nonce\":" + Json(owned.nonce);
@@ -608,7 +614,8 @@ int Run(int argc, wchar_t** argv) {
         std::fputs("Required: --game --map --runtime --bootstrap --receipt [--runtime-layout flat|ydwe-tree"
             "|plugin-config --runtime-module -|i|l|il|<bin\\x.dll or plugin\\warcraft3\\x.dll> ...]"
             " | --runtime-mode bare (no --runtime) [--background-play enabled] [--game-nosound enabled] [--window-cloak enabled]"
-            " [--game-window borderless|fullscreen] [--game-renderer opengl] [--cursor-lock enabled]\n", stderr);
+            " [--game-window borderless|fullscreen] [--game-renderer opengl] [--cursor-lock enabled]"
+            " [--match-window <window> ...]\n", stderr);
         return 64;
     }
     std::filesystem::path game, runtime, bootstrap, receiptPath;
@@ -620,6 +627,7 @@ int Run(int argc, wchar_t** argv) {
     // 显示设置：省略即窗口化、Direct3D、不限制鼠标。
     std::wstring gameWindow;
     bool openGl = false, cursorLock = false;
+    std::optional<War3Map::Runtime::MatchWindow> match;
     std::wstring ownedMapSha, ownedNonce, ownedMailboxHandle, ownedWindowPolicy;
     DWORD ownedTimeout = 0;
     std::wstring probeNonce, expectedProbeMapSha, desktop, probeRenderer;
@@ -686,6 +694,10 @@ int Run(int argc, wchar_t** argv) {
         else if (key == L"--cursor-lock" && !cursorLock) {
             if (std::wstring_view(argv[index + 1]) != L"enabled") return 64;
             cursorLock = true;
+        }
+        else if (key == L"--match-window" && !match) {
+            match = War3Map::Runtime::ReadMatchWindow(argv[index + 1]);
+            if (!match) return 64;
         }
         else if (key == L"--lua-map-sha256" && ownedMapSha.empty()) ownedMapSha = argv[index + 1];
         else if (key == L"--lua-session-nonce" && ownedNonce.empty()) ownedNonce = argv[index + 1];
@@ -783,6 +795,8 @@ int Run(int argc, wchar_t** argv) {
     } else if (!expectedProbeMapSha.empty() || (!owned && !desktop.empty()) || probeTimeoutSpecified || !probeScript.empty() || !expectedProbeScriptSha.empty() || !nonfatalBlockedPaths.empty() || desktopWitnessRequested || windowDiagnosticsRequested || !probeRenderer.empty()) return 64;
     // 显示设置只给作者看着的测试：不与隐身窗口、探针或无人值守观察窗口同用。
     if ((!gameWindow.empty() || openGl || cursorLock) && (windowCloak || probe || !ownedWindowPolicy.empty())) return 64;
+    // 多开的窗口自己定位置、自己管前后台；观察期限、热重载和探针只看一个游戏。
+    if (match && (backgroundPlay || noSound || windowCloak || cursorLock || !gameWindow.empty() || probe || ownedTimeout || hotReload || !ownedMailboxHandle.empty())) return 64;
     const bool borderless = gameWindow == L"borderless";
     game = game.lexically_normal(); runtime = runtime.lexically_normal(); bootstrap = bootstrap.lexically_normal();
     Handle output(CreateFileW(receiptPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
@@ -861,6 +875,18 @@ int Run(int argc, wchar_t** argv) {
     shared->gameWindowMode = borderless ? 1 : gameWindow == L"fullscreen" ? 2 : 0;
     shared->openGl = openGl ? 1 : 0;
     shared->cursorLock = cursorLock ? 1 : 0;
+    if (match) {
+        shared->matchWindow = 1;
+        shared->matchQuiet = match->quiet ? 1 : 0;
+        shared->matchSilent = match->silent ? 1 : 0;
+        shared->matchSystemGraphics = match->systemGraphics ? 1 : 0;
+        shared->matchPlace = {match->left, match->top, match->left + match->width, match->top + match->height};
+        strcpy_s(shared->matchName, match->name.c_str());
+        if (!match->title.empty() && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, match->title.c_str(), -1, shared->matchTitle,
+            static_cast<int>(std::size(shared->matchTitle)))) return fail("match-window-title");
+        std::memcpy(shared->matchAnnouncement, match->announcement.data(), match->announcement.size());
+        shared->matchAnnouncementBytes = static_cast<DWORD>(match->announcement.size());
+    }
     if (owned) {
         wcscpy_s(shared->ownedLua.mapPath, (game.parent_path() / map).c_str());
         strcpy_s(shared->ownedLua.mapSha256, Utf8(ownedMapSha).c_str());
@@ -1041,11 +1067,12 @@ int Run(int argc, wchar_t** argv) {
     result.gameArgv = {game.wstring()};
     if (gameWindow != L"fullscreen") result.gameArgv.push_back(L"-window");
     if (!probeRenderer.empty() || openGl) result.gameArgv.push_back(L"-opengl");
-    result.gameArgv.push_back(L"-loadfile"); result.gameArgv.push_back(map);
+    // 多开的窗口从主菜单进编辑器开的那一局，地图由那一局说。
+    if (!match) { result.gameArgv.push_back(L"-loadfile"); result.gameArgv.push_back(map); }
     // 唯一向量既形成实际 CreateProcessW 命令，也进入回执；缺省命令字节形态保持不变。
     std::wstring command = Quote(result.gameArgv.front());
     for (std::size_t index = 1; index < result.gameArgv.size(); ++index)
-        command += L" " + (index + 1 == result.gameArgv.size() ? Quote(result.gameArgv[index]) : result.gameArgv[index]);
+        command += L" " + (!match && index + 1 == result.gameArgv.size() ? Quote(result.gameArgv[index]) : result.gameArgv[index]);
     STARTUPINFOEXW startup{}; startup.StartupInfo.cb = sizeof(startup); startup.lpAttributeList = attributes.value;
     if (result.minimizedNoActivateRequested || result.visibleNoActivateRequested) {
         // 显式观察窗口供无人值守开发验证；普通 F9 没有观察期限，不改变其窗口显示。
@@ -1084,7 +1111,7 @@ int Run(int argc, wchar_t** argv) {
         if (shared->hookInstalled && shared->gameObserved && shared->runtimeInitialized
             && (!backgroundPlay || shared->backgroundPlayInstalled) && (!windowCloak || shared->cloakWindowInstalled)
             && (!noSound || shared->muteSoundInstalled) && (!borderless || shared->borderlessWindowInstalled)
-            && (!cursorLock || shared->cursorLockInstalled)) break;
+            && (!cursorLock || shared->cursorLockInstalled) && (!match || shared->matchWindowInstalled)) break;
         const auto terminal = WaitForSingleObject(target.value, 50);
         if (terminal == WAIT_OBJECT_0) break;
         if (terminal != WAIT_TIMEOUT) return abort("game-initialization-wait");
@@ -1132,7 +1159,7 @@ int Run(int argc, wchar_t** argv) {
     if (shared->failed || !shared->hookInstalled || !shared->gameObserved || !shared->runtimeInitialized
         || (backgroundPlay && !shared->backgroundPlayInstalled) || (windowCloak && !shared->cloakWindowInstalled)
         || (noSound && !shared->muteSoundInstalled) || (borderless && !shared->borderlessWindowInstalled)
-        || (cursorLock && !shared->cursorLockInstalled)) {
+        || (cursorLock && !shared->cursorLockInstalled) || (match && !shared->matchWindowInstalled)) {
         if (!shared->failed) { result.stage = "runtime-initialization-unconfirmed"; result.error = ERROR_INVALID_DATA; }
         result.bridgeExit = kRuntimeFailure;
     } else if (shared->providerModuleCount && !shared->providerRegistrationsVerified) {
@@ -1143,9 +1170,60 @@ int Run(int argc, wchar_t** argv) {
     if (!result.Write()) return 65;
     return static_cast<int>(result.bridgeExit);
 }
+// 多开：命令行里第一个窗口归自己，其余每个窗口再起一个自己，别的参数都一样；回执各写各的，文件名加上 -2、-3。
+// 新进程继承同一个 Job，编辑器结束测试时一起结束。
+bool StartOtherWindows(int argc, wchar_t** argv, std::vector<wchar_t*>& own, std::vector<std::unique_ptr<Handle>>& others) {
+    std::vector<const wchar_t*> windows;
+    own.assign(argv, argv + (std::min)(argc, 1));
+    std::size_t receipt = 0;
+    for (int index = 1; index + 1 < argc; index += 2) {
+        const std::wstring_view key(argv[index]);
+        if (key == L"--match-window" && !windows.empty()) { windows.push_back(argv[index + 1]); continue; }
+        if (key == L"--match-window") windows.push_back(argv[index + 1]);
+        if (key == L"--receipt") receipt = own.size() + 1;
+        own.push_back(argv[index]); own.push_back(argv[index + 1]);
+    }
+    if (argc % 2 == 0) own.push_back(argv[argc - 1]); // 参数不成对：留给 Run 报错
+    if (windows.size() < 2 || !receipt) return true;
+    std::array<wchar_t, 32768> image{};
+    const auto length = GetModuleFileNameW(nullptr, image.data(), static_cast<DWORD>(image.size()));
+    if (!length || length >= image.size()) return false;
+    for (std::size_t window = 1; window < windows.size(); ++window) {
+        std::wstring command = Quote(image.data());
+        for (std::size_t index = 1; index < own.size(); ++index) {
+            std::wstring value(own[index]);
+            if (index == receipt) {
+                const std::filesystem::path file(value);
+                value = (file.parent_path() / (file.stem().wstring() + L"-" + std::to_wstring(window + 1) + file.extension().wstring())).wstring();
+            } else if (index % 2 == 0 && std::wstring_view(own[index - 1]) == L"--match-window") value = windows[window];
+            command += L' ' + Quote(value);
+        }
+        STARTUPINFOW startup{}; startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        if (!CreateProcessW(image.data(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) return false;
+        CloseHandle(process.hThread);
+        others.push_back(std::make_unique<Handle>(process.hProcess));
+    }
+    return true;
+}
 } // namespace
 int wmain(int argc, wchar_t** argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-    try { return Run(argc, argv); }
-    catch (...) { std::fputs("Audastra runtime bridge failed before a confirmed result.\n", stderr); return 65; }
+    std::vector<std::unique_ptr<Handle>> others;
+    int result = 65;
+    try {
+        std::vector<wchar_t*> own;
+        if (StartOtherWindows(argc, argv, own, others)) result = Run(static_cast<int>(own.size()), own.data());
+        else { // 少一个窗口这一局就凑不齐：刚起来的那几个也不要了
+            for (const auto& other : others) TerminateProcess(other->value, kRuntimeFailure);
+            std::fputs("Audastra runtime bridge could not start every window.\n", stderr);
+        }
+    } catch (...) { std::fputs("Audastra runtime bridge failed before a confirmed result.\n", stderr); }
+    // 自己的窗口关了，别的窗口还可以接着玩；全关了才算结束，返回第一个不正常的退出码。
+    for (const auto& other : others) {
+        DWORD code = kRuntimeFailure;
+        if (WaitForSingleObject(other->value, INFINITE) == WAIT_OBJECT_0) GetExitCodeProcess(other->value, &code);
+        if (result == 0) result = static_cast<int>(code);
+    }
+    return result;
 }

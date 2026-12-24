@@ -33,19 +33,23 @@ target_link_libraries(audastra-japi-runtime PUBLIC audastra-japi)
 target_compile_options(audastra-japi-runtime PRIVATE /utf-8 /W4 /permissive-)
 option(AUD_JAPI_BRIDGE_EXPERIMENTAL "Opt in to unqualified JAPI string bridge in the owned test runtime" OFF)
 
+add_library(audastra-module-import STATIC ModuleImport.cpp)
 add_executable(audastra-warcraft-launcher Launcher.cpp)
 target_include_directories(audastra-warcraft-launcher PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
 add_library(audastra-warcraft-bootstrap SHARED Bootstrap.cpp Bootstrap.def RuntimeLuaProbe.cpp RuntimeLuaProbe.h
     RuntimeNativeProviders.cpp
     GameTest/BackgroundPlay127.cpp
     GameTest/CloakedWindow.cpp
+    GameTest/LanJoin127.cpp
+    GameTest/PlacedWindow.cpp
+    GameTest/SeparateGame127.cpp
     GameTest/WindowInput.cpp
     GameTest/WindowMode.cpp
     GameTest/MutedSound.cpp)
 target_compile_definitions(audastra-warcraft-bootstrap PRIVATE
     AUD_JAPI_BRIDGE_EXPERIMENTAL=$<BOOL:${AUD_JAPI_BRIDGE_EXPERIMENTAL}>)
 target_link_libraries(audastra-warcraft-launcher PRIVATE audastra-detours bcrypt)
-target_link_libraries(audastra-warcraft-bootstrap PRIVATE audastra-detours audastra-own-lua-game audastra-game-ui bcrypt dwmapi comctl32)
+target_link_libraries(audastra-warcraft-bootstrap PRIVATE audastra-module-import audastra-detours audastra-own-lua-game audastra-game-ui bcrypt dwmapi comctl32 ws2_32)
 # 自有界面库：调用 1.27a 自己的界面函数；作为内置 JAPI 模块 audastraui 由 bootstrap 装进每个新 Host。
 add_library(audastra-game-ui STATIC GameUi/GameUiAbi127.cpp GameUi/GameUiLibrary.cpp GameUi/GameUiModule.cpp
     GameUi/GameInput127.cpp GameUi/GameUiDataPlane.cpp GameUi/GameUiTextFormat.cpp GameUi/GameUiOriginal.cpp)
@@ -65,7 +69,7 @@ target_link_libraries(audastra-module-runtime PRIVATE audastra-own-lua-game auda
 set_target_properties(audastra-module-runtime PROPERTIES PREFIX "" OUTPUT_NAME "warvk_runtime_module")
 target_compile_definitions(audastra-module-runtime PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
 target_compile_options(audastra-module-runtime PRIVATE /utf-8 /W4 /permissive-)
-foreach(target audastra-warcraft-launcher audastra-warcraft-bootstrap audastra-game-ui)
+foreach(target audastra-module-import audastra-warcraft-launcher audastra-warcraft-bootstrap audastra-game-ui)
     target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
     target_compile_options(${target} PRIVATE /utf-8 /W4 /permissive-)
 endforeach()
@@ -103,6 +107,13 @@ if(BUILD_TESTING)
     target_compile_options(audastra-window-mode-tests PRIVATE /utf-8 /W4 /permissive-)
     add_test(NAME audastra-window-mode COMMAND audastra-window-mode-tests)
     set_tests_properties(audastra-window-mode PROPERTIES TIMEOUT 20)
+    add_executable(audastra-match-window-tests fixtures/MatchWindowTests.cpp GameTest/PlacedWindow.cpp)
+    target_include_directories(audastra-match-window-tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
+    target_compile_definitions(audastra-match-window-tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+    target_compile_options(audastra-match-window-tests PRIVATE /utf-8 /W4 /permissive-)
+    target_link_libraries(audastra-match-window-tests PRIVATE audastra-module-import audastra-detours ws2_32)
+    add_test(NAME audastra-match-window COMMAND audastra-match-window-tests)
+    set_tests_properties(audastra-match-window PROPERTIES TIMEOUT 20)
     add_library(audastra-chain-base SHARED fixtures/HookChainBase.cpp fixtures/HookChainBase.def)
     add_library(audastra-chain-provider SHARED fixtures/HookChainProvider.cpp fixtures/HookChainProvider.def)
     add_executable(audastra-hook-chain-tests fixtures/HookChainTests.cpp Japi/HookSite.cpp OwnLua/Pe32OriginalCode.cpp)
@@ -231,6 +242,7 @@ if(BUILD_TESTING)
         audastra-runtime-fixture-war3 audastra-runtime-fixture-game audastra-runtime-fixture-miles audastra-runtime-fixture-ydbase
         audastra-runtime-fixture-lua53 audastra-runtime-fixture-ydwar3 audastra-runtime-fixture-yd_loader
         audastra-runtime-fixture-yd_jass_api audastra-runtime-fixture-yd_lua_engine)
+    target_include_directories(audastra-runtime-fixture-tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../include")
     target_compile_definitions(audastra-runtime-fixture-tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_compile_options(audastra-runtime-fixture-tests PRIVATE /utf-8 /W4 /permissive-)
     target_link_libraries(audastra-runtime-fixture-tests PRIVATE bcrypt)

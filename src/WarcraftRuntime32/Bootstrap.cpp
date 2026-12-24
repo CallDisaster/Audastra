@@ -1,4 +1,5 @@
 #include "RuntimeProtocol.h"
+#include "ModuleImport.h"
 #include "RuntimeFiles.h"
 #include "RuntimeLuaProbe.h"
 #include "RuntimeNativeProviders.h"
@@ -6,7 +7,10 @@
 #include "GameUi/GameUiModule.h"
 #include "GameTest/BackgroundPlay127.h"
 #include "GameTest/CloakedWindow.h"
+#include "GameTest/LanJoin127.h"
 #include "GameTest/MutedSound.h"
+#include "GameTest/PlacedWindow.h"
+#include "GameTest/SeparateGame127.h"
 #include "GameTest/WindowMode.h"
 #include "War3MapCore/Runtime/LuaTestMailboxValidation.h"
 #include <detours.h>
@@ -115,6 +119,17 @@ void InstallCloakedWindow() {
     std::string error;
     if (!GameTest::InstallCloakedWindow(&evidence->cloakedWindows, error)) Fail("cloak-window-install", ERROR_INVALID_DATA);
     InterlockedExchange(&evidence->cloakWindowInstalled, 1);
+}
+// 多开测试的一个窗口：少装一样都可能动到作者的设置、录像，或者停在主菜单，装不上就结束这个窗口。
+void InstallMatchWindow(HMODULE game) {
+    auto image = OwnLua::GameImage127::Open(game);
+    if (!image.image) Fail("match-window-game-identity", ERROR_BAD_EXE_FORMAT);
+    std::string error;
+    if (!GameTest::InstallSeparateGame127(game, *image.image, {evidence->matchSilent != 0, evidence->matchSystemGraphics != 0}, error)) Fail("match-window-separate", ERROR_INVALID_DATA);
+    if (!GameTest::InstallPlacedWindow({evidence->matchPlace, evidence->matchQuiet != 0, evidence->matchTitle}, error)) Fail("match-window-place", ERROR_INVALID_DATA);
+    if (!GameTest::InstallLanJoin127(*image.image, {evidence->matchName, {evidence->matchAnnouncement, evidence->matchAnnouncementBytes}, &evidence->matchStage}, error))
+        Fail("match-window-join", ERROR_INVALID_DATA);
+    InterlockedExchange(&evidence->matchWindowInstalled, 1);
 }
 // 无边框窗口化与限制鼠标：后台线程等游戏主窗口出现后接管；起不来就结束这次测试，不让设置静默失效。
 void InstallWindowMode() {
@@ -232,6 +247,7 @@ void ObserveModule(HMODULE loaded, bool requestedGame) {
         if (evidence->muteSound) InstallMutedSound();
         if (evidence->backgroundPlay) InstallBackgroundPlay(loaded);
         if (evidence->gameWindowMode == 1 || evidence->cursorLock) InstallWindowMode();
+        if (evidence->matchWindow) InstallMatchWindow(loaded);
         if (evidence->runtimeMode == RuntimeMode::ExternalYdwe) {
             InitializeRuntime();
             return;
@@ -295,52 +311,16 @@ HMODULE WINAPI ObserveLoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags) {
     SetLastError(error);
     return loaded;
 }
+// war3.exe 用哪种装载函数不一定，导入了哪个就换哪个。
 bool InstallImportHook() {
-    auto* image = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
-    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(image);
-    if (!image || dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
-    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS32*>(image + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.Machine != IMAGE_FILE_MACHINE_I386) return false;
-    const auto import = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    if (!import.VirtualAddress || import.VirtualAddress >= nt->OptionalHeader.SizeOfImage) return false;
-    bool found = false;
-    auto* descriptor = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(image + import.VirtualAddress);
-    for (unsigned libraries = 0; descriptor->Name && libraries < 256; ++descriptor, ++libraries) {
-        if (!descriptor->OriginalFirstThunk || !descriptor->FirstThunk) continue;
-        auto* names = reinterpret_cast<IMAGE_THUNK_DATA32*>(image + descriptor->OriginalFirstThunk);
-        auto* addresses = reinterpret_cast<IMAGE_THUNK_DATA32*>(image + descriptor->FirstThunk);
-        for (unsigned entries = 0; names->u1.AddressOfData && entries < 8192; ++names, ++addresses, ++entries) {
-            if (IMAGE_SNAP_BY_ORDINAL32(names->u1.Ordinal)) continue;
-            auto* item = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(image + names->u1.AddressOfData);
-            const auto* name = reinterpret_cast<const char*>(item->Name);
-            const bool ansi = std::strcmp(name, "LoadLibraryA") == 0;
-            const bool wide = std::strcmp(name, "LoadLibraryW") == 0;
-            const bool extendedAnsi = std::strcmp(name, "LoadLibraryExA") == 0;
-            const bool extendedWide = std::strcmp(name, "LoadLibraryExW") == 0;
-            if (!ansi && !wide && !extendedAnsi && !extendedWide) continue;
-            DWORD protection = 0;
-            if (!VirtualProtect(&addresses->u1.Function, sizeof(DWORD), PAGE_READWRITE, &protection)) return false;
-            if (ansi) {
-                originalLoadLibraryA = reinterpret_cast<LoadLibraryAFunction>(addresses->u1.Function);
-                addresses->u1.Function = reinterpret_cast<DWORD>(&ObserveLoadLibraryA);
-            } else if (wide) {
-                originalLoadLibraryW = reinterpret_cast<LoadLibraryWFunction>(addresses->u1.Function);
-                addresses->u1.Function = reinterpret_cast<DWORD>(&ObserveLoadLibraryW);
-            } else if (extendedAnsi) {
-                originalLoadLibraryExA = reinterpret_cast<LoadLibraryExAFunction>(addresses->u1.Function);
-                addresses->u1.Function = reinterpret_cast<DWORD>(&ObserveLoadLibraryExA);
-            } else {
-                originalLoadLibraryExW = reinterpret_cast<LoadLibraryExWFunction>(addresses->u1.Function);
-                addresses->u1.Function = reinterpret_cast<DWORD>(&ObserveLoadLibraryExW);
-            }
-            DWORD ignored = 0;
-            if (!VirtualProtect(&addresses->u1.Function, sizeof(DWORD), protection, &ignored)) return false;
-            found = true;
-        }
-    }
-    if (found) InterlockedExchange(&evidence->hookInstalled, 1);
-    else SetLastError(ERROR_PROC_NOT_FOUND);
-    return found;
+    const auto game = GetModuleHandleW(nullptr);
+    const bool ansi = ReplaceImport(game, nullptr, "LoadLibraryA", &ObserveLoadLibraryA, originalLoadLibraryA);
+    const bool wide = ReplaceImport(game, nullptr, "LoadLibraryW", &ObserveLoadLibraryW, originalLoadLibraryW);
+    const bool extendedAnsi = ReplaceImport(game, nullptr, "LoadLibraryExA", &ObserveLoadLibraryExA, originalLoadLibraryExA);
+    const bool extendedWide = ReplaceImport(game, nullptr, "LoadLibraryExW", &ObserveLoadLibraryExW, originalLoadLibraryExW);
+    if (!ansi && !wide && !extendedAnsi && !extendedWide) return false;
+    InterlockedExchange(&evidence->hookInstalled, 1);
+    return true;
 }
 } // namespace
 
