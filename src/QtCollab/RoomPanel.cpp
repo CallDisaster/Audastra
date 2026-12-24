@@ -350,6 +350,11 @@ QWidget* RoomPanel::BuildProgress() {
 
 void RoomPanel::RefreshProgress() {
     const auto download = session_.Download();
+    if (session_.CurrentPhase() == Phase::Downloading && session_.Matches().Current().stage == RoomMatch::Stage::Playing) {
+        progress_->setRange(0, 0);
+        progressDetail_->setText(tr("房间里正在一起测试，地图等这一局打完再传"));
+        return;
+    }
     if (session_.CurrentPhase() != Phase::Downloading || !download.total) { progress_->setRange(0, 0); return; }
     progress_->setRange(0, 1000);
     progress_->setValue(static_cast<int>((download.total - (std::min)(download.missing, download.total)) * 1000 / download.total));
@@ -398,6 +403,10 @@ QWidget* RoomPanel::BuildRoom() {
     titles->addWidget(roomName_);
     titles->addWidget(roomState_);
     head->addLayout(titles, 1);
+    test_ = IconButton("lucide/play", tr("和房间里的人一起测试现在的地图"), page);
+    test_->setObjectName(QStringLiteral("roomTest"));
+    connect(test_, &QToolButton::clicked, this, &RoomPanel::TestRequested);
+    connect(&session_.Matches(), &RoomMatches::Changed, this, [this] { RefreshTest(); if (pages_->currentIndex() == 1) RefreshProgress(); });
     copyInvite_ = IconButton("lucide/copy", tr("复制邀请"), page);
     copyInvite_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     connect(copyInvite_, &QToolButton::clicked, this, [this] {
@@ -413,6 +422,7 @@ QWidget* RoomPanel::BuildRoom() {
         const bool closes = session_.CurrentRole() == RoomSession::Role::Host && !session_.Successor();
         if (ReadyToLeave(session_, this, closes ? tr("关闭房间") : tr("离开"))) session_.Leave();
     });
+    head->addWidget(test_, 0, Qt::AlignTop);
     head->addWidget(copyInvite_, 0, Qt::AlignTop);
     head->addWidget(leave_, 0, Qt::AlignTop);
     layout->addLayout(head);
@@ -474,6 +484,13 @@ QWidget* RoomPanel::BuildRoom() {
     connect(chatArea_->verticalScrollBar(), &QScrollBar::rangeChanged, this, [this] { if (atEnd_) ScrollToEnd(); });
     layout->addWidget(chatArea_, 1);
 
+    auto* match = new RoomMatchCard(session_, page);
+    connect(match, &RoomMatchCard::ShowRequested, this, &RoomPanel::ShowMatchRequested);
+    auto* matchRow = new QVBoxLayout;
+    matchRow->setContentsMargins(10, 4, 10, 4);
+    matchRow->addWidget(match);
+    layout->addLayout(matchRow);
+
     auto* compose = new QFrame(page);
     compose_ = compose;
     auto* composeLayout = new QVBoxLayout(compose);
@@ -514,8 +531,14 @@ QWidget* RoomPanel::BuildRoom() {
     return page;
 }
 
+void RoomPanel::RefreshTest() {
+    const auto& matches = session_.Matches();
+    test_->setEnabled(!matches.Current().Going() && !matches.Invitable().empty());
+}
+
 void RoomPanel::RefreshMembers() {
     if (pages_->currentIndex() != 2) return;
+    RefreshTest();
     if (std::exchange(rights_, session_.Rights()) != session_.Rights()) {
         RebuildChannels();
         if (CurrentView() != View::Chat) RebuildChat();

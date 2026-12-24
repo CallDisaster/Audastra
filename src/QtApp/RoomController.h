@@ -104,6 +104,7 @@ private:
     void RefreshMarks();
     void ScheduleMarks();
     void NotifyRequest();
+    void NotifyMatch(); // 有人请本机一起测试，面板没开着时
     void ForgetRival(); // 不用再问了
     void NoteConflicts(const QtCollab::RoomDocument::Integrated& result);
     void NoteRenamed(const std::vector<Collab::RenamedItem>& renamed);
@@ -130,6 +131,7 @@ private:
     std::unique_ptr<UiKit::LoadingCard> joining_; // 对照内容期间盖在窗口上，同时不收键盘鼠标
     std::vector<Collab::ItemKey> held_;
     std::optional<quint64> asked_; // “想加入房间”的通知上写的是哪个连接
+    quint64 invited_ = 0;          // “请你一起测试”的通知上写的是哪一局
     bool rival_ = false;           // 正问着作者要不要把房间让给另一个房主
     QTimer agentIdle_;        // AI 一阵子没动静就当它做完了
     QTimer looking_;          // 在世界页里时隔一会儿报一次正在看的位置

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "RoomMatchCard.h"
 #include "RoomSession.h"
 
 #include <QHash>
@@ -67,6 +68,8 @@ signals:
     void RevertRequested(quint64 sequence);
     void FollowRequested(quint32 member, bool agent); // 再点一次是不跟了
     void TaskAccepted(quint64 task, bool agent);      // 别人请本机（或本机的 AI）做的事，作者答应了
+    void TestRequested();                             // 请大家一起测试现在的地图
+    void ShowMatchRequested();                        // 看正在打的这一局同步不同步
     void ProfileEdited(const QString& name, const QByteArray& picture);
     void ServerEdited(const QString& choice);
     void UnreadChanged(int count);
@@ -88,6 +91,7 @@ private:
     void RefreshPhase();
     void RefreshProgress();
     void RefreshMembers();
+    void RefreshTest();
     void RefreshRequests();
     void RebuildChat();
     void AppendChat(int count);
@@ -128,7 +132,7 @@ private:
     QProgressBar* progress_ = nullptr;
     // 房间
     QLabel *roomName_ = nullptr, *roomState_ = nullptr;
-    QToolButton *copyInvite_ = nullptr, *leave_ = nullptr;
+    QToolButton *test_ = nullptr, *copyInvite_ = nullptr, *leave_ = nullptr;
     QPushButton* takeOver_ = nullptr; // 房主断了，本机的门已经开着
     QVBoxLayout *requestRows_ = nullptr, *memberRows_ = nullptr, *chatRows_ = nullptr;
     QTabBar* views_ = nullptr; // 次序与 View 相同

@@ -54,6 +54,13 @@ void GuestWorker::Start() {
     beat_ = new QTimer(this);
     connect(beat_, &QTimer::timeout, this, &GuestWorker::Beat);
     beat_->start(kHeartbeatMs);
+    gate_ = std::make_unique<MatchGate>(MatchGate::Way{
+        [this](const std::string& message, const MessageWay& way) { if (chosen_) chosen_->Write(PackedMessage::Of(message, way.kind != MessageWay::Kind::Bulk), way); },
+        [this] { return chosen_ && chosen_->HasRoom(); }}, nullptr);
+    connect(gate_.get(), &MatchGate::Progress, this, &GuestWorker::MatchProgress);
+    connect(gate_.get(), &MatchGate::MapHere, this, &GuestWorker::MatchFileHere);
+    connect(gate_.get(), &MatchGate::MapFailed, this, &GuestWorker::MatchFileFailed);
+    connect(gate_.get(), &MatchGate::DoorOpen, this, &GuestWorker::MatchDoorOpen);
     PacketPort::Setup packets;
     packets.hub = {SecureChannel::Role::Guest, invite_.room, invite_.secret, {}};
     if (const auto relay = ParseRelayAddress(Text(invite_.relay))) { packets.relay = relay->host.toStdString(); packets.relayPort = relay->port; }
@@ -122,7 +129,7 @@ void GuestWorker::TakePackets() {
         case Kind::Lost: case Kind::Moved: Settle(); break;
         case Kind::Message: if (!stopping_ && packets_ && chosen_ == packets_.get()) Deliver(event.message); break;
         case Kind::Gone: LosePackets(); break;
-        case Kind::Drained: break;
+        case Kind::Drained: if (packets_) { packets_->Drained(); if (chosen_ == packets_.get() && gate_) gate_->Feed(); } break;
         }
     }
 }
@@ -156,6 +163,7 @@ QTcpSocket* GuestWorker::Prepare(bool relayed, Place place) {
         else found->second.link->Flush();
     });
     connect(socket, &QTcpSocket::readyRead, this, [this, socket] { Read(socket); });
+    connect(socket, &QTcpSocket::bytesWritten, this, [this, link = sockets_[socket].link.get()] { if (chosen_ == link && gate_) gate_->Feed(); });
     connect(socket, &QTcpSocket::disconnected, this, [this, socket] { LoseSocket(socket); });
     connect(socket, &QTcpSocket::errorOccurred, this, [this, socket] { LoseSocket(socket); }, Qt::QueuedConnection);
     return socket;
@@ -214,6 +222,7 @@ void GuestWorker::Settle() {
 void GuestWorker::Choose(RoomLink& link) {
     auto* old = std::exchange(chosen_, &link);
     attempts_ = 0;
+    if (gate_) gate_->Moved();
     if (old) Retire(*old);
     if (old) emit Moved(); else emit Connected();
     Measure();
@@ -249,7 +258,7 @@ void GuestWorker::LosePackets() {
 }
 
 void GuestWorker::AfterLoss(bool chosen, int silentMs) {
-    if (chosen) { chosen_ = nullptr; emit Disconnected(silentMs); }
+    if (chosen) { chosen_ = nullptr; if (gate_) gate_->Moved(); emit Disconnected(silentMs); }
     if (stopping_) { if (chosen || !chosen_) Finish(); return; }
     if (chosen_ && Rank(*chosen_) > 0) return;
     if (!chosen_) {
@@ -307,6 +316,7 @@ void GuestWorker::Deliver(const std::string& message) {
         if (const auto over = UnpackMessage<HandOverMessage>(message)) for (const auto& address : over->to.places.addresses) others_.insert(others_.begin(), {address, over->to.places.port});
         QMetaObject::invokeMethod(this, [this] { if (chosen_ && chosen_->goodbye && !stopping_) chosen_->End(); }, Qt::QueuedConnection);
     }
+    if (type && gate_ && gate_->Received(*type, message)) return;
     if (type != RoomMessage::FileInfo && type != RoomMessage::FileData && type != RoomMessage::NoFile) { emit Received(Bytes(message)); return; }
     if (!download_) return;
     auto step = download_->Received(message, [this] { return !stopping_; });
@@ -365,6 +375,7 @@ void GuestWorker::Stop() {
 void GuestWorker::Finish() {
     if (std::exchange(finished_, true)) return;
     chosen_ = nullptr;
+    gate_.reset();
     sockets_.clear();
     retired_.clear();
     packets_.reset();

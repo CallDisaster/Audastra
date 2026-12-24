@@ -84,6 +84,7 @@ void RoomSession::OpenStandby() {
         setup.base = std::move(*base);
         setup.past.firstMember = QRandomGenerator::global()->bounded(1u, 60'000u);
         setup.from = client_->Inherit();
+        setup.matchFolder = std::filesystem::path(folder_.Team().toStdWString());
         kept_.reset();
         Log(QStringLiteral("房主不在，把门打开"));
         Ask(guest_, [](GuestWorker& guest) { guest.UseRelay(false); }); // 登记上以后，经服务器只会连回自己

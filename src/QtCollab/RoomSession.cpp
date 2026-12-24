@@ -29,7 +29,7 @@ std::int64_t Now() { return QDateTime::currentMSecsSinceEpoch(); }
 QString FirstReason(const std::vector<Diagnostic>& diagnostics) { return diagnostics.empty() ? QString() : Text(diagnostics.front().message); }
 } // namespace
 
-RoomSession::RoomSession(QtProject::EditorProject& project, QObject* parent) : QObject(parent), project_(project) {
+RoomSession::RoomSession(QtProject::EditorProject& project, QObject* parent) : QObject(parent), project_(project), matches_(new RoomMatches(*this)) {
     flush_.setSingleShot(true);
     flush_.setInterval(kFlushMs);
     connect(&flush_, &QTimer::timeout, this, &RoomSession::Flush);
@@ -172,6 +172,7 @@ void RoomSession::OpenDoors(quint16 port, RoomHost::Base base) {
     setup.items = started_;
     setup.base = std::move(base);
     setup.past = {folder_.LoadChat(), folder_.LoadTasks(), folder_.LoadChannels(), firstMember_};
+    setup.matchFolder = std::filesystem::path(folder_.Team().toStdWString());
     storedChat_ = setup.past.chat.size(); // 开房时从 1 重新编号
     host_ = NewHost(std::move(setup));
 }
@@ -222,6 +223,7 @@ RoomSession::Running<HostWorker> RoomSession::NewHost(HostWorker::Setup setup) {
         if (std::erase_if(requests_, [&](const Request& request) { return request.connection == connection; })) emit RequestsChanged();
     });
     on(&HostWorker::MapUnreadable, [this] { emit MapUnreadable(); });
+    on(&HostWorker::MatchFileHere, [this](const QString& file, const QString& sha256) { matches_->HostFile(file, sha256); });
     on(&HostWorker::RelayChanged, [this, id](bool ready) {
         if (id != host_.id) { standbyRelay_ = ready; return; }
         relayState_ = ready ? RelayState::Ready : RelayState::Failed;
@@ -309,6 +311,10 @@ RoomSession::Running<GuestWorker> RoomSession::NewGuest(const std::vector<Member
     });
     own(&GuestWorker::MapReady, [this](const QString& file, const QString&) { PlaceGuestMap(file, true); });
     own(&GuestWorker::MapFailed, [this](const QString& reason) { End(tr("地图没有收下来：%1").arg(reason), true); });
+    own(&GuestWorker::MatchProgress, [this](int percent) { matches_->FileProgress(percent); });
+    own(&GuestWorker::MatchFileHere, [this](const QString& file) { matches_->FileHere(file); });
+    own(&GuestWorker::MatchFileFailed, [this](const QString& reason) { matches_->FileFailed(reason); });
+    own(&GuestWorker::MatchDoorOpen, [this](quint64 match, quint16 port) { matches_->DoorOpen(match, port); });
     own(&GuestWorker::Measured, [this](int ms, bool relayed, bool packets) { latency_ = ms; relayed_ = relayed; packets_ = packets; emit MembersChanged(); });
     return Launch(worker, id);
 }
@@ -487,6 +493,7 @@ void RoomSession::AfterClient() {
         emit ChannelsChanged();
     }
     if (news.edits && run == run_) emit EditsChanged();
+    if (news.match && run == run_) matches_->Refresh();
     if (run != run_) return; // 界面在上面的信号里离开了房间
     if (news.succession) Ask(guest_, [others = Others()](GuestWorker& guest) { guest.SetPlaces(others); });
     if (news.succession || news.members) PlanLook();
@@ -721,6 +728,7 @@ void RoomSession::End(const QString& reason, bool failure) {
     requests_.clear();
     ownPresence_.clear();
     folder_ = {};
+    matches_->Refresh();
     SetPhase(Phase::Off);
     if (failure) emit Failed(reason); else emit Left(reason);
 }

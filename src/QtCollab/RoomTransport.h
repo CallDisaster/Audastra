@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MatchDesk.h"
+#include "MatchGate.h"
 #include "RoomLink.h"
 #include "RoomRelay.h"
 #include "War3MapCore/Collab/RoomClient.h"
@@ -11,10 +13,8 @@
 #include <QString>
 #include <QStringList>
 
-#include <atomic>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <set>
 
 class QTcpServer;
@@ -39,9 +39,11 @@ public:
         Collab::RoomHost::Base base;
         Collab::RoomHost::Past past;
         std::optional<Collab::RoomInheritance> from; // 接手别人的房间：items 和 past 里的记录不用
+        std::filesystem::path matchFolder; // 别人发起一起测试时，收来的地图放在这里
     };
     explicit HostWorker(Setup setup);
     ~HostWorker() override;
+    [[nodiscard]] MatchDesk* Desk() const { return desk_.get(); } // 只在它自己的线程里用；关了门以后为空
 
 public slots:
     void Start();
@@ -67,6 +69,7 @@ signals:
     void JoinRequestGone(quint64 connection);
     void ChatRecorded(const QByteArray& entries); // PackMessage(ChatMessage)，供落盘
     void MapUnreadable(); // 给别人下载的那份地图读不出来；换了新文件再重新开始
+    void MatchFileHere(const QString& file, const QString& sha256); // 见 MatchDesk
     void Stopped();
 
 private:
@@ -90,6 +93,7 @@ private:
     static constexpr quint64 kOwn = 1;
     Setup setup_;
     std::unique_ptr<Collab::RoomHost> host_;
+    std::unique_ptr<MatchDesk> desk_; // 用着 host_ 里的规则，先于它销毁
     QTcpServer* listener_ = nullptr;
     RelayDoor* door_ = nullptr;
     QTimer* beat_ = nullptr;
@@ -105,9 +109,7 @@ private:
     QElapsedTimer taken_;              // 上次说有后接手的房主是什么时候
     bool doorReady_ = false, relayReady_ = false, cut_ = false;
     bool stopping_ = false, finished_ = false;
-    // 线程池里算指纹的那一份也拿着它。交回结果和本对象销毁用同一把锁，不会交给已经销毁的对象。
-    struct Life { std::mutex mutex; std::atomic_bool alive{true}; void End() { const std::lock_guard lock(mutex); alive = false; } };
-    std::shared_ptr<Life> life_ = std::make_shared<Life>();
+    WorkerLife life_;
 };
 
 // 来宾一轮下来全部连不上，是到了哪一步。
@@ -126,6 +128,7 @@ public:
     // places 见 SetPlaces。
     explicit GuestWorker(Collab::RoomInvite invite, const std::vector<Collab::MemberPlaces>& places = {});
     ~GuestWorker() override;
+    [[nodiscard]] MatchGate* Gate() const { return gate_.get(); } // 只在它自己的线程里用；停下以后为空
 
 public slots:
     void Start();
@@ -149,6 +152,10 @@ signals:
     void MapReady(const QString& file, const QString& sha256);
     void MapFailed(const QString& reason);
     void Measured(int latencyMs, bool relayed, bool packets); // packets：走的是 UDP
+    void MatchProgress(int percent); // 这几个见 MatchGate
+    void MatchFileHere(const QString& file);
+    void MatchFileFailed(const QString& reason);
+    void MatchDoorOpen(quint64 match, quint16 port);
     void Stopped();
 
 private:
@@ -193,6 +200,7 @@ private:
     bool stopping_ = false, finished_ = false, cut_ = false;
     std::unique_ptr<Collab::MapDownload> download_;
     QString downloadTarget_;
+    std::unique_ptr<MatchGate> gate_;
     QElapsedTimer packetsDialed_, progress_; // packetsDialed_：最近一次开始或停止试 UDP 的时间
 };
 

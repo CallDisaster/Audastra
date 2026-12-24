@@ -3,6 +3,7 @@
 #include "War3MapCore/Services/LuaObjectSnapshot.h"
 #include "AppHelpers.h"
 #include "MapSettingsModule.h"
+#include "MapTestFolder.h"
 #include "MatchTestDialog.h"
 #include "MatchTestRun.h"
 #include "SoundsModule.h"
@@ -135,56 +136,20 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     if (luaReloadPoll_) luaReloadPoll_->stop();
     // 新一轮测试开始后，上一轮的场景结果不再作数；这一轮没启动成功时读结果也不会拿到旧结果。
     mapTestScenario_.reset();
-    const auto gameRoot = settings.value(QStringLiteral("war3/gameRoot")).toString();
-    const auto runtimeRoot = settings.value(QStringLiteral("mapTest/runtimeRoot")).toString().trimmed();
-    const auto runtimeYdweRoot = settings.value(QStringLiteral("ui/dataRoot")).toString().trimmed();
-    if (gameRoot.isEmpty()) return fail(tr("地图测试"), tr("请在应用设置中选择 Warcraft III 安装目录。"), false);
+    auto request = War3Map::QtApp::ReadMapTestSettings();
+    if (request.gameRoot.empty()) return fail(tr("地图测试"), tr("请在应用设置中选择 Warcraft III 安装目录。"), false);
     if (match) // 存副本要一阵子，先看看游戏对不对；启动前还会核对整个文件
-        if (const auto version = QtFeedback::FileVersion(std::filesystem::path(gameRoot.toStdWString()) / L"Game.dll"); !version.startsWith(QStringLiteral("1.27.")))
+        if (const auto version = QtFeedback::FileVersion(request.gameRoot / L"Game.dll"); !version.startsWith(QStringLiteral("1.27.")))
             return fail(tr("多开测试"), tr("多开测试只支持经典 1.27a，设置里选的游戏是 %1。").arg(version.isEmpty() ? tr("不认识的版本") : version), false);
-    // 测试独占目录默认在安装目录的 test-maps。编辑器装在游戏或 YDWE 目录里时，测试服务不许独占目录落在那些
-    // 安装内，改用本用户应用数据目录下的 test-maps；判定与准备测试共用同一条规则。
-    const QDir testRoot = [&] {
-        const QDir installed(QDir(QtCommon::InstallationRoot()).filePath(QStringLiteral("test-maps")));
-        Services::MapTestRequest probe;
-        probe.workspace = std::filesystem::path(installed.absolutePath().toStdWString());
-        probe.gameRoot = std::filesystem::path(gameRoot.toStdWString());
-        probe.runtimeRoot = std::filesystem::path(runtimeRoot.toStdWString());
-        probe.runtimeYdweRoot = std::filesystem::path(runtimeYdweRoot.toStdWString());
-        probe.useOwnedLuaRuntime = ownedLua;
-        const auto located = Services::ResolveMapTestLocations(probe);
-        if (located.Succeeded() || located.diagnostics.empty() || located.diagnostics.back().code != "MAP_TEST_WORKSPACE")
-            return installed;
-        return QDir(QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(QStringLiteral("test-maps")));
-    }();
+    request.useOwnedLuaRuntime = ownedLua;
     SweepLeftoverMapTestCopies();
-    const auto runName = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    const auto runDirectory = testRoot.filePath(runName);
-    // 登记本轮副本的身份和用着它的进程：编辑器在游戏结束前关掉时，下次启动或测试时在后台清理。
-    const std::filesystem::path copyRegistry(testRoot.absolutePath().toStdWString());
-    const auto registerCopies = [copyRegistry, runName, runPath = std::filesystem::path(runDirectory.toStdWString())](
-        Services::MapTestCopyKind kind, const std::filesystem::path& gameMapCopy, const std::vector<std::uint32_t>& processIds) {
-        Services::MapTestCopyRegistration registration;
-        registration.kind = kind;
-        registration.roots.push_back(runPath);
-        if (!gameMapCopy.empty()) registration.roots.push_back(gameMapCopy.parent_path());
-        registration.processes.push_back(Services::CurrentMapTestProcess());
-        for (const auto id : processIds) registration.processes.push_back(Services::DescribeMapTestProcess(id));
-        const auto registered = Services::RegisterMapTestCopies(copyRegistry, runName.toStdString(), registration);
-        if (!registered.Succeeded() && !registered.diagnostics.empty())
-            War3Map::RunLog::Warning("测试", registered.diagnostics.front().message);
-    };
-    std::error_code directoryError;
-    if (!QDir().mkpath(testRoot.absolutePath())
-        || !std::filesystem::create_directory(std::filesystem::path(runDirectory.toStdWString()), directoryError)) {
-        return fail(tr("地图测试"), tr("无法创建独立测试目录：%1").arg(runDirectory));
+    auto opened = War3Map::QtApp::OpenMapTestFolder(request);
+    if (!opened.Succeeded()) {
+        project_->AddDiagnostics(opened.diagnostics);
+        return fail(tr("地图测试"), QString::fromStdString(opened.diagnostics.back().message));
     }
-    auto workspace = Services::FreezeMapTestWorkspace(std::filesystem::path(runDirectory.toStdWString()));
-    if (!workspace.Succeeded()) {
-        project_->AddDiagnostics(workspace.diagnostics);
-        return fail(tr("地图测试"), tr("无法保护本次测试目录，请查看诊断。"));
-    }
-    const auto cleanupUnstarted = [this, files = *workspace.value](bool refresh) {
+    const auto folder = std::move(*opened.value);
+    const auto cleanupUnstarted = [this, files = folder.files](bool refresh) {
         const auto result = std::make_shared<War3Map::Status>();
         auto* worker = QThread::create([files, result, refresh] {
             try {
@@ -248,8 +213,8 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
         worker->start(QThread::LowPriority);
     };
     if (snapshot) {
-        const auto inputDirectory = std::filesystem::path(testRoot.filePath(runName + QStringLiteral(".input")).toStdWString());
-        if (!std::filesystem::create_directory(inputDirectory, directoryError)) {
+        const auto inputDirectory = folder.registry / (folder.run + ".input");
+        if (std::error_code error; !std::filesystem::create_directory(inputDirectory, error)) {
             cleanupUnstarted(true);
             return fail(tr("地图测试"), tr("无法创建测试副本目录：%1").arg(QString::fromStdWString(inputDirectory.wstring())));
         }
@@ -284,30 +249,16 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     // 场景结果由游戏写到游戏目录下；目录须先存在，上一轮的结果文件不留给本轮误读。
     std::filesystem::path scenarioResult;
     if (scenarioPlan) {
-        scenarioResult = std::filesystem::path(gameRoot.toStdWString()) / std::filesystem::path(scenarioPlan->resultFile);
+        scenarioResult = request.gameRoot / std::filesystem::path(scenarioPlan->resultFile);
         std::error_code ignored;
         std::filesystem::create_directories(scenarioResult.parent_path(), ignored);
         std::filesystem::remove(scenarioResult, ignored);
     }
-    Services::MapTestRequest request;
     request.inputMap = input;
     request.sourceMap = project_->sourceArchivePath_;
-    request.gameRoot = std::filesystem::path(gameRoot.toStdWString());
-    request.runtimeRoot = std::filesystem::path(runtimeRoot.toStdWString());
-    request.externalDependenciesDirectory = Services::ExternalDependenciesDirectory(
-        std::filesystem::path(QtCommon::InstallationRoot().toStdWString()),
-        std::filesystem::path(settings.value(QStringLiteral("mapTest/externalDependenciesDirectory")).toString().trimmed().toStdWString()));
-    request.runtimeYdweRoot = std::filesystem::path(runtimeYdweRoot.toStdWString());
-    const QDir program(QCoreApplication::applicationDirPath());
-    request.runtimeBridge = std::filesystem::path(program.filePath(QStringLiteral("audastra-warcraft-launcher.exe")).toStdWString());
-    request.runtimeBootstrap = std::filesystem::path(program.filePath(QStringLiteral("audastra-warcraft-bootstrap.dll")).toStdWString());
-    request.workspace = std::filesystem::path(QDir(runDirectory).filePath(QStringLiteral("prepared")).toStdWString());
+    request.workspace = folder.Path() / L"prepared";
     request.optimizeSlk = QtCommon::ReadExplicitLocalConsent(settings, QStringLiteral("mapTest/slkEnabled"));
-    request.useOwnedLuaRuntime = ownedLua;
     request.enableLuaHotReload = testHotReload;
-    // 作者手写 Lua（exec-lua 入口）由预检识别；这里只传设置中的运行环境偏好。
-    request.handwrittenLuaEngine = settings.value("mapTest/luaEngine").toString() == QLatin1String("ydwe")
-        ? Services::MapTestLuaEngine::Ydwe : Services::MapTestLuaEngine::Owned;
     request.handwrittenLuaHotReload = !match && settings.value("mapTest/hotReloadEnabled", true).toBool();
     // 窗口方式、限制鼠标与渲染方式只用于作者自己按的测试；助手的后台测试一律普通窗口、不抢鼠标。
     auto display = interactive ? QtCommon::ReadMapTestDisplay(settings) : Services::MapTestDisplay{};
@@ -319,10 +270,10 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
         // 运行日志：本次测试用到的全部目录与选项，出问题时不必再问作者怎么配置的。
         const auto version = QtFeedback::FileVersion(request.gameRoot / L"Game.dll");
         War3Map::RunLog::Info("测试", "开始准备：" + War3Map::IO::PathUtf8(project_->sourceArchivePath_)
-            + (snapshot ? "（含未保存修改，先生成测试副本）" : "") + "\n游戏目录 " + gameRoot.toStdString()
+            + (snapshot ? "（含未保存修改，先生成测试副本）" : "") + "\n游戏目录 " + War3Map::IO::PathUtf8(request.gameRoot)
             + (version.isEmpty() ? std::string() : "（Game.dll " + version.toStdString() + "）")
-            + "\nYDWE / KKWE 目录 " + (runtimeYdweRoot.isEmpty() ? std::string("未设置") : runtimeYdweRoot.toStdString())
-            + "\n运行库目录 " + (runtimeRoot.isEmpty() ? std::string("未设置") : runtimeRoot.toStdString())
+            + "\nYDWE / KKWE 目录 " + (request.runtimeYdweRoot.empty() ? std::string("未设置") : War3Map::IO::PathUtf8(request.runtimeYdweRoot))
+            + "\n运行库目录 " + (request.runtimeRoot.empty() ? std::string("未设置") : War3Map::IO::PathUtf8(request.runtimeRoot))
             + "\n外部依赖目录 " + War3Map::IO::PathUtf8(request.externalDependenciesDirectory)
             + "\nLua：" + (ownedLua ? "经典 Lua 地图" : request.handwrittenLuaEngine == Services::MapTestLuaEngine::Ydwe
                 ? "手写 Lua 用 YDWE 引擎" : "手写 Lua 用自带环境") + (testHotReload ? "，热重载" : "")
@@ -346,8 +297,12 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     QScopedValueRollback<bool> saving(project_->savingMap_, true);
     Result<Services::MapTestArtifact> artifact;
     Result<Script::MapTestLaunchReceipt> launched;
-    std::optional<War3Map::Match::LocalMatch> opened;
+    std::optional<War3Map::Match::LocalMatch> localMatch;
     auto matchRequest = match ? MatchRequest(*match, request.gameRoot) : War3Map::Match::LocalMatchRequest{};
+    // 和房间里的人一起：这里只把测试地图做好，大家答应、收到以后才开游戏，见 RoomMatchGame。
+    const bool together = match && match->Together();
+    Result<War3Map::Match::MatchMap> matchMap;
+    Result<War3Map::Match::GameIdentity> gameIdentity;
     auto workspaceReady = War3Map::Status::Failure("Map.Test", "MAP_TEST_WORKSPACE_UNFROZEN", "测试目录内容尚未冻结，目录保留。");
     auto* progress = &dialog;
     const auto update = [progress](std::string_view stage) {
@@ -368,7 +323,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
                 else artifact = Services::PrepareLuaAwareMapTest(request, Script::OptimizeMapTestSlk, update);
             }
             update("freeze");
-            workspaceReady = (*workspace.value)->Refresh();
+            workspaceReady = folder.files->Refresh();
             if (artifact.Succeeded() && workspaceReady.Succeeded()) {
                 artifact.value->hiddenDesktop = hiddenDesktop;
                 // 助手发起的测试没人看着窗口：失焦不暂停、后台不降速。
@@ -377,17 +332,22 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
                 artifact.value->cloakedWindow = hiddenDesktop;
                 artifact.value->display = display;
                 artifact.value->gameEnvironment = prepareContext.environment;
-                if (match) artifact.value->openMatch = [&](const Services::MapTestLaunchPlan& plan) -> Result<std::vector<War3Map::Runtime::MatchWindow>> {
+                if (together) {
+                    update("verify");
+                    folder.Register(Services::MapTestCopyKind::Prepared);
+                    matchMap = War3Map::Match::ReadSeatedMap(artifact.value->testMap, request.gameRoot, match->seats, match->offered);
+                    if (matchMap.Succeeded()) gameIdentity = War3Map::Match::ReadGameIdentity(request.gameRoot);
+                } else if (match) artifact.value->openMatch = [&](const Services::MapTestLaunchPlan& plan) -> Result<std::vector<War3Map::Runtime::MatchWindow>> {
                     matchRequest.map = plan.testMap;
                     matchRequest.gamePath = War3Map::IO::PathUtf8(plan.gameMapCopy.lexically_relative(plan.workingDirectory));
                     auto local = War3Map::Match::OpenLocalMatch(matchRequest);
                     if (!local.Succeeded()) return {std::nullopt, std::move(local.diagnostics)};
-                    opened = std::move(*local.value);
-                    return Result<std::vector<War3Map::Runtime::MatchWindow>>::Success(opened->windows);
+                    localMatch = std::move(*local.value);
+                    return Result<std::vector<War3Map::Runtime::MatchWindow>>::Success(localMatch->windows);
                 };
                 // 启动前先登记准备好的副本：还没等到游戏起来编辑器就被结束时，下次也能清掉。起来后再补记游戏目录里的那份和进程。
-                if (!prepareOnly) {
-                    registerCopies(Services::MapTestCopyKind::Test, {}, {});
+                if (!prepareOnly && !together) {
+                    folder.Register(Services::MapTestCopyKind::Test);
                     launched = Script::LaunchMapTest(*artifact.value, update);
                 }
             }
@@ -410,9 +370,11 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     project_->AddDiagnostics(artifact.diagnostics);
     project_->AddDiagnostics(workspaceReady.diagnostics);
     project_->AddDiagnostics(launched.diagnostics);
-    if (!artifact.Succeeded() || !workspaceReady.Succeeded() || (!prepareOnly && !launched.Succeeded())) {
-        const auto& diagnostics = !artifact.Succeeded() ? artifact.diagnostics
-            : !workspaceReady.Succeeded() ? workspaceReady.diagnostics : launched.diagnostics;
+    const auto* failed = !artifact.Succeeded() ? &artifact.diagnostics : !workspaceReady.Succeeded() ? &workspaceReady.diagnostics : nullptr;
+    if (!failed && together) failed = !matchMap.Succeeded() ? &matchMap.diagnostics : !gameIdentity.Succeeded() ? &gameIdentity.diagnostics : nullptr;
+    else if (!failed && !prepareOnly && !launched.Succeeded()) failed = &launched.diagnostics;
+    if (failed) {
+        const auto& diagnostics = *failed;
         // 失败原因是第一条错误；附带的说明（如本次装入了哪个插件）排在它后面，不能顶替它。
         const auto reason = std::find_if(diagnostics.begin(), diagnostics.end(),
             [](const auto& diagnostic) { return diagnostic.severity == War3Map::DiagnosticSeverity::Error; });
@@ -421,6 +383,12 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
         if (workspaceReady.Succeeded()) cleanupUnstarted(false);
         War3Map::RunLog::Error("测试", "未启动：" + detail.toStdString());
         return fail(tr("地图测试未启动"), detail + tr("\n原图和当前编辑均保留。"));
+    }
+    if (together) {
+        project_->savingMap_ = false;
+        UpdateExportAvailability();
+        OfferRoomMatch(*match, folder, std::move(*artifact.value), std::move(*matchMap.value), std::move(*gameIdentity.value));
+        return {};
     }
     // 新一局测试接管联动：上一次只准备的副本不再需要。
     ReleaseLiveLinkPreparedFiles();
@@ -440,8 +408,8 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
             prepareOnly->launcherNeeds << tr("外部依赖 %1").arg(QString::fromStdWString(file.path.filename().wstring()));
         for (const auto& file : prepared.legacyPluginFiles)
             prepareOnly->launcherNeeds << tr("旧平台插件 %1").arg(QString::fromStdWString(file.path.filename().wstring()));
-        liveLinkPreparedFiles_ = *workspace.value;
-        registerCopies(Services::MapTestCopyKind::Prepared, {}, {});
+        liveLinkPreparedFiles_ = folder.files;
+        folder.Register(Services::MapTestCopyKind::Prepared);
         // 上一局的清理定时器认的是自己的租约：清掉旧租约，它不会把这次的联动当成自己那局结束掉。
         mapTestLease_.reset();
         StartWarVKLiveLink(std::move(liveLink->pipeName), omittedObjects);
@@ -465,24 +433,14 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     }
     // 仅用户点击测试时发起游戏；预检、SHA与复制均在低优先级worker完成。
     mapTestLease_ = launched.value->lease;
-    if (opened) FollowMatch(std::move(*opened));
+    if (localMatch) FollowMatch(std::move(*localMatch));
     if (liveLink) StartWarVKLiveLink(std::move(liveLink->pipeName), omittedObjects);
     else {
         warvkLiveLink_.reset();
         SyncWarVKClipPlanes();
         statusLiveLink_->hide();
     }
-    mapTestRunName_ = runName; mapTestCaptures_ = 0; mapTestGameShotRetryAt_ = 0;
-    std::filesystem::path gameMapCopy;
-    if (mapTestLease_)
-        if (const auto state = mapTestLease_->InspectRetainedState(); state.Succeeded()) gameMapCopy = state.value->gameMapCopy;
-    const auto registeredProcesses = std::make_shared<std::vector<std::uint32_t>>(
-        mapTestLease_ ? mapTestLease_->ProcessIds() : std::vector<std::uint32_t>{});
-    registerCopies(Services::MapTestCopyKind::Test, gameMapCopy, *registeredProcesses);
-    PublishEvent(War3Map::Plugins::EventId::kTestStarted,
-        {War3Map::Plugins::EventField::Text("run", runName.toStdString()),
-            War3Map::Plugins::EventField::Text("map", War3Map::IO::PathUtf8(artifact.value->testMap)),
-            War3Map::Plugins::EventField::Flag("interactive", interactive)});
+    mapTestRunName_ = QString::fromStdString(folder.run); mapTestCaptures_ = 0; mapTestGameShotRetryAt_ = 0;
     War3Map::RunLog::Info("测试", "已启动：启动器进程 " + std::to_string(launched.value->launcherProcessId)
         + "，测试地图 " + War3Map::IO::PathUtf8(artifact.value->testMap));
     if (scenarioPlan) mapTestScenario_ = MapTestScenarioRun{std::move(*scenarioPlan), scenarioResult};
@@ -516,28 +474,39 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     if (match) ShowStatusMessage(tr("已启动多开测试 · 独立副本 · 原图与当前编辑保留"));
     else ShowStatusMessage((request.optimizeSlk ? tr("已启动地图测试 · SLK 测试副本 · 原图与当前编辑保留")
         : tr("已启动地图测试 · 独立副本 · 原图与当前编辑保留")) + luaNote);
+    WatchMapTest(folder, artifact.value->testMap, interactive, display.windowMode == Services::MapTestWindowMode::Fullscreen);
+    return {};
+}
+
+void MainWindow::WatchMapTest(const War3Map::QtApp::MapTestFolder& folder, const std::filesystem::path& testMap, bool interactive, bool fullscreen) {
+    const auto lease = mapTestLease_;
+    std::filesystem::path gameMapCopy;
+    if (lease)
+        if (const auto state = lease->InspectRetainedState(); state.Succeeded()) gameMapCopy = state.value->gameMapCopy;
+    const auto registeredProcesses = std::make_shared<std::vector<std::uint32_t>>(lease ? lease->ProcessIds() : std::vector<std::uint32_t>{});
+    folder.Register(Services::MapTestCopyKind::Test, gameMapCopy, *registeredProcesses);
+    PublishEvent(War3Map::Plugins::EventId::kTestStarted,
+        {War3Map::Plugins::EventField::Text("run", folder.run),
+            War3Map::Plugins::EventField::Text("map", War3Map::IO::PathUtf8(testMap)),
+            War3Map::Plugins::EventField::Flag("interactive", interactive)});
     auto* cleanup = new QTimer(this);
     cleanup->setInterval(2000);
-    const auto lease = mapTestLease_;
-    const auto files = *workspace.value;
-    const bool fullscreen = display.windowMode == Services::MapTestWindowMode::Fullscreen;
     QElapsedTimer running; running.start();
-    connect(cleanup, &QTimer::timeout, this, [this, cleanup, lease, files, interactive, runName, copyRegistry, registerCopies, gameMapCopy,
-        registeredProcesses, fullscreen, running] {
+    connect(cleanup, &QTimer::timeout, this, [this, cleanup, lease, folder, interactive, gameMapCopy, registeredProcesses, fullscreen, running] {
         if (lease && lease->IsActive()) {
             // 启动器随后才起游戏进程：进程换了就补记，免得编辑器先关掉以后，下次启动把还在玩的那局的副本当成没人用。
             if (auto ids = lease->ProcessIds(); !ids.empty() && ids != *registeredProcesses) {
                 *registeredProcesses = std::move(ids);
-                registerCopies(Services::MapTestCopyKind::Test, gameMapCopy, *registeredProcesses);
+                folder.Register(Services::MapTestCopyKind::Test, gameMapCopy, *registeredProcesses);
             }
             return;
         }
         cleanup->stop();
-        PublishEvent(War3Map::Plugins::EventId::kTestFinished, {War3Map::Plugins::EventField::Text("run", runName.toStdString())});
+        PublishEvent(War3Map::Plugins::EventId::kTestFinished, {War3Map::Plugins::EventField::Text("run", folder.run)});
         // 清理绑定创建时的目录/文件身份，新增或变化的内容保留，不按路径递归删除。
         // 大地图的身份/SHA 核验不能在 GUI 线程执行；关闭窗口时工作线程仍只持有自己的租约。
         const auto result = std::make_shared<War3Map::Status>();
-        auto* worker = QThread::create([files, lease, result, copyRegistry, run = runName.toStdString()] {
+        auto* worker = QThread::create([folder, lease, result] {
             try {
                 // 运行日志：各进程退出码与启动器回执（装了哪些模块、失败在哪一步）。
                 if (lease) {
@@ -557,11 +526,11 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
                     return diagnostic.code == "MAP_TEST_LIFETIME_UNCONFIRMED";
                 });
                 if (!unknownTree) {
-                    const auto ownFiles = files->Cleanup(true);
+                    const auto ownFiles = folder.files->Cleanup(true);
                     result->diagnostics.insert(result->diagnostics.end(), ownFiles.diagnostics.begin(), ownFiles.diagnostics.end());
                     std::error_code gone;
-                    if (ownFiles.Succeeded() && !std::filesystem::exists(files->Root(), gone))
-                        Services::ForgetMapTestCopies(copyRegistry, run);
+                    if (ownFiles.Succeeded() && !std::filesystem::exists(folder.files->Root(), gone))
+                        Services::ForgetMapTestCopies(folder.registry, folder.run);
                 }
             } catch (...) {
                 *result = War3Map::Status::Failure("Map.Test", "MAP_TEST_CLEANUP_EXCEPTION",
@@ -598,5 +567,4 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
         cleanup->deleteLater();
     });
     cleanup->start();
-    return {};
 }

@@ -117,6 +117,9 @@ struct MapTestArtifact {
     MapTestDisplay display;
     // 有值时不直接载入地图：游戏自己走进编辑器开的那一局。只在 1.27a 上提供，一律窗口化，没有热重载和运行库证据会话。
     MapTestMatchOpener openMatch;
+    // 副本放在游戏目录的 Maps\Audastra 下哪个文件夹，16 位十六进制；空着时按本次测试自己取。
+    // 房间里几台电脑打一局时，主机要告诉每个游戏它的地图在哪里，文件夹是大家先说好的。
+    std::string gameFolder;
     // 宿主额外交给游戏进程树的环境变量（如 WarVK 联动的配对）。键不能为空、不能含 =，不能是 AUDASTRA_TEST_*；
     // 与继承环境同名的键以这里为准。不改编辑器自己的环境。
     std::vector<std::pair<std::wstring, std::wstring>> gameEnvironment;

@@ -2,6 +2,7 @@
 
 #include "RoomDocument.h"
 #include "RoomFolder.h"
+#include "RoomMatches.h"
 #include "RoomTransport.h"
 
 #include <QElapsedTimer>
@@ -109,6 +110,8 @@ public:
     [[nodiscard]] bool Waiting() const noexcept { return waiting_; }
     [[nodiscard]] QString WaitingFor() const { return waiting_ && document_ ? document_->Busy() : QString{}; }
 
+    [[nodiscard]] RoomMatches& Matches() const noexcept { return *matches_; } // 一起测试
+
     void Say(Collab::SayMessage message);
     void EditTask(Collab::EditTaskMessage message); // 能不能领到由房主说了算，结果看 TasksChanged
     void EditChannel(Collab::EditChannelMessage message);
@@ -146,6 +149,7 @@ signals:
     void Withdrawn(War3Map::Collab::RoomRights areas); // 改了不让改的，已经换回去；是哪几块
 
 private:
+    friend class RoomMatches; // 会话的一部分，单独放一个文件
     // 一个网络线程。它的信号是排着队送来的：已经不用了的那个留下的，按编号认出来，不再处理。
     template <class Worker> struct Running {
         Worker* worker = nullptr;
@@ -205,6 +209,7 @@ private:
     void StepDown(const Collab::MemberPlaces& to); // 让位给他，从这时起本机是来宾，由调用的一方接上他
 
     QtProject::EditorProject& project_;
+    RoomMatches* const matches_;
     Collab::MemberProfile profile_;
     std::function<bool()> hold_;
     std::string version_;

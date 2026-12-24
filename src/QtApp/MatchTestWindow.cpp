@@ -25,10 +25,10 @@ QString Clock(Match::GameHost::Time milliseconds) {
 QString MatchTestWindow::Played(std::uint64_t steps) { return Clock(static_cast<Match::GameHost::Time>(steps) * Match::GameHost::Setup{}.interval); }
 QSize MatchTestWindow::SizeFor(std::size_t players) { return {420, 130 + 30 * static_cast<int>(players)}; }
 
-MatchTestWindow::MatchTestWindow(std::vector<Player> players, QWidget* parent)
-    : QDialog(parent), players_(std::move(players)), steps_(players_.size(), Step::Starting) {
+MatchTestWindow::MatchTestWindow(const QString& title, std::vector<Player> players, bool leads, QWidget* parent)
+    : QDialog(parent), players_(std::move(players)), steps_(players_.size(), Step::Starting), leads_(leads) {
     setObjectName(QStringLiteral("matchTestWindow"));
-    setWindowTitle(tr("多开测试"));
+    setWindowTitle(title);
     setModal(false);
     // 出现时、点它的按钮时都不抢焦点：它一到前面，编辑器也跟着到前面，会把几个游戏盖住。
     setAttribute(Qt::WA_ShowWithoutActivating);
@@ -158,15 +158,15 @@ void MatchTestWindow::Refresh() {
         case Step::Playing: return tr("在玩");
         case Step::Slow: return tr("跟不上，大家在等它");
         case Step::Left: return tr("离开了");
-        case Step::Gone: return tr("窗口关掉了");
+        case Step::Gone: return tr("游戏关掉了");
         }
         return QString();
     };
     for (std::size_t player = 0; player < steps_.size(); ++player) table_->item(static_cast<int>(player), 2)->setText(words(ended_ ? Step::Gone : steps_[player]));
     // 有人进来了、还差人时才用得上。
     const auto here = std::ranges::count(steps_, Step::Joined);
-    start_->setVisible(!started_ && !ended_ && here > 0 && here < static_cast<std::ptrdiff_t>(steps_.size()));
-    stop_->setText(ended_ ? tr("关闭") : tr("结束测试"));
+    start_->setVisible(leads_ && !started_ && !ended_ && here > 0 && here < static_cast<std::ptrdiff_t>(steps_.size()));
+    stop_->setText(ended_ ? tr("关闭") : leads_ ? tr("结束测试") : tr("退出这一局"));
     if (!split_.isEmpty()) sync_->setText(split_ + tr("。真实对局到这里会掉线。"));
 }
 

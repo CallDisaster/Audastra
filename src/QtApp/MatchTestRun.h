@@ -1,6 +1,6 @@
 #pragma once
 
-#include "War3MapCore/Match/MatchPlan.h"
+#include "War3MapCore/Match/GameHost.h"
 #include "War3MapCore/Script/MapTestToolchain.h"
 
 #include <QObject>
@@ -8,21 +8,38 @@
 #include <QTimer>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
+
+namespace War3Map::Match { struct Area; }
 
 namespace War3Map::QtApp {
 
 class MatchTestWindow;
 
-// 正在打的一局多开测试：把主机的消息和几个游戏窗口的样子转给编辑器里的小窗口，记进运行日志。
+// 正在打的一局测试，几个窗口的和房间里一起的都是它：把主机的消息和这台电脑上几个游戏窗口的样子转给编辑器里的小窗口，记进运行日志。
 class MatchTestRun final : public QObject {
     Q_OBJECT
 public:
-    MatchTestRun(Match::LocalMatch match, std::shared_ptr<Script::MapTestLaunchLease> lease, QWidget* parent);
+    struct Player {
+        QString title;    // 玩家 2（蓝）；这台电脑上的游戏窗口也叫这个
+        QString name;
+        bool here = true; // 他的游戏在这台电脑上
+    };
+    struct Match { // 这一局的消息从哪里来，话对谁说
+        QString title; // 小窗口叫什么，日志里也这样叫
+        std::function<std::vector<War3Map::Match::GameHost::News>()> news; // 上次问过以后发生的
+        std::function<War3Map::Match::GameHost::Tally()> count;
+        std::function<bool()> going;   // 这台电脑上的游戏都关了以后，这一局是不是还在打；空的就是不在
+        std::function<void()> start;   // 不等没来的。空的：轮不到这台电脑说了算
+        std::function<void()> stop;    // 结束大家的这一局。空的：只能关掉自己的游戏
+    };
+    MatchTestRun(Match match, std::vector<Player> players, std::shared_ptr<Script::MapTestLaunchLease> lease, QWidget* parent);
     ~MatchTestRun() override;
     void ShowWindow();
-    void SitBeside(const std::vector<Match::Area>& games); // 见 MatchTestWindow
+    void SitBeside(const std::vector<War3Map::Match::Area>& games); // 见 MatchTestWindow
+    void SeeMissing(std::size_t player);                            // 这个人的游戏没能开起来
     [[nodiscard]] bool Playing() const { return lease_->IsActive(); }
 
 signals:
@@ -35,12 +52,13 @@ private:
     };
     void Look();
     void LookAtWindows();
-    void Hear(const Match::GameHost::News& news);
+    void Hear(const War3Map::Match::GameHost::News& news);
+    void Log(const QString& text) const;
 
-    Match::LocalMatch match_;
+    Match match_;
+    std::vector<Player> players_;
     std::shared_ptr<Script::MapTestLaunchLease> lease_;
     MatchTestWindow* window_ = nullptr;
-    std::vector<QString> titles_;
     std::vector<Game> games_;
     bool told_ = false; // 不同步已经说过了
     QTimer timer_;

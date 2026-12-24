@@ -1,0 +1,300 @@
+// 房间里一起测试，真的走一遍网络：几台编辑器各开一个假的魔兽。做地图、把地图放进游戏由测试自己扮。
+#include "../match/FakeGame.h"
+#include "RoomMatchCard.h"
+#include "RoomSessionSupport.h"
+#include "War3MapCore/Hash.h"
+
+#include <QHostAddress>
+#include <QLabel>
+#include <QNetworkProxy>
+#include <QPushButton>
+
+using namespace CollabTest;
+using MatchTest::FakeGame;
+using State = MatchPlayer::State;
+using Stage = RoomMatch::Stage;
+using Ending = RoomMatch::Ending;
+using News = War3Map::Match::GameHost::News;
+
+namespace {
+// 一台电脑上的编辑器里管一起测试的那部分，和它开的魔兽。
+struct Player {
+    Desk& desk;
+    RoomMatches& matches;
+    QString file;                       // 放进游戏的是哪一份
+    std::vector<quint64> placed, ended; // 哪几局叫它放过地图、说过完了
+    FakeGame game;
+    std::unique_ptr<QTcpSocket> socket;
+    bool open = false, loaded = false;
+    QElapsedTimer last;   // 上一步什么时候到的
+    qint64 longest = 0;   // 两步之间最长隔了多久
+    std::uint32_t steps = 0;
+
+    explicit Player(Desk& one) : desk(one), matches(one.session.Matches()) {
+        QObject::connect(&matches, &RoomMatches::MapHere, &desk.project, [this](quint64 match, const QString& path) { file = path; placed.push_back(match); matches.Placed(match, false); });
+        QObject::connect(&matches, &RoomMatches::MayEnter, &desk.project, [this](quint64, const QString& name, quint32 key, quint16 port) { Dial(name, key, port); });
+        QObject::connect(&matches, &RoomMatches::Ended, &desk.project, [this](quint64 match) { ended.push_back(match); });
+    }
+    void Dial(const QString& name, quint32 key, quint16 port) {
+        game = {};
+        game.name = name.toStdString();
+        game.key = key;
+        loaded = false;
+        steps = 0;
+        socket = std::make_unique<QTcpSocket>();
+        socket->setProxy(QNetworkProxy::NoProxy);
+        QObject::connect(socket.get(), &QTcpSocket::connected, &desk.project, [this] { open = true; game.Join(); Flush(); });
+        QObject::connect(socket.get(), &QTcpSocket::disconnected, &desk.project, [this] { open = false; });
+        QObject::connect(socket.get(), &QTcpSocket::readyRead, &desk.project, [this] {
+            const auto bytes = socket->readAll();
+            game.Hear({bytes.constData(), static_cast<std::size_t>(bytes.size())});
+            if (game.started && !std::exchange(loaded, true)) game.Loaded();
+            if (std::exchange(steps, game.steps) != game.steps) { if (steps > 1) longest = (std::max)(longest, last.elapsed()); last.start(); }
+            Flush();
+        });
+        socket->connectToHost(QHostAddress::LocalHost, port);
+    }
+    void Flush() { if (!game.out.empty()) { socket->write(game.out.data(), static_cast<qint64>(game.out.size())); game.out.clear(); } }
+    void Act(const std::string& what) { game.Act(what); Flush(); }
+    [[nodiscard]] std::size_t Heard(News::Kind kind) const { return static_cast<std::size_t>(std::ranges::count(matches.Rows(), kind, &News::kind)); }
+    // 等他听到一回；等不到就说出他都听到了什么。
+    void Hears(News::Kind kind, const std::string& what) const {
+        try { Wait([&] { return Heard(kind) == 1; }, what.c_str()); }
+        catch (const std::exception& error) {
+            auto text = std::string(error.what()) + "; stage " + std::to_string(static_cast<int>(matches.Current().stage)) + ", steps " + std::to_string(game.steps) + ", heard";
+            for (const auto& row : matches.Rows()) text += " " + std::to_string(static_cast<int>(row.kind)) + "/" + std::to_string(static_cast<int>(row.player)) + "/" + std::to_string(row.reason);
+            throw std::runtime_error(text);
+        }
+    }
+};
+
+// 他在聊天下面看到的那张卡片。
+struct Card {
+    RoomMatchCard card;
+    explicit Card(const Player& who) : card(who.desk.session) { card.resize(320, card.sizeHint().height()); }
+    [[nodiscard]] bool Shown() const { return !card.isHidden(); }
+    [[nodiscard]] QString Text(const char* name) const {
+        const auto* label = card.findChild<QLabel*>(QLatin1String(name));
+        return label->isHidden() ? QString() : label->text();
+    }
+    [[nodiscard]] std::string Buttons() const { // 从左到右看得见的
+        QStringList names;
+        for (const auto* button : card.findChildren<QPushButton*>()) if (!button->isHidden()) names << button->text();
+        return names.join(QLatin1Char('|')).toStdString();
+    }
+    void Press(const char* name) {
+        auto* button = card.findChild<QPushButton*>(QLatin1String(name));
+        Require(!button->isHidden() && button->isEnabled(), std::string("the button is there: ") + name);
+        button->click();
+    }
+    void Shows(const QString& title, const std::string& buttons, const std::string& what) const {
+        const auto now = Text("paneTitle").toStdString() + " [" + Buttons() + "]", wanted = title.toStdString() + " [" + buttons + "]";
+        Require(Shown() && now == wanted, what + ": " + now);
+    }
+};
+
+struct Room {
+    QTemporaryDir home;
+    Desk host, anna, ben;
+    std::unique_ptr<Player> players[3]; // 房主、安娜、本
+    std::filesystem::path made;         // 做好的测试地图
+
+    explicit Room(const Library& library) : host(library, 5, "Host", home), anna(library, 6, "Anna", home), ben(library, 7, "Ben", home) {
+        const auto source = Path("Meadow Defense.w3x");
+        WriteMap(source, StartDocument(library.catalog), library.catalog, StartFiles(), StartMap(), StartGround());
+        host.Open(QString::fromStdWString(source.wstring()));
+        const auto started = host.Host();
+        Require(started.Succeeded(), "host starts: " + Reason(started.diagnostics));
+        Wait([&] { return host.session.Live() || !host.failure.isEmpty(); }, "room opens");
+        Enter(anna);
+        Enter(ben);
+        Settle({&host, &anna, &ben}, "at the start");
+        players[0] = std::make_unique<Player>(host);
+        players[1] = std::make_unique<Player>(anna);
+        players[2] = std::make_unique<Player>(ben);
+        made = Path("made.w3x");
+        auto files = StartFiles();
+        std::vector<std::byte> extra(2'500'000);
+        std::mt19937 random(9);
+        for (auto& byte : extra) byte = static_cast<std::byte>(random());
+        files.push_back({"war3mapImported\\test.bin", std::move(extra)});
+        WriteMap(made, StartDocument(library.catalog), library.catalog, files, StartMap(), StartGround());
+    }
+    [[nodiscard]] std::filesystem::path Path(const char* name) const { return std::filesystem::path(home.filePath(QString::fromLatin1(name)).toStdWString()); }
+    void Ask(Desk& guest) {
+        const auto invite = RoomInvite::FromText(host.session.InviteText().toStdString());
+        Require(invite.has_value(), "invite");
+        guest.Join(*invite);
+        Wait([&] { return !host.session.Requests().empty(); }, "request");
+        host.session.Decide(host.session.Requests().front().connection, true);
+    }
+    void Enter(Desk& guest) {
+        Ask(guest);
+        Wait([&] { return guest.session.Live() || !guest.failure.isEmpty(); }, "guest enters");
+        Require(guest.failure.isEmpty(), "guest enters: " + guest.failure.toStdString());
+    }
+    void Offer(Player& starter, std::vector<Player*> people) {
+        RoomMatches::Offer offer;
+        offer.file = QString::fromStdWString(made.wstring());
+        offer.name = QStringLiteral("Meadow Defense.w3x");
+        offer.game.version = "1.27.1.7085";
+        offer.check.size = static_cast<std::uint32_t>(std::filesystem::file_size(made));
+        offer.table.layout = 3;
+        offer.table.width = offer.table.height = 64;
+        for (std::uint8_t i = 0; i < 4; ++i) offer.table.seats.push_back({i, static_cast<std::uint8_t>(i % 2), 1, i == 3});
+        for (std::size_t i = 0; i < people.size(); ++i) offer.players.push_back({people[i]->desk.session.Self(), static_cast<std::uint8_t>(i)});
+        starter.matches.Start(offer);
+        Wait([&] { return std::ranges::all_of(players, [](const auto& one) { return one->matches.Current().stage == Stage::Asking; }); }, "everybody hears of the test");
+    }
+    [[nodiscard]] State StateOf(const Player& who) const { return players[0]->matches.Current().Find(who.desk.session.Self())->state; }
+    void Playing(const std::vector<Player*>& people, std::uint32_t steps) {
+        Wait([&] { return std::ranges::all_of(people, [&](Player* one) { return one->open && one->game.steps >= steps; }); }, "the games run"); // 上一局的步数不算
+    }
+};
+
+void Pass(int ms) { QTest::qWait(ms); }
+
+// 来宾发起，房主和另一个来宾都答应；打的时候照样改地图、传文件、拔网线。
+void RunWhole(const Library& library) {
+    Room room(library);
+    auto &host = *room.players[0], &anna = *room.players[1], &ben = *room.players[2];
+    Card hostCard(host), annaCard(anna), benCard(ben);
+    Require(anna.matches.Able() && anna.matches.Invitable().size() == 2 && !benCard.Shown(), "who may be asked");
+    room.Offer(anna, {&anna, &host, &ben});
+    benCard.Shows(QStringLiteral("Anna 请你一起测试"), "不参加|同意", "he is asked");
+    annaCard.Shows(QStringLiteral("一起测试：等大家回答"), "取消", "she waits");
+    hostCard.Shows(QStringLiteral("Anna 请你一起测试"), "不参加|同意|取消", "the host may also call it off");
+    Require(!benCard.Text("roomMatchCaution").isEmpty() && annaCard.Text("roomMatchCaution").isEmpty(), "who is warned");
+    Require(benCard.Text("roomMatchMap").startsWith(QStringLiteral("Meadow Defense.w3x · ")) && benCard.Text("roomMatchMap").endsWith(QStringLiteral("你坐 玩家 3（青）")), "what he is asked for");
+    Require(host.matches.Asked() && ben.matches.Asked() && !anna.matches.Asked() && anna.matches.MayEnd() && host.matches.MayEnd() && !ben.matches.MayEnd(), "who is asked");
+    Wait([&] { return anna.placed.size() == 1; }, "the starter puts her map in place");
+    Pass(300);
+    Require(host.placed.empty() && ben.placed.empty() && host.matches.Current().stage == Stage::Asking, "nothing happens before they agree");
+    benCard.Press("roomMatchAgree");
+    Wait([&] { return ben.placed.size() == 1; }, "the map arrives");
+    Wait([&] { return annaCard.Buttons() == "不等没来的，先开始|取消"; }, "she need not wait for the host");
+    host.matches.Answer(true);
+    Wait([&] { return host.placed.size() == 1; }, "the host has it as well");
+    const auto sha = *Sha256File(room.made).value;
+    for (const auto* one : {&host, &anna, &ben}) Require(*Sha256File(std::filesystem::path(one->file.toStdWString())).value == sha, "everybody has the same map");
+    room.Playing({&host, &anna, &ben}, 20);
+    benCard.Shows(QStringLiteral("正在一起测试"), "查看", "he cannot end it for all");
+    annaCard.Shows(QStringLiteral("正在一起测试"), "查看|结束测试", "she can");
+    Require(anna.matches.Current().stage == Stage::Playing && host.game.map == MatchGamePath(anna.matches.Current(), room.host.session.Self()) && ben.game.map == MatchGamePath(anna.matches.Current(), room.ben.session.Self()) && host.game.size == std::filesystem::file_size(room.made), "the same test");
+    Require(anna.game.name == "Anna" && ben.game.others.size() == 2 && ben.game.others.at(1) == "Anna" && ben.game.others.at(2) == "Host", "who is in it");
+
+    // 一边打一边改：导入一个大文件，大家都收得到。
+    for (auto* one : {&host, &anna, &ben}) one->longest = 0;
+    std::string big(3'000'000, '\0');
+    std::mt19937 random(3);
+    for (auto& byte : big) byte = static_cast<char>(random());
+    room.anna.Import(QStringLiteral("war3mapImported\\big.bin"), big);
+    for (int i = 0; i < 20; ++i) {
+        (i % 3 == 0 ? host : i % 3 == 1 ? anna : ben).Act("order " + std::to_string(i));
+        Pass(100);
+    }
+    Settle({&room.host, &room.anna, &room.ben}, "while playing");
+    std::cout << "longest wait for a step: host " << host.longest << " ms, starter " << anna.longest << " ms, guest " << ben.longest << " ms\n";
+    Require(host.longest < 1'500 && anna.longest < 1'500 && ben.longest < 1'500, "the games stutter while files are sent");
+
+    // 这时来的人要等打完才拿得到地图。
+    Desk carl(library, 8, "Carl", room.home);
+    room.Ask(carl);
+    Pass(1'500);
+    Require(!carl.session.Live() && carl.failure.isEmpty(), "a newcomer waits for the map");
+
+    // 本的网线松了一下。
+    const auto before = ben.game.steps;
+    room.ben.session.CutForTest(true);
+    Pass(1'500);
+    room.ben.session.CutForTest(false);
+    Wait([&] { return ben.game.steps > before + 60; }, "the game goes on after the break");
+    anna.Act("after the break");
+    Wait([&] { return ben.game.actions.size() == 21 && host.game.actions.size() == 21 && anna.game.actions.size() == 21; }, "every order arrives");
+    Require(ben.game.actions == host.game.actions && anna.game.actions == host.game.actions, "in the same order");
+    Require(ben.open && anna.open && host.open && ben.ended.empty(), "nobody was thrown out");
+    Wait([&] { return anna.matches.Count().compared > 100; }, "the steps are compared");
+    for (const auto* one : {&host, &anna, &ben}) Require(one->Heard(News::Kind::Left) == 0 && one->Heard(News::Kind::OutOfStep) == 0 && one->matches.Count().apart == 0 && one->Heard(News::Kind::Playing) == 1, "what happened");
+    ben.game.state ^= 1; // 从这里起他的世界不一样了
+    anna.Hears(News::Kind::OutOfStep, "out of step");
+    Require(anna.matches.Rows().back().sides == std::vector<std::vector<std::size_t>>{{0, 1}, {2}}, "who differs");
+
+    anna.matches.Stop();
+    Wait([&] { return host.ended.size() == 1 && anna.ended.size() == 1 && ben.ended.size() == 1 && !host.open && !anna.open && !ben.open; }, "she ends it for everybody");
+    Require(ben.matches.Current().ending == Ending::Stopped && ben.matches.Current().endedBy == room.anna.session.Self(), "who ended it");
+    benCard.Shows(QStringLiteral("Anna 结束了测试"), "收起", "he reads how it ended");
+    benCard.Press("roomMatchClose");
+    Require(!benCard.Shown(), "he puts it away");
+    Wait([&] { return carl.session.Live() || !carl.failure.isEmpty(); }, "the newcomer gets the map now");
+    Settle({&room.host, &room.anna, &room.ben, &carl}, "after the test");
+    carl.session.Leave();
+
+    // 同一份再测试一次：不用再传，也还是要再问一次。
+    room.Offer(anna, {&anna, &ben});
+    Require(!host.matches.Asked() && ben.matches.Asked() && !ben.matches.Agreed(), "asked again");
+    hostCard.Shows(QStringLiteral("Anna 请别人一起测试"), "取消", "the host only looks on");
+    benCard.Shows(QStringLiteral("Anna 请你一起测试"), "不参加|同意", "the new one is shown again");
+    ben.matches.Answer(true);
+    room.Playing({&anna, &ben}, 10);
+    Require(!host.matches.Agreed() && host.placed.size() == 1 && host.game.steps < before + 1'000'000 && !host.open, "the host only passes it on");
+    // 打到一半离开房间：他的游戏断开，别人接着打，最后一个走了就算打完。
+    room.ben.session.Leave();
+    Wait([&] { return !ben.open && ben.ended.size() == 2; }, "leaving the room ends his game");
+    anna.Hears(News::Kind::Left, "she hears it");
+    const auto steps = anna.game.steps;
+    room.Playing({&anna}, steps + 20);
+    anna.game.Leave(7);
+    anna.Flush();
+    Wait([&] { return anna.ended.size() == 2; }, "nobody is left");
+    Require(anna.matches.Current().ending == Ending::Played, "played to the end");
+    annaCard.Shows(QStringLiteral("这一局打完了"), "收起", "how it ended");
+    Require(!hostCard.Shown(), "nothing left for the one who was not in it");
+    std::cout << "whole ok\n";
+}
+
+// 房主发起；有人不参加，有人来不了；房主关了房间。
+void RunHostStarts(const Library& library) {
+    Room room(library);
+    auto &host = *room.players[0], &anna = *room.players[1], &ben = *room.players[2];
+    room.Offer(host, {&host, &anna, &ben});
+    Card annaCard(anna), hostCard(host);
+    annaCard.Press("roomMatchDecline");
+    Wait([&] { return room.StateOf(anna) == State::Declined && host.placed.size() == 1 && room.StateOf(host) == State::Ready; }, "she declines");
+    Wait([&] { return annaCard.Buttons() == "参加"; }, "she may still change her mind");
+    annaCard.Press("roomMatchAgree"); // 改主意了
+    Wait([&] { return anna.placed.size() == 1 && room.StateOf(anna) == State::Ready; }, "she comes after all");
+    // 临时来不了：说得出原因，还可以再试。
+    anna.matches.Cannot(anna.placed.back(), QStringLiteral("这边还开着别的测试"));
+    Wait([&] { return annaCard.Buttons() == "再试一次" && hostCard.Text("roomMatchPeople").contains(QStringLiteral("Anna　来不了：这边还开着别的测试")); }, "why she cannot come");
+    annaCard.Press("roomMatchAgree");
+    Wait([&] { return anna.placed.size() == 2 && room.StateOf(anna) == State::Ready; }, "she tries again");
+    host.matches.Begin(); // 不等本
+    room.Playing({&host, &anna}, 10);
+    Require(room.StateOf(ben) == State::Missed && ben.placed.empty() && !ben.socket, "it starts without him");
+    Require(hostCard.Text("roomMatchPeople").contains(QStringLiteral("Ben　没赶上")), "it says so");
+    // 游戏自己不见了：别人听得到，编辑器照常。
+    anna.socket->abort();
+    host.Hears(News::Kind::Left, "her game is gone");
+    Require(room.anna.session.Live() && anna.matches.Able(), "she is still in the room");
+    // 房主关了房间：大家的这一局都完了。
+    room.host.session.Leave();
+    Wait([&] { return !host.open && host.ended.size() == 1 && anna.ended.size() == 1; }, "the room is over");
+    std::cout << "host starts ok\n";
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    QApplication app(argc, argv);
+    std::cout.setf(std::ios::unitbuf);
+    if (argc > 1 && std::string_view(argv[1]) == "tcp") PacketPort::cutForTest = true;
+    try {
+        const Library library;
+        RunWhole(library);
+        RunHostStarts(library);
+    } catch (const std::exception& error) {
+        std::cout << "FAILED: " << error.what() << "\n";
+        return 1;
+    }
+    return 0;
+}

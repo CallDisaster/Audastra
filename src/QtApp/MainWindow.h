@@ -35,9 +35,9 @@ namespace War3Map::UiKit { class NotificationStack; class LoadingCard; }
 namespace War3Map::QtFeedback { class FeedbackClient; class ProgramIssueReporter; class ErrorDialogUploadFilter; }
 namespace War3Map::QtUpdate { class UpdateClient; struct PreparedUpdate; }
 namespace War3Map::Script { class MapTestLaunchLease; }
-namespace War3Map::Match { struct LocalMatch; struct LocalMatchRequest; }
-namespace War3Map::QtApp { class MatchTestRun; struct MatchTestChoice; struct MatchTestSeats; }
-namespace War3Map::Services { struct MapCreateOptions; class MapTestWorkspaceLease; }
+namespace War3Map::Match { struct Area; struct GameIdentity; struct LocalMatch; struct LocalMatchRequest; struct MatchMap; }
+namespace War3Map::QtApp { class MatchTestRun; class RoomMatchGame; struct MapTestFolder; struct MatchTestChoice; struct MatchTestSeats; }
+namespace War3Map::Services { struct MapCreateOptions; struct MapTestArtifact; class MapTestWorkspaceLease; }
 namespace War3Map::Agent { struct RecoveryPreferences; }
 namespace War3Map::QtProject { class LegacyMapBackupCheck; }
 namespace War3Map::HLua { enum class BuildTarget; }
@@ -378,10 +378,18 @@ private:
     // match：几个窗口打一局，见 MatchTestActions.cpp。
     QString StartMapTest(bool interactive, bool hiddenDesktop = false, WarVKLiveLinkPreparedTest* prepareOnly = nullptr,
         const War3Map::QtApp::MatchTestChoice* match = nullptr);
-    void TestMatch(); // 多开测试
+    // 游戏已经开起来（mapTestLease_）：登记副本，等它结束，清理。
+    void WatchMapTest(const War3Map::QtApp::MapTestFolder& folder, const std::filesystem::path& testMap, bool interactive, bool fullscreen);
+    void TestMatch(); // 多开测试；房间里有人时也能和他们一起
     [[nodiscard]] War3Map::Result<War3Map::QtApp::MatchTestSeats> MatchSeats();
     [[nodiscard]] War3Map::Match::LocalMatchRequest MatchRequest(const War3Map::QtApp::MatchTestChoice& choice, const std::filesystem::path& gameRoot);
+    // 几个游戏窗口在这个屏幕上怎么排；players 是这一局有几个人，给写着他们的小窗口留个地方。
+    [[nodiscard]] std::vector<War3Map::Match::Area> MatchAreas(const QString& screen, std::size_t windows, std::size_t players) const;
     void FollowMatch(War3Map::Match::LocalMatch match);
+    void FollowMatch(War3Map::QtApp::MatchTestRun* run);
+    void SetupRoomMatch(); // 和房间里的人一起测试（RoomMatchActions.cpp）
+    void OfferRoomMatch(const War3Map::QtApp::MatchTestChoice& choice, War3Map::QtApp::MapTestFolder folder, War3Map::Services::MapTestArtifact artifact,
+        War3Map::Match::MatchMap map, War3Map::Match::GameIdentity game);
     // WarVK 联动（WarVKLiveLinkActions.cpp）：作者按的测试勾了联动时，游戏启动后连上游戏里的 WarVK。
     void StartWarVKLiveLink(std::wstring pipeName, std::size_t omittedObjects);
     // 官方插件在 mapTest.prepare 上的 hook（WarVK 的联动配对，平台设计 §11.4 第 1 处）。启动时挂一次，挂完冻结链。
@@ -531,6 +539,8 @@ private:
     QAction* matchTestAction_ = nullptr;
     std::shared_ptr<War3Map::Script::MapTestLaunchLease> mapTestLease_;
     QPointer<War3Map::QtApp::MatchTestRun> matchTest_;
+    std::shared_ptr<War3Map::QtApp::MatchTestChoice> lastTogether_; // 上次和房间里的人一起时怎么坐的
+    War3Map::QtApp::RoomMatchGame* roomGame_ = nullptr;
     std::unique_ptr<War3Map::QtApp::WarVKLiveLinkController> warvkLiveLink_;
     std::shared_ptr<War3Map::Services::MapTestWorkspaceLease> liveLinkPreparedFiles_;
     // 助手启动测试时带的场景：启动前交给工程编进测试副本；启动后记下结果文件，供 map_test_result 读回。

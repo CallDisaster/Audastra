@@ -7,7 +7,6 @@
 #include <QNetworkProxy>
 #include <QPointer>
 #include <QTcpServer>
-#include <QThreadPool>
 #include <QTimer>
 
 #include <algorithm>
@@ -26,7 +25,7 @@ QString Text(std::string_view text) { return QString::fromUtf8(text.data(), stat
 void LogNetworkTrouble(const char* why) { RunLog::Error("联机", std::string("网络线程出了意外，连接全部断开重来：") + why); }
 
 HostWorker::HostWorker(Setup setup) : setup_(std::move(setup)) {}
-HostWorker::~HostWorker() { life_->End(); }
+HostWorker::~HostWorker() = default;
 std::int64_t HostWorker::Now() { return QDateTime::currentMSecsSinceEpoch(); }
 
 void HostWorker::Start() {
@@ -38,6 +37,8 @@ void HostWorker::Start() {
         host_->UseOwner(owner);
         host_->Open(std::move(setup_.items), setup_.base, std::move(setup_.past));
     }
+    desk_ = std::make_unique<MatchDesk>(host_->Matches(), setup_.matchFolder, [this] { Pump(); }, nullptr);
+    connect(desk_.get(), &MatchDesk::FileHere, this, &HostWorker::MatchFileHere);
     host_->Connected(kOwn, true);
     listener_ = new QTcpServer(this);
     listener_->setProxy(QNetworkProxy::NoProxy); // 作者开着代理软件时也直接听、直接连，不绕进代理
@@ -94,16 +95,11 @@ void HostWorker::FindRelay() { if (door_ && !cut_) door_->Again(); }
 void HostWorker::Sign() {
     // 几百 MB 的地图要算一两秒，放到线程池，不挡住别人的修改。
     const auto number = ++signing_;
-    QThreadPool::globalInstance()->start([this, number, file = setup_.base.file, life = life_] {
-        auto signature = SignFile(file, [&] { return life->alive.load(); });
-        const std::lock_guard lock(life->mutex);
-        if (!life->alive) return;
-        auto shared = signature.Succeeded() ? std::make_shared<const FileSignature>(std::move(*signature.value)) : nullptr;
-        QMetaObject::invokeMethod(this, [this, number, shared] {
-            if (number != signing_ || !host_) return;
-            if (shared) host_->SetSignature(shared); else { host_->FileUnreadable(); emit MapUnreadable(); }
-            Pump();
-        }, Qt::QueuedConnection);
+    life_.Run(this, [file = setup_.base.file](const KeepGoing& keepGoing) { return SignFile(file, keepGoing); }, [this, number](auto signature) {
+        if (number != signing_ || !host_) return;
+        if (signature->Succeeded()) host_->SetSignature(std::make_shared<const FileSignature>(std::move(*signature->value)));
+        else { host_->FileUnreadable(); emit MapUnreadable(); }
+        Pump();
     });
 }
 
@@ -201,6 +197,7 @@ void HostWorker::Close(quint64 connection) {
 void HostWorker::Pump() {
     if (!host_) return;
     Rank();
+    desk_->Serve(setup_.base.file);
     const auto greet = [&] { if (Alone()) emit Returned(); };
     for (auto& [id, link] : links_)
         if (!link->admitted && host_->Admitted(id)) { link->admitted = true; link->Limit(SecureChannel::kMaximumMessage); greet(); }
@@ -304,8 +301,9 @@ void HostWorker::Finish() {
     links_.clear();
     peers_.clear();
     port_.reset();
+    desk_.reset();
     host_.reset();
-    life_->End();
+    life_.End();
     emit Stopped();
 }
 

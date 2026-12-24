@@ -58,6 +58,7 @@ void MainWindow::SetupRoom() {
         .remember = startupMode_ == StartupMode::Normal,
     };
     room_ = new War3Map::QtApp::RoomController(std::move(parts), *roomDock_);
+    SetupRoomMatch();
     DockShellPanel("room", roomDock_);
     resizeDocks({roomDock_}, {340}, Qt::Horizontal);
     roomDock_->hide();

@@ -89,7 +89,7 @@ QLabel#cellNote { background: @raised; color: @text; border: 1px solid @line; bo
 QLabel#cellNote[problem="true"] { color: @red; border-color: @red; }
 /* 物编属性区头部：YDWE 目录里带的技能说明。 */
 QLabel#objectTip { color: @text; font-size: @fontSmall; padding-top: 2px; }
-QFrame#valuePanelCurrentCard { background: @raised; border: 1px solid @line; border-radius: @radiusMd; }
+QFrame#valuePanelCurrentCard, QFrame#roomMatchCard { background: @raised; border: 1px solid @line; border-radius: @radiusMd; }
 QLabel#valuePanelCurrentName { color: @text; font-weight: @weightMedium; }
 QLabel#valuePanelCurrentSummary { color: @muted; font-size: @fontSmall; }
 QPushButton#valuePanelEditCall { border-radius: @radiusSm; padding: 2px 8px; min-height: 18px; }

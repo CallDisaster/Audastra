@@ -101,6 +101,15 @@ void CopyAndPlanKeepSource() {
     const auto second = BuildMapTestLaunchPlan(*secondArtifact.value);
     Require(second.Succeeded() && second.value->gameMapCopy != plan.value->gameMapCopy, "separate frozen tasks have distinct short-copy directories");
     RequireShortGameCopy(*second.value, f, L".w3x");
+    auto agreed = *secondArtifact.value;
+    agreed.gameFolder = "00f1e2d3c4b5a697"; // 房间里几台电脑先说好的
+    const auto shared = BuildMapTestLaunchPlan(agreed);
+    Require(shared.Succeeded() && shared.value->gameMapCopy == shared.value->workingDirectory / L"Maps" / L"Audastra" / L"00f1e2d3c4b5a697" / L"test.w3x", "an agreed folder is used as it is");
+    RequireShortGameCopy(*shared.value, f, L".w3x");
+    for (const char* bad : {"..", "00f1e2d3c4b5a69", "00f1e2d3c4b5a69G", "..\\..\\..\\0123456"}) {
+        agreed.gameFolder = bad;
+        Require(!BuildMapTestLaunchPlan(agreed).Succeeded(), "a folder that is not one of ours is refused");
+    }
     Require(*Sha256File(f.source).value == f.sha, "launch-plan copy never writes the author source");
     Require(!std::filesystem::exists(f.root / "ydwe"), "native test has no YDWE installation");
     Require(!PrepareMapTest(f.Request("prepared")).Succeeded(), "existing workspace not reused");

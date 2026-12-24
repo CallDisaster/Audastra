@@ -39,7 +39,8 @@ private:
 
 private slots:
     void firstTwoSeatsOpenWindows() {
-        MatchTestDialog dialog(Example(), {QStringLiteral("守护者")}, {}, false);
+        MatchTestDialog dialog(Example(), {QStringLiteral("守护者")}, {}, {}, false);
+        QVERIFY(!dialog.findChild<QRadioButton*>(QStringLiteral("matchTogether"))); // 房间里没有人可请
         QCOMPARE(Match::WriteChoices(dialog.Choice().seats), std::string("w,w,-,-,c2"));
         QCOMPARE(dialog.Choice().main, std::size_t{0});
         QVERIFY(Main(dialog, 1)->isChecked() && !Main(dialog, 3)->isEnabled());
@@ -51,7 +52,7 @@ private slots:
         QVERIFY(named);
     }
     void mainWindowFollowsTheWindows() {
-        MatchTestDialog dialog(Example(), {}, {}, false);
+        MatchTestDialog dialog(Example(), {}, {}, {}, false);
         Pick(Seat(dialog, 1), QStringLiteral("电脑（简单）"));
         QCOMPARE(dialog.Choice().main, std::size_t{1}); // 一号不开窗口了，换成二号
         Pick(Seat(dialog, 4), QStringLiteral("开一个窗口"));
@@ -70,23 +71,23 @@ private slots:
         MatchTestChoice last;
         last.seats = *Match::ReadChoices("-,w:o,c1,w,c0");
         last.main = 3;
-        MatchTestDialog same(Example(), {}, last, false);
+        MatchTestDialog same(Example(), {}, {}, {last, {}}, false);
         QCOMPARE(Match::WriteChoices(same.Choice().seats), std::string("-,w:o,c1,w,c0"));
         QCOMPARE(same.Choice().main, std::size_t{3});
         auto other = Example();
         other.seats[1].computer = true; // 这张图的二号是电脑，上次的对不上
-        MatchTestDialog different(other, {}, last, false);
+        MatchTestDialog different(other, {}, {}, {last, {}}, false);
         QCOMPARE(Match::WriteChoices(different.Choice().seats), std::string("w,c1,w,-,c2"));
         auto freed = Example();
         freed.seats[4].computer = false;
-        MatchTestDialog chosen(freed, {}, last, false); // 自己选的电脑
+        MatchTestDialog chosen(freed, {}, {}, {last, {}}, false); // 自己选的电脑
         QCOMPARE(Match::WriteChoices(chosen.Choice().seats), std::string("-,w:o,c1,w,c0"));
         last.fixed = {false, false, false, false, true}; // 地图定成的电脑，现在能坐人了
-        MatchTestDialog opened(freed, {}, last, false);
+        MatchTestDialog opened(freed, {}, {}, {last, {}}, false);
         QCOMPARE(Match::WriteChoices(opened.Choice().seats), std::string("-,w:o,c1,w,w"));
     }
     void lightingFollowsTheNumberOfWindows() {
-        MatchTestDialog dialog(Example(), {}, {}, true);
+        MatchTestDialog dialog(Example(), {}, {}, {}, true);
         auto* only = dialog.findChild<QCheckBox*>(QStringLiteral("matchGraphicsOnlyMain"));
         QVERIFY(only && !only->isChecked() && !dialog.Choice().GraphicsOnlyMain());
         Pick(Seat(dialog, 3), QStringLiteral("开一个窗口"));
@@ -97,8 +98,56 @@ private slots:
         QVERIFY(!only->isChecked());
     }
 
+    void peopleOfTheRoomTakeSeats() {
+        const std::vector<MatchTestDialog::Person> people{{7, QStringLiteral("乙")}, {9, QStringLiteral("丙")}};
+        const auto who = [](const MatchTestDialog& dialog) { return dialog.Choice().people; };
+        MatchTestDialog dialog(Example(), {}, people, {}, true);
+        auto* together = dialog.findChild<QRadioButton*>(QStringLiteral("matchTogether"));
+        auto* here = dialog.findChild<QRadioButton*>(QStringLiteral("matchHere"));
+        auto* start = dialog.findChild<QPushButton*>(QStringLiteral("primaryButton"));
+        auto* note = dialog.findChild<QLabel*>(QStringLiteral("matchNote"));
+        QVERIFY(together && together->isChecked() && start->isEnabled());
+        QCOMPARE(Match::WriteChoices(dialog.Choice().seats), std::string("w,w,w,-,c2"));
+        QCOMPARE(who(dialog), (std::vector<std::uint32_t>{0, 7, 9, 0, 0})); // 自己坐第一个
+        QCOMPARE(Seat(dialog, 5)->findText(QStringLiteral("乙")), -1);
+        QVERIFY(Main(dialog, 1)->isHidden() && dialog.findChild<QCheckBox*>(QStringLiteral("matchGraphicsOnlyMain"))->isHidden());
+        Pick(Seat(dialog, 3), QStringLiteral("我")); // 已经坐着的，两格对调
+        QCOMPARE(who(dialog), (std::vector<std::uint32_t>{9, 7, 0, 0, 0}));
+        Pick(Seat(dialog, 4), QStringLiteral("乙")); // 从二号换到空着的四号，二号就空了
+        QCOMPARE(Match::WriteChoices(dialog.Choice().seats), std::string("w,-,w,w,c2"));
+        QCOMPARE(who(dialog), (std::vector<std::uint32_t>{9, 0, 0, 7, 0}));
+        Pick(Seat(dialog, 3), QStringLiteral("空着"));
+        QVERIFY(!start->isEnabled() && !note->isHidden() && note->text() == QStringLiteral("你自己也要坐一个位子。"));
+        Pick(Seat(dialog, 1), QStringLiteral("我"));
+        QVERIFY(start->isEnabled() && note->isHidden());
+        Pick(Seat(dialog, 4), QStringLiteral("电脑（中等）"));
+        QVERIFY(!start->isEnabled() && note->text() == QStringLiteral("至少要请一个人。"));
+        Pick(Seat(dialog, 4), QStringLiteral("丙"));
+        const auto last = dialog.Choice();
+        here->click(); // 换到只在这台电脑上开，选好的各记各的
+        QVERIFY(!dialog.Choice().Together() && !Main(dialog, 1)->isHidden());
+        QCOMPARE(Match::WriteChoices(dialog.Choice().seats), std::string("w,w,-,-,c2"));
+        QVERIFY(Seat(dialog, 1)->findText(QStringLiteral("乙")) < 0 && Seat(dialog, 1)->findText(QStringLiteral("开一个窗口")) >= 0);
+        Pick(Seat(dialog, 3), QStringLiteral("开一个窗口"));
+        together->click();
+        QVERIFY(dialog.Choice().people == last.people && dialog.Choice().seats == last.seats);
+        here->click();
+        QCOMPARE(Match::WriteChoices(dialog.Choice().seats), std::string("w,w,w,-,c2"));
+
+        MatchTestDialog again(Example(), {}, people, {{}, last}, false);
+        QCOMPARE(who(again), last.people);
+        MatchTestDialog fewer(Example(), {}, {people[0]}, {{}, last}, false); // 丙走了，上次的不能用了
+        QCOMPARE(who(fewer), (std::vector<std::uint32_t>{0, 7, 0, 0, 0}));
+    }
+
+    void guestCannotEndTheMatchForAll() {
+        MatchTestWindow window(QStringLiteral("一起测试"), {{QStringLiteral("玩家 1（红）"), QStringLiteral("甲")}, {QStringLiteral("玩家 2（蓝）"), QStringLiteral("乙")}}, false);
+        window.Hear({News::Kind::Arrived, 0, 0, 0, {}});
+        QVERIFY(window.findChild<QPushButton*>(QStringLiteral("matchStart"))->isHidden());
+        QCOMPARE(window.findChild<QPushButton*>(QStringLiteral("matchStop"))->text(), QStringLiteral("退出这一局"));
+    }
     void progressFollowsTheMatch() {
-        MatchTestWindow window({{QStringLiteral("玩家 1（红）"), QStringLiteral("甲")}, {QStringLiteral("玩家 2（蓝）"), QStringLiteral("甲2")}, {QStringLiteral("玩家 3（青）"), QStringLiteral("甲3")}});
+        MatchTestWindow window(QStringLiteral("多开测试"), {{QStringLiteral("玩家 1（红）"), QStringLiteral("甲")}, {QStringLiteral("玩家 2（蓝）"), QStringLiteral("甲2")}, {QStringLiteral("玩家 3（青）"), QStringLiteral("甲3")}}, true);
         const auto* table = window.findChild<QTableWidget*>(QStringLiteral("matchPlayers"));
         const auto* sync = window.findChild<QLabel*>(QStringLiteral("matchSync"));
         auto* start = window.findChild<QPushButton*>(QStringLiteral("matchStart"));
@@ -118,9 +167,9 @@ private slots:
         QCOMPARE(starts.count(), 1);
         hear(News::Kind::Arrived, 1);
         window.SeeWindowGone(2);
-        QCOMPARE(now(2), QStringLiteral("窗口关掉了"));
+        QCOMPARE(now(2), QStringLiteral("游戏关掉了"));
         hear(News::Kind::Started);
-        QVERIFY(start->isHidden() && now(0) == QStringLiteral("正在读图") && now(2) == QStringLiteral("窗口关掉了"));
+        QVERIFY(start->isHidden() && now(0) == QStringLiteral("正在读图") && now(2) == QStringLiteral("游戏关掉了"));
         hear(News::Kind::Loaded, 1);
         QCOMPARE(now(1), QStringLiteral("读好了，等其他人"));
         hear(News::Kind::Loaded, 0);
@@ -144,12 +193,12 @@ private slots:
         QCOMPARE(stops.count(), 1);
     }
     void showsItselfWithoutTakingTheFocus() {
-        MatchTestWindow window({{QStringLiteral("玩家 1（红）"), {}}});
+        MatchTestWindow window(QStringLiteral("多开测试"), {{QStringLiteral("玩家 1（红）"), {}}}, true);
         QVERIFY(window.testAttribute(Qt::WA_ShowWithoutActivating) && window.windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus));
     }
 
     void aloneThereIsNothingToCompare() { // 只剩一个人：不再说同步
-        MatchTestWindow window({{QStringLiteral("玩家 1（红）"), {}}, {QStringLiteral("玩家 2（蓝）"), {}}});
+        MatchTestWindow window(QStringLiteral("多开测试"), {{QStringLiteral("玩家 1（红）"), {}}, {QStringLiteral("玩家 2（蓝）"), {}}}, true);
         const auto* sync = window.findChild<QLabel*>(QStringLiteral("matchSync"));
         const auto hear = [&](News::Kind kind, std::size_t player = Match::GameHost::kNobody) { window.Hear({kind, player, 0, 0, {}}); };
         for (const std::size_t player : {0, 1}) { hear(News::Kind::Arrived, player); hear(News::Kind::Loaded, player); }
@@ -159,7 +208,7 @@ private slots:
         hear(News::Kind::Left, 0);
         window.SeeCount({11200, 60, 0, 60});
         QCOMPARE(sync->text(), QStringLiteral("前 3 秒一直同步。后来只剩一个人，没有再比对；一共玩了 9 分 20 秒"));
-        MatchTestWindow single({{QStringLiteral("玩家 1（红）"), {}}});
+        MatchTestWindow single(QStringLiteral("多开测试"), {{QStringLiteral("玩家 1（红）"), {}}}, true);
         single.Hear({News::Kind::Loaded, 0, 0, 0, {}});
         single.Hear({News::Kind::Playing, Match::GameHost::kNobody, 0, 0, {}});
         single.SeeCount({200, 0, 0, 0});

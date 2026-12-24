@@ -71,7 +71,7 @@ void PacketRoomLink::Write(const PackedMessage& message, const MessageWay& way) 
     if (closing) return;
     if (way.kind == MessageWay::Kind::Latest) { port_.SendLatest(peer_, way.slot, message); return; }
     const bool bulk = way.kind == MessageWay::Kind::Bulk;
-    port_.Send(peer_, bulk ? PacketLink::Lane::Bulk : PacketLink::Lane::Talk, message);
+    port_.Send(peer_, bulk ? PacketLink::Lane::Bulk : way.kind == MessageWay::Kind::Game ? PacketLink::Lane::Game : PacketLink::Lane::Talk, message);
     if (bulk) room_ -= static_cast<qint64>(message.bytes->size());
 }
 bool PacketRoomLink::HasRoom() {

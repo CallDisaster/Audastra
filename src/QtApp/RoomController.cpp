@@ -250,6 +250,7 @@ void RoomController::Connect() {
     connect(&parts_.fields, &UiKit::FieldPresence::MineChanged, this, &RoomController::SendPresence);
     connect(&session_, &QtCollab::RoomSession::PresenceChanged, this, [this] { ScheduleMarks(); FollowStep(); });
     connect(&session_, &QtCollab::RoomSession::RequestsChanged, this, &RoomController::NotifyRequest);
+    connect(&session_.Matches(), &QtCollab::RoomMatches::Changed, this, &RoomController::NotifyMatch);
     connect(&session_, &QtCollab::RoomSession::Integrated, this, [this](const QtCollab::RoomDocument::Integrated& result) {
         programs_.FilesReceived(result.assets);
         if (result.code) programs_.CodeReceived();
@@ -607,6 +608,9 @@ void RoomController::RegisterCommands() {
     const auto waiting = [this] { return asked_ && std::ranges::find(session_.Requests(), *asked_, &QtCollab::RoomSession::Request::connection) != session_.Requests().end(); };
     add("room.accept", tr("同意加入"), waiting, [this] { session_.Decide(*asked_, true); });
     add("room.decline", tr("拒绝加入"), waiting, [this] { session_.Decide(*asked_, false); });
+    const auto invited = [this] { return invited_ && session_.Matches().Current().id == invited_ && session_.Matches().Asked(); };
+    add("room.match-agree", tr("同意一起测试"), invited, [this] { session_.Matches().Answer(true); ShowPanel(); });
+    add("room.match-decline", tr("不参加一起测试"), invited, [this] { session_.Matches().Answer(false); });
     add("room.give-way", tr("把房间让给另一个房主"), [this] { return rival_; }, [this] { ForgetRival(); session_.GiveWay(); });
     add("room.keep", tr("不让出房间"), [this] { return rival_; }, [this] { ForgetRival(); });
     const auto answer = [&](const char* id, const QString& title, QtCollab::RoomAssignments::Answer reply) {
@@ -690,6 +694,19 @@ void RoomController::NotifyRequest() {
     asked_ = requests.front().connection;
     Notify("request", static_cast<int>(NotificationLevel::Decision), tr("%1 想加入房间").arg(requests.front().name),
         requests.size() > 1 ? tr("还有 %1 人在等").arg(requests.size() - 1) : QString{}, {{"room.accept", tr("同意")}, {"room.decline", tr("拒绝")}});
+}
+
+void RoomController::NotifyMatch() {
+    const auto& matches = session_.Matches();
+    const auto* own = matches.Current().Find(session_.Self());
+    if (!matches.Asked() || own->state != MatchPlayer::State::Asked || (dock_ && dock_->isVisible())) {
+        if (std::exchange(invited_, 0)) parts_.withdraw("match");
+        return;
+    }
+    if (std::exchange(invited_, matches.Current().id) == matches.Current().id) return;
+    using Card = QtCollab::RoomMatchCard;
+    Notify("match", static_cast<int>(NotificationLevel::Decision), Card::Title(session_), Card::Map(session_) + QLatin1Char('\n') + Card::Caution(),
+        {{"room.match-decline", tr("不参加")}, {"room.match-agree", tr("同意")}});
 }
 
 void RoomController::NoteRenamed(const std::vector<RenamedItem>& renamed) {

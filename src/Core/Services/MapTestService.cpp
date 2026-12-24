@@ -248,8 +248,10 @@ Result<MapTestLaunchPlan> BuildMapTestLaunchPlan(const MapTestArtifact& artifact
     // 经典客户端的-loadfile需要短相对路径；每次任务独占，绝不覆盖旧WorldEditTestMap。
     const auto identity = Sha256Text(workspace.generic_string() + "\n" + artifact.testMapSha256);
     if (!identity.Succeeded()) { Result<MapTestLaunchPlan> result; result.diagnostics = identity.diagnostics; return result; }
-    const auto relative = std::filesystem::path(L"Maps") / L"Audastra"
-        / std::filesystem::path(identity.value->substr(0, 16)) / std::filesystem::path(L"test" + extension);
+    const auto folder = artifact.gameFolder.empty() ? identity.value->substr(0, 16) : artifact.gameFolder;
+    if (folder.size() != 16 || folder.find_first_not_of("0123456789abcdef") != folder.npos)
+        return Fail<MapTestLaunchPlan>("MAP_TEST_PATH", "指定的短路径测试目录名无效。");
+    const auto relative = std::filesystem::path(L"Maps") / L"Audastra" / std::filesystem::path(folder) / std::filesystem::path(L"test" + extension);
     const auto copied = game / relative;
     if (!OrdinaryAncestors(copied) || std::filesystem::exists(copied.parent_path(), ec) || ec)
         return Fail<MapTestLaunchPlan>("MAP_TEST_COPY_LOCATION", "本次短路径测试目录已存在或无法确认，请创建新的测试任务。");

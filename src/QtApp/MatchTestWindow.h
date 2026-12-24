@@ -23,7 +23,8 @@ public:
         QString title; // 玩家 2（蓝）
         QString name;
     };
-    explicit MatchTestWindow(std::vector<Player> players, QWidget* parent = nullptr);
+    // leads：能让它先开始、能结束大家的这一局；不能的只能自己退出。
+    MatchTestWindow(const QString& title, std::vector<Player> players, bool leads, QWidget* parent = nullptr);
     [[nodiscard]] static QSize SizeFor(std::size_t players);
     // 挪到这几个游戏窗口（屏幕上的实际像素）挡不住的地方；它们排在别的屏幕上时不动。
     void SitBeside(const std::vector<Match::Area>& games);
@@ -50,6 +51,7 @@ private:
 
     std::vector<Player> players_;
     std::vector<Step> steps_;
+    const bool leads_;
     bool started_ = false, ended_ = false;
     QString since_, split_;
     QTableWidget* table_ = nullptr;

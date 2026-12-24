@@ -2,16 +2,22 @@
 qt_add_library(War3MapQtCollab STATIC
     AssetSource.cpp AssetSource.h
     GuestWorker.cpp
+    MatchDesk.cpp MatchDesk.h
+    MatchFiles.cpp MatchFiles.h
+    MatchGate.cpp MatchGate.h
     RoomAssignments.cpp RoomAssignments.h
     RoomDocument.cpp RoomDocument.h
     RoomFolder.cpp RoomFolder.h
     RoomLink.cpp RoomLink.h
+    RoomMatchCard.cpp RoomMatchCard.h
+    RoomMatches.cpp RoomMatches.h
     RoomPanel.cpp RoomPanel.h
     RoomPrograms.cpp RoomPrograms.h
     RoomRelay.cpp RoomRelay.h
     RoomSession.cpp RoomSession.h
     RoomSuccession.cpp
-    RoomTransport.cpp RoomTransport.h)
+    RoomTransport.cpp RoomTransport.h
+    WorkerLife.h)
 target_include_directories(War3MapQtCollab PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(War3MapQtCollab PUBLIC War3MapCollab War3MapEditor::QtProject War3MapEditor::QtUiKit Qt6::Core Qt6::Widgets Qt6::Network)
 target_compile_definitions(War3MapQtCollab PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
