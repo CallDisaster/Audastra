@@ -85,12 +85,16 @@ public:
     void SetUndoStack(QUndoStack* stack);
     [[nodiscard]] QStringList Categories() const;
     [[nodiscard]] int FieldCount() const;
+    // 正显示着哪个物体、按什么筛选；没有物体时为空。两次重读之间没变，就还是同一张表。
+    [[nodiscard]] QString ViewKey() const;
+    [[nodiscard]] bool HasDefinitions() const noexcept { return schema_ != nullptr; }
     [[nodiscard]] QString InheritanceIssue() const { return inheritanceIssue_; }
     [[nodiscard]] bool CanReset(int row) const;
     bool ResetField(int row);
     [[nodiscard]] const War3Map::ObjectData::ObjectFieldDefinition* DefinitionAt(int row) const;
     [[nodiscard]] std::optional<War3Map::ObjectData::Value> EditorValueAt(int row) const;
     // 字段地址写成一串字（编号:等级:数据列:变体），联机时用它说停在哪一格。
+    [[nodiscard]] static std::string FieldText(const War3Map::ObjectData::ModificationKey& key);
     [[nodiscard]] std::string FieldAt(int row) const;
     [[nodiscard]] int RowOf(std::string_view field) const; // 没有或被筛掉时为 -1
 

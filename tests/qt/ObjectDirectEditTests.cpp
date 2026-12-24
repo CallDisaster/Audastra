@@ -39,6 +39,7 @@
 #include <QCheckBox>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSortFilterProxyModel>
 #include <QTabWidget>
 #include <QTableView>
@@ -63,16 +64,16 @@ std::vector<std::byte> Bytes(std::string_view value) {
     return {begin, begin + value.size()};
 }
 
-bool InstallSyntheticDefinitions(War3Map::QtProject::EditorProject& project) {
-    const std::map<std::string, std::string> files{
-        {"unit.slk", "ID;PWXL\nC;X1;Y1;K\"alias\"\nC;X2;K\"HP\"\n"
-            "C;X1;Y2;K\"hfoo\"\nC;X2;K200\nC;X1;Y3;K\"hrif\"\nC;X2;K180\nE\n"},
-        {"unit-meta.slk", "ID;PWXL\nC;X1;Y1;K\"ID\"\nC;X2;K\"field\"\n"
-            "C;X3;K\"slk\"\nC;X4;K\"type\"\nC;X5;K\"displayName\"\n"
-            "C;X6;K\"category\"\nC;X7;K\"minVal\"\nC;X8;K\"maxVal\"\n"
-            "C;X1;Y2;K\"uhpm\"\nC;X2;K\"HP\"\nC;X3;K\"UnitBalance\"\n"
-            "C;X4;K\"int\"\nC;X5;K\"生命上限\"\nC;X6;K\"stats\"\n"
-            "C;X7;K0\nC;X8;K1000\nE\n"}};
+bool InstallSyntheticDefinitions(War3Map::QtProject::EditorProject& project,
+    const std::string& units = "ID;PWXL\nC;X1;Y1;K\"alias\"\nC;X2;K\"HP\"\n"
+        "C;X1;Y2;K\"hfoo\"\nC;X2;K200\nC;X1;Y3;K\"hrif\"\nC;X2;K180\nE\n",
+    const std::string& fields = "ID;PWXL\nC;X1;Y1;K\"ID\"\nC;X2;K\"field\"\n"
+        "C;X3;K\"slk\"\nC;X4;K\"type\"\nC;X5;K\"displayName\"\n"
+        "C;X6;K\"category\"\nC;X7;K\"minVal\"\nC;X8;K\"maxVal\"\n"
+        "C;X1;Y2;K\"uhpm\"\nC;X2;K\"HP\"\nC;X3;K\"UnitBalance\"\n"
+        "C;X4;K\"int\"\nC;X5;K\"生命上限\"\nC;X6;K\"stats\"\n"
+        "C;X7;K0\nC;X8;K1000\nE\n") {
+    const std::map<std::string, std::string> files{{"unit.slk", units}, {"unit-meta.slk", fields}};
     const auto reader = [&files](const std::string& path) {
         const auto found = files.find(path);
         return found == files.end()
@@ -93,6 +94,23 @@ bool InstallSyntheticDefinitions(War3Map::QtProject::EditorProject& project) {
     if (!War3Map::Tests::InstallSyntheticGameCatalog(project, *catalog.value)) return false;
     project.objectFieldSchema_ = std::make_unique<ObjectFieldSchema>(std::move(*schema.value));
     return true;
+}
+
+// 两个单位、四十个整数字段：表格一屏放不下。
+bool InstallManyFields(War3Map::QtProject::EditorProject& project) {
+    const auto two = [](int value) { return (value < 10 ? "0" : "") + std::to_string(value); };
+    std::string units = "ID;PWXL\nC;X1;Y1;K\"alias\"\n", first = "C;X1;Y2;K\"hfoo\"\n", second = "C;X1;Y3;K\"hrif\"\n";
+    std::string fields = "ID;PWXL\nC;X1;Y1;K\"ID\"\nC;X2;K\"field\"\nC;X3;K\"slk\"\nC;X4;K\"type\"\nC;X5;K\"displayName\"\n"
+        "C;X6;K\"category\"\nC;X7;K\"minVal\"\nC;X8;K\"maxVal\"\n";
+    for (int field = 1; field <= 40; ++field) {
+        const auto column = "C;X" + std::to_string(field + 1) + ";K";
+        units += column + "\"F" + two(field) + "\"\n";
+        first += column + std::to_string(100 + field) + "\n";
+        second += column + std::to_string(200 + field) + "\n";
+        fields += "C;X1;Y" + std::to_string(field + 1) + ";K\"f0" + two(field) + "\"\nC;X2;K\"F" + two(field)
+            + "\"\nC;X3;K\"UnitBalance\"\nC;X4;K\"int\"\nC;X5;K\"字段 " + two(field) + "\"\nC;X6;K\"stats\"\nC;X7;K0\nC;X8;K1000\n";
+    }
+    return InstallSyntheticDefinitions(project, units + first + second + "E\n", fields + "E\n");
 }
 
 std::unique_ptr<LniObjectDocument> EmptyUnitDocument() {
@@ -144,6 +162,7 @@ private slots:
     void InvalidAndUnavailableEditsLeaveDocumentUntouched();
     void BatchEditUsesOneUndoAndRejectsInvalidTarget();
     void ShiftWritesNumbersBeyondTheRange();
+    void FieldTableStaysWhereItWas();
     void ToolFolderTipIsShownWithTheAbility();
     void GeneratedDocumentReplacementPreservesSelectionAndRebindsUndo();
     void MapFieldNamesUseSharedStringResolutionWithoutWritingRawValues();
@@ -497,6 +516,108 @@ void ObjectDirectEditTests::ShiftWritesNumbersBeyondTheRange() {
     auto readback = LniObjectCodec(ObjectType::Unit).Parse(*encoded.value);
     QVERIFY(readback.Succeeded());
     QCOMPARE(HealthOverride(dynamic_cast<const LniObjectDocument*>(readback.document.get())).value_or(0), -10);
+}
+
+// 改完值按回车，字段表停在原来的地方：正改的那一行还选着，在屏幕上的位置也没动。
+void ObjectDirectEditTests::FieldTableStaysWhereItWas() {
+    PreparePictures();
+    QTemporaryDir workspace;
+    QVERIFY(workspace.isValid());
+    War3Map::QtProject::EditorProject project;
+    project.projectRoot_ = std::filesystem::path(workspace.path().toStdWString());
+    project.sourceArchivePath_ = project.projectRoot_ / "synthetic.w3x";
+    project.objectDocuments_[0] = EmptyUnitDocument();
+    QVERIFY(project.objectDocuments_[0]);
+    auto native = NativeObjectDocument::CreateEmpty(ObjectType::Unit, 2);
+    QVERIFY(native.Succeeded());
+    project.nativeObjectDocuments_[0] = std::make_unique<NativeObjectDocument>(std::move(*native.value));
+    project.objectUndoStacks_[0] = new QUndoStack(&project);
+    QVERIFY(InstallManyFields(project));
+    War3Map::Modules::ObjectModule module(project);
+    auto* page = module.Widget();
+    page->resize(1200, 600);
+    page->show();
+    module.objectFieldModel_->SetContext(project.standardCatalog_.get(), project.objectFieldSchema_.get());
+    module.UpdateObjectReferenceEntries();
+    module.standardObjectBrowser_->SetCurrentId(QStringLiteral("hfoo"));
+    auto* stock = page->findChild<QTableView*>(QStringLiteral("standardObjectFields"));
+    auto* view = module.FieldTable();
+    QVERIFY(stock);
+    QCOMPARE(module.standardFieldModel_->rowCount(), 40);
+    const auto above = [](const QTableView& table) { return table.currentIndex().row() - table.rowAt(0); };
+    const auto shown = [&] { return QString::fromStdString(module.objectFieldModel_->FieldAt(view->currentIndex().row())); };
+    const auto type = [&](QTableView& table, const QString& text) {
+        page->activateWindow();
+        table.setFocus();
+        if (!QTest::qWaitFor([&] { return table.hasFocus(); })) return false;
+        QTest::keyClick(&table, Qt::Key_Return);
+        auto* editor = table.viewport()->findChild<QLineEdit*>();
+        if (!editor) return false;
+        editor->setText(text);
+        QTest::keyClick(editor, Qt::Key_Return);
+        return true;
+    };
+
+    // 原版物体第一次改：换到地图字段表，还是同一个字段、同一个位置。
+    stock->setCurrentIndex(module.standardFieldFilter_->index(29, 1));
+    stock->verticalScrollBar()->setValue(25);
+    QCOMPARE(above(*stock), 4);
+    QVERIFY(type(*stock, QStringLiteral("501")));
+    QTRY_COMPARE(module.objectSourceTabs_->currentIndex(), 1);
+    QCOMPARE(shown(), QStringLiteral("f030:0:0:0"));
+    QCOMPARE(above(*view), 4);
+    QCOMPARE(view->currentIndex().siblingAtColumn(3).data(Qt::EditRole).toString(), QStringLiteral("501"));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    // 接着在地图字段表里改：不动。焦点还在表里，按下方向键就到下一个字段。
+    view->verticalScrollBar()->setValue(22);
+    QCOMPARE(above(*view), 7);
+    QVERIFY(type(*view, QStringLiteral("502")));
+    QTRY_COMPARE(view->currentIndex().siblingAtColumn(3).data(Qt::EditRole).toString(), QStringLiteral("502"));
+    QCOMPARE(shown(), QStringLiteral("f030:0:0:0"));
+    QCOMPARE(view->verticalScrollBar()->value(), 22);
+    QTRY_VERIFY(view->hasFocus());
+    QTest::keyClick(view, Qt::Key_Down);
+    QCOMPARE(shown(), QStringLiteral("f031:0:0:0"));
+    QTest::keyClick(view, Qt::Key_Up);
+    SavePicture(*page, QStringLiteral("object-stays.png"));
+    project.objectUndoStacks_[0]->undo();
+    QCOMPARE(shown(), QStringLiteral("f030:0:0:0"));
+    QCOMPARE(view->verticalScrollBar()->value(), 22);
+    project.objectUndoStacks_[0]->redo();
+    QCOMPARE(view->verticalScrollBar()->value(), 22);
+
+    // 上面多出一行（没有登记过的字段）：正看着的行在屏幕上不动。
+    QVERIFY(project.objectDocuments_[0]->SetModification({ObjectType::Unit, "hfoo"}, {"a000"}, std::int32_t{7}).Succeeded());
+    module.UpdateObjectReferenceEntries();
+    QCOMPARE(module.objectFieldModel_->rowCount(), 41);
+    QCOMPARE(shown(), QStringLiteral("f030:0:0:0"));
+    QCOMPARE(above(*view), 7);
+
+    // 当前行滚出去了：以最上面露着的一行为准。
+    view->verticalScrollBar()->setValue(0);
+    QVERIFY(module.objectFieldModel_->setData(module.objectFieldModel_->index(view->currentIndex().row(), 3), 503, Qt::EditRole));
+    QCOMPARE(shown(), QStringLiteral("f030:0:0:0"));
+    QCOMPARE(view->verticalScrollBar()->value(), 0);
+
+    // 保存地图会换一遍目录：表格也不动。
+    view->verticalScrollBar()->setValue(20);
+    const int kept = above(*view);
+    emit project.ObjectCatalogAboutToChange();
+    emit project.ObjectCatalogChanged();
+    QCOMPARE(shown(), QStringLiteral("f030:0:0:0"));
+    QCOMPARE(above(*view), kept);
+
+    // 换一个物体从头显示。
+    auto next = *project.objectDocuments_[0];
+    QVERIFY(next.AddOriginalObject("hrif").Succeeded());
+    module.CommitObjectCreation(0, std::move(next), QStringLiteral("hrif"), QStringLiteral("添加"));
+    QCOMPARE(module.CurrentObjectRawcode(), QStringLiteral("hrif"));
+    QCOMPARE(view->verticalScrollBar()->value(), 0);
+    // 筛选变了也从头显示。
+    view->verticalScrollBar()->setValue(20);
+    module.objectFieldSearch_->setText(QStringLiteral("字段 "));
+    QCOMPARE(view->verticalScrollBar()->value(), 0);
 }
 
 // 工具目录里带的技能说明写在属性区头部；自定义技能沿用原型的，没有说明的不占地方。

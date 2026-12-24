@@ -360,8 +360,10 @@ bool ObjectModule::CommitStandardFieldValue(const QString& rawcode, const QStrin
     if (!EnsureObjectDocument(index)) return false;
     // 确认真实文档在校验期间没有被换掉；最终只产生当前分类的一条撤销记录。
     if (current && current != project_->objectDocuments_[index].get()) return false;
+    const auto spot = StandardFieldSpot(sourceField, match.modification);
     CommitObjectCreation(index, std::move(*candidate), rawcode,
         tr("修改标准对象 %1 的 %2").arg(rawcode, U8(match.definition->displayName)));
+    PlaceField(spot); // 换到了地图字段表：正改的这一行停在屏幕上原来的地方
     ShowStatus(tr("已为 %1 创建地图字段覆盖").arg(rawcode), 5000);
     return true;
 }

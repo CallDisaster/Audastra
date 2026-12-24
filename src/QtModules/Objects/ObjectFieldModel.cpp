@@ -298,10 +298,17 @@ QStringList ObjectFieldModel::Categories() const {
     return result;
 }
 int ObjectFieldModel::FieldCount() const { return static_cast<int>(rows_.size()); }
+QString ObjectFieldModel::ViewKey() const {
+    return !object_ ? QString{} : QStringList{QString::number(static_cast<int>(object_->type)), ToQString(object_->rawcode),
+        categoryFilter_, fieldFilter_}.join(QChar('\n'));
+}
+
 std::string ObjectFieldModel::FieldAt(int row) const {
     const auto* field = RowAt(row);
-    if (!field) return {};
-    const auto& key = field->effective.key;
+    return field ? FieldText(field->effective.key) : std::string{};
+}
+
+std::string ObjectFieldModel::FieldText(const ModificationKey& key) {
     return key.fieldId + ":" + std::to_string(key.level.value_or(0)) + ":" + std::to_string(key.dataIndex.value_or(0)) + ":" + std::to_string(key.variation.value_or(0));
 }
 

@@ -523,6 +523,8 @@ void ObjectModule::BuildPage() {
     objectFieldModel_->SetUndoStack(project_->objectUndoStacks_[0]);
     objectFieldModel_->SetEditCallback([this]() { MarkCurrentObjectDocumentDirty(); });
     objectFieldView_->setModel(objectFieldModel_);
+    connect(objectFieldModel_, &QAbstractItemModel::modelAboutToBeReset, this, &ObjectModule::RememberFieldSpot);
+    connect(objectFieldModel_, &QAbstractItemModel::modelReset, this, &ObjectModule::RestoreFieldSpot);
     objectFieldDelegate_ = new ObjectFieldDelegate(objectFieldView_);
     objectFieldDelegate_->SetResourcePickerFactory(resourcePickerFactory_);
     objectFieldView_->setItemDelegate(objectFieldDelegate_);

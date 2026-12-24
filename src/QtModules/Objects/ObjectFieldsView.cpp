@@ -25,6 +25,7 @@
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/MapDocument.h"
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QGuiApplication>
@@ -44,6 +45,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScreen>
+#include <QScrollBar>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
@@ -514,6 +516,56 @@ void ObjectModule::RebuildObjectFieldCategories() {
 }
 
 
+namespace {
+bool HasFocusInside(const QWidget& widget) {
+    const auto* focus = QApplication::focusWidget();
+    return focus && (focus == &widget || widget.isAncestorOf(focus));
+}
+
+int TopRow(const QTableView& view) { return std::max(0, view.rowAt(0)); }
+
+// 这一行上面还露着几行；它自己滚到看不见的地方时算 0。
+int RowsAbove(const QTableView& view, const QModelIndex& index) {
+    const bool seen = index.isValid() && view.viewport()->rect().intersects(view.visualRect(index));
+    return seen ? std::max(0, index.row() - TopRow(view)) : 0;
+}
+} // namespace
+
+void ObjectModule::RememberFieldSpot() {
+    if (shownFieldView_.isEmpty()) return; // 重读分几步走：以第一步之前的为准
+    const auto current = objectFieldView_->currentIndex();
+    fieldSpot_ = {.view = shownFieldView_, .current = objectFieldModel_->FieldAt(current.row()), .column = std::max(0, current.column()),
+        .top = TopRow(*objectFieldView_), .above = RowsAbove(*objectFieldView_, current), .focused = HasFocusInside(*objectFieldView_)};
+    fieldSpot_.anchor = objectFieldModel_->FieldAt(fieldSpot_.top + fieldSpot_.above);
+}
+
+ObjectModule::FieldSpot ObjectModule::StandardFieldSpot(const QString& sourceField, const ModificationKey& field) const {
+    const auto* view = qobject_cast<const QTableView*>(objectDetailPages_->widget(0));
+    const auto rows = standardFieldFilter_->match(standardFieldFilter_->index(0, 0), Qt::UserRole, sourceField, 1, Qt::MatchExactly);
+    const auto text = ObjectFieldModel::FieldText(field);
+    return {.current = text, .column = 3, .anchor = text, .above = view && !rows.isEmpty() ? RowsAbove(*view, rows.front()) : 0,
+        .focused = view && HasFocusInside(*view)};
+}
+
+void ObjectModule::RestoreFieldSpot() {
+    const bool whole = objectFieldModel_->rowCount() > 0 && objectFieldModel_->HasDefinitions();
+    shownFieldView_ = whole ? objectFieldModel_->ViewKey() : QString{};
+    if (!whole) return;
+    if (shownFieldView_ == fieldSpot_.view) PlaceField(fieldSpot_);
+    else objectFieldView_->scrollToTop(); // 滚动条不会随着重置回到开头
+}
+
+void ObjectModule::PlaceField(const FieldSpot& spot) {
+    if (const int row = objectFieldModel_->RowOf(spot.current); row >= 0)
+        objectFieldView_->setCurrentIndex(objectFieldModel_->index(row, spot.column));
+    objectFieldView_->doItemsLayout(); // 重置后的排版是延后做的；滚动条要先有新的范围
+    const int anchor = objectFieldModel_->RowOf(spot.anchor);
+    const int top = std::max(0, anchor < 0 ? spot.top : anchor - spot.above);
+    objectFieldView_->verticalScrollBar()->setValue(objectFieldView_->verticalScrollMode() == QAbstractItemView::ScrollPerItem
+        ? top : objectFieldView_->verticalHeader()->sectionPosition(std::min(top, objectFieldModel_->rowCount() - 1)));
+    if (spot.focused) objectFieldView_->setFocus(); // 编辑框在重置时收掉，焦点会跑到别处；接着按方向键还应当在表里走
+}
+
 void ObjectModule::UpdateObjectFieldControls() {
     if (!objectFieldCount_ || !objectFieldModel_) return;
     const bool map = objectSourceTabs_->currentIndex() == 1;
@@ -573,12 +625,8 @@ void ObjectModule::PasteObjectFieldValue() {
     } else {
         return;
     }
-    const auto* definition = objectFieldModel_->DefinitionAt(row);
     const QString error = objectFieldModel_->PasteValueAt(row, value);
     if (!error.isEmpty()) ShowStatus(error, 5000);
-    // 写入后字段表重建；同一字段仍在原行时保持选中，便于继续粘贴。
-    if (row < objectFieldModel_->rowCount() && objectFieldModel_->DefinitionAt(row) == definition)
-        objectFieldView_->setCurrentIndex(objectFieldModel_->index(row, 3));
     UpdateObjectFieldControls();
 }
 

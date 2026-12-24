@@ -148,6 +148,21 @@ private:
     // 在对应类别的对象上显示一个勾选（当前对象在不在集合里），改动走插件地图设置的同一条撤销。
     [[nodiscard]] QWidget* BuildPluginInspector();
     void UpdatePluginInspector();
+    // 字段表重读（改值、撤销、保存、联机和 AI 的改动）以后停在原来的地方；换了物体或筛选则从头显示。
+    struct FieldSpot {
+        QString view;         // 哪张表：ObjectFieldModel::ViewKey
+        std::string current;  // 当前行的字段
+        int column = 0;
+        std::string anchor;   // 以哪一行定位置：当前行看得见就是它，否则是最上面露着的一行
+        int top = 0;          // 最上面露着的是第几行
+        int above = 0;        // anchor 上面还露着几行
+        bool focused = false;
+    };
+    void RememberFieldSpot();
+    void RestoreFieldSpot();
+    void PlaceField(const FieldSpot& spot);
+    // 原版物体第一次改字段后换到地图字段表：这个字段在原版字段表里停在哪里。
+    [[nodiscard]] FieldSpot StandardFieldSpot(const QString& sourceField, const ObjectData::ModificationKey& field) const;
     [[nodiscard]] QString CurrentObjectRawcode() const;
     void AutofillObjectFieldLevels(int row);
     // 原版风格目录树（ObjectTreeActions.cpp）
@@ -201,6 +216,8 @@ private:
     ObjectListModel* objectListModel_ = nullptr;
     ObjectFieldModel* objectFieldModel_ = nullptr;
     ObjectFieldDelegate* objectFieldDelegate_ = nullptr;
+    FieldSpot fieldSpot_;
+    QString shownFieldView_;      // 字段表里现在是哪张表；清空了、或目录换到一半字段不全时为空
     QSortFilterProxyModel* objectFilter_ = nullptr;
     QLineEdit* objectFieldSearch_ = nullptr;
     QLineEdit* mapObjectSearch_ = nullptr;
