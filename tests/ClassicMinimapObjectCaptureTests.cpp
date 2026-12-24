@@ -463,6 +463,7 @@ int main() {
         TestRealParsedEmptyAndTypedPixels(); TestMissingAndMismatch(); TestZeroNonzeroStaleAndBudget(); TestMovedFrom();
         TestMeasuredLargeNestedUnitsAndNewCurrentMember();
         TestDuplicateUnitIdsOnlyGrantPhysicalMinimapReads();
+        TestDuplicateDoodadIdsDrawTheSameMinimap();
         TestSpecialTailDoesNotEnterOrdinaryColorLayer();
         std::cout << "ClassicMinimapObjectCaptureTests: real capture scenarios declared\n"; return 0;
     } catch (const std::exception& error) {

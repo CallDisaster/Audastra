@@ -169,11 +169,10 @@ void ParseObjectMember(std::size_t index, const ArchiveExactMember& source,
     facts.sourceSha256 = Take(Sha256(source.bytes));
 }
 
-bool ReadablePhysicalRows(std::size_t index, const MapMemberState& member) {
-    if (member.state == MapDataState::Ready) return true;
-    // 小地图按物理行读取；重复初始化ID不改变单位位置或类型，不授予编辑/初始化资格。
-    // 其它Partial原因以及地物层的身份问题仍维持原拒绝，正文另经完整classic parser核验。
-    return index == 0 && member.OnlyRepeatedIdentity();
+// 小地图按物理行读取：几行共用一个编号不改变位置和种类，也不因此放行编辑或初始化。
+// 其它 Partial 原因仍然拒绝，正文另经完整 classic parser 核验。
+bool ReadablePhysicalRows(const MapMemberState& member) {
+    return member.state == MapDataState::Ready || member.OnlyRepeatedIdentity();
 }
 
 void CheckCurrentMember(std::size_t index, const ArchiveExactMember& source,
@@ -188,7 +187,7 @@ void CheckCurrentMember(std::size_t index, const ArchiveExactMember& source,
         facts.sourceAndCurrentBytesEqual = true;
         return;
     }
-    if (!ReadablePhysicalRows(index, member) || member.memberName != kMembers[index] || member.sources.size() != 1
+    if (!ReadablePhysicalRows(member) || member.memberName != kMembers[index] || member.sources.size() != 1
         || member.sources.front().name != kMembers[index] || member.sources.front().data != source.bytes)
         Fail("CLASSIC_OBJECT_CAPTURE_CURRENT_MISMATCH", "当前对象成员必须具有完整物理行读取资格且与准确源字节相同。");
     if (!index) {
@@ -330,7 +329,7 @@ Status VerifyClassicMinimapObjectAssetsCurrent(const ClassicMinimapObjectAssets&
             const auto& member = current.Member(kKinds[i]); const auto& expected = snapshot.CapturedMembers()[i];
             if ((member.state != MapDataState::Missing) != expected.currentPresent)
                 Fail("CLASSIC_OBJECT_CAPTURE_CURRENT_MISMATCH", "当前对象层存在性与捕获不同。");
-            if (expected.currentPresent && (!ReadablePhysicalRows(i, member) || member.sources.size() != 1
+            if (expected.currentPresent && (!ReadablePhysicalRows(member) || member.sources.size() != 1
                 || member.sources.front().data.size() != expected.currentBytes
                 || Take(Sha256(member.sources.front().data)) != expected.currentSha256))
                 Fail("CLASSIC_OBJECT_CAPTURE_CURRENT_MISMATCH", "当前对象层正文与捕获不同。");
@@ -441,9 +440,9 @@ Result<ClassicMinimapObjectAssets> CaptureClassicMinimapObjectAssets(TerrainMini
             const auto& member = current.Member(kKinds[i]);
             ArchiveExactMember currentMember{kMembers[i], member.state != MapDataState::Missing, {}};
             if (currentMember.present) {
-                if (!ReadablePhysicalRows(i, member) || member.sources.size() != 1
+                if (!ReadablePhysicalRows(member) || member.sources.size() != 1
                     || Take(Resources::CanonicalImportPath(member.sources.front().name)) != Take(Resources::CanonicalImportPath(kMembers[i])))
-                    Fail("CLASSIC_OBJECT_CAPTURE_CURRENT_LAYOUT", "当前对象层必须唯一且可完整解析；单位初始化ID警告不授予编辑资格。");
+                    Fail("CLASSIC_OBJECT_CAPTURE_CURRENT_LAYOUT", "单位或装饰物的摆放表没有读完整，不能重新生成小地图。");
                 currentMember.bytes = member.sources.front().data;
             }
             ParseObjectMember(i, currentMember, currentFacts, limits, units, doodads);

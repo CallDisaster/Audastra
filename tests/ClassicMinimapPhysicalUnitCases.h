@@ -40,11 +40,26 @@ void TestDuplicateUnitIdsOnlyGrantPhysicalMinimapReads() {
     Fixture invalid(truncated, MapDataFixtures::EmptyDoodadsV8Sub11(), truncated);
     auto invalidSource = invalid.Source("truncated-units.w3x");
     Rejected(CaptureClassicMinimapObjectAssets(CaptureTerrain(invalid, invalidSource), invalidSource, invalid.edits));
-    auto doodads = Take(ParseDoodadPlacements(DoodadBytes(true, false)));
-    doodads.doodads.push_back(doodads.doodads.front());
-    const auto badDoodads = Take(doodads.Serialize());
-    Fixture other(MapDataFixtures::EmptyUnitsV8Sub11(), badDoodads, MapDataFixtures::EmptyUnitsV8Sub11(), badDoodads);
-    auto otherSource = other.Source("duplicate-doodad-ids.w3x", false, false, true);
-    Rejected(CaptureClassicMinimapObjectAssets(CaptureTerrain(other, otherSource), otherSource, other.edits),
-        "CLASSIC_OBJECT_CAPTURE_CURRENT_LAYOUT");
+}
+
+// 装饰物也一样：两棵树共用编号，挪了单位或改了地形以后小地图照样画得出来，和编号不重复时一模一样。
+void TestDuplicateDoodadIdsDrawTheSameMinimap() {
+    const auto draw = [](bool repeat) {
+        auto doodads = Take(ParseDoodadPlacements(DoodadBytes(true, false)));
+        doodads.doodads.push_back(doodads.doodads.front());
+        doodads.doodads.back().position = {128, 256, 0};
+        if (!repeat) doodads.doodads.back().creationId = 2;
+        const auto bytes = Take(doodads.Serialize());
+        Fixture fixture(MapDataFixtures::EmptyUnitsV8Sub11(), bytes, MapDataFixtures::EmptyUnitsV8Sub11(), bytes);
+        auto source = fixture.Source(repeat ? "duplicate-doodad-ids.w3x" : "unique-doodad-ids.w3x", false, false, true);
+        const auto assets = Take(CaptureClassicMinimapObjectAssets(CaptureTerrain(fixture, source), source, fixture.edits));
+        Require(assets.Doodads().doodads.size() == 2 && !fixture.edits.IsDirty(), "两棵树都读到，读取不改动地图");
+        Require(VerifyClassicMinimapObjectAssetsCurrent(assets, source, fixture.edits, {}).Succeeded()
+            && VerifyClassicMinimapObjectAssetsFrozenOutput(assets, source, {}).Succeeded(), "保存前后的核对也认这张表");
+        doodads.doodads[0].position[0] += 64;
+        Require(fixture.edits.EditDoodads(doodads).Succeeded() != repeat, "编号重复的表仍然不能直接编辑");
+        return Take(BuildClassicMinimapCandidate(assets, FlatPostprocess()));
+    };
+    const auto repeated = draw(true), unique = draw(false);
+    Require(repeated.raw.rgba == unique.raw.rgba && repeated.manifest.blpSha256 == unique.manifest.blpSha256, "画出来的小地图逐字节相同");
 }
