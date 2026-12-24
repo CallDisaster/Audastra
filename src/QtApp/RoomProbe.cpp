@@ -6,6 +6,7 @@
 #include "EditorProject.h"
 #include "ProbeStallWatch.h"
 #include "RoomController.h"
+#include "RoomMatches.h"
 #include "RoomPanel.h"
 #include "RoomProbeShake.h"
 #include "TriggerDirectoryItem.h"
@@ -27,6 +28,7 @@
 #include "War3MapCore/Trigger/TriggerDirectory.h"
 #include "War3MapCore/Trigger/TriggerEditing.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QBuffer>
 #include <QCoreApplication>
@@ -481,6 +483,57 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
             steps.push_back({"asked-save", asked, [press] { press([](const QMessageBox& box, QAbstractButton* button) { return box.buttonRole(button) == QMessageBox::DestructiveRole; }); }, 60000, 300});
             steps.push_back({"closed", [this, session] { return !session->Active() && !isVisible(); }, [] {}});
         }
+    } else if (QFile plan(probe->directory.filePath("match.txt")); plan.open(QIODevice::ReadOnly)) {
+        // 房间里一起测试，内容是“谁发起（host 或 guest） 打多少秒”：两台各开自己的魔兽（要在有显卡的桌面上跑），打的时候照样改地图，最后由发起的人结束。
+        using Stage = War3Map::Collab::RoomMatch::Stage;
+        using Kind = War3Map::Match::GameHost::News::Kind;
+        const auto words = QString::fromUtf8(plan.readAll()).simplified().split(QLatin1Char(' '));
+        const auto milliseconds = words.value(1).toInt() * 1000;
+        const auto others = host ? QStringLiteral("guest") : QStringLiteral("host");
+        auto* matches = &session->Matches();
+        const auto click = [this](const char* name) { if (auto* button = room_->Panel().findChild<QAbstractButton*>(QLatin1String(name)); button && button->isVisible()) button->click(); };
+        const auto picture = [probe](const QString& name, const char* object) {
+            for (auto* window : QApplication::topLevelWidgets())
+                if (window->isVisible() && window->objectName() == QLatin1String(object)) window->grab().save(probe->directory.filePath(probe->role + QLatin1Char('-') + name + QStringLiteral(".png")));
+        };
+        const auto playing = std::make_shared<QElapsedTimer>();
+        if (words.value(0) == probe->role) {
+            steps.push_back({"match-ask", [session, matches] { return session->Settled() && !matches->Invitable().empty(); }, [this, shot, click] {
+                shot("m1-room");
+                QTimer::singleShot(0, this, [click] { click("roomTest"); });
+            }, 60000, 1000});
+            steps.push_back({"match-seats", asked, [picture] {
+                picture("m2-seats", "matchTestDialog");
+                if (auto* start = QApplication::activeModalWidget()->findChild<QPushButton*>(QStringLiteral("primaryButton"))) start->click();
+            }, 60000, 500});
+            // 来宾图里的触发器是房主写的，在自己电脑上运行以前要问一句。
+            if (!host) steps.push_back({"match-code", asked, [press] { press([](const QMessageBox& box, QAbstractButton* button) { return box.buttonRole(button) == QMessageBox::AcceptRole; }); }, 60000, 500});
+        } else {
+            steps.push_back({"match-asked", [matches] { return matches->Asked(); }, [shot, click] { shot("m2-asked"); click("roomMatchAgree"); }, 240000, 1000});
+        }
+        steps.push_back({"match-playing", [matches, playing] {
+            if (std::ranges::find(matches->Rows(), Kind::Playing, &War3Map::Match::GameHost::News::kind) == matches->Rows().end()) return false;
+            if (!playing->isValid()) playing->start();
+            return true;
+        }, [this, host] { EditMap(*project_, host); EditGround(*project_, host); }, 300000, 2000});
+        steps.push_back({"match-played", [playing, milliseconds] { return playing->elapsed() >= milliseconds; }, [shot, picture, put, probe] {
+            shot("m3-playing");
+            picture("m3-window", "matchTestWindow");
+            put(probe->role + QStringLiteral("-played"), "1");
+        }, milliseconds + 60000});
+        if (words.value(0) == probe->role) steps.push_back({"match-stop", [has, others] { return has(others + QStringLiteral("-played")); }, [click] { click("roomMatchStop"); }, 60000, 500});
+        steps.push_back({"match-over", [this, matches, session] { return matches->Current().stage == Stage::Over && RunningMapTest(false).isEmpty() && session->Settled(); }, [matches, probe, shot, picture, finish] {
+            const auto tally = matches->Count();
+            QJsonArray news;
+            for (const auto& row : matches->Rows())
+                news.append(QStringLiteral("%1/%2/%3@%4").arg(static_cast<int>(row.kind)).arg(static_cast<qint64>(static_cast<std::ptrdiff_t>(row.player))).arg(row.reason).arg(row.at));
+            probe->record.append(QJsonObject{{"match", QJsonObject{{"steps", static_cast<double>(tally.steps)}, {"compared", static_cast<double>(tally.compared)},
+                {"apart", static_cast<double>(tally.apart)}, {"news", news}, {"ending", static_cast<int>(matches->Current().ending)}, {"note", QString::fromStdString(matches->Current().note)}}}});
+            shot("m4-over");
+            picture("m4-window", "matchTestWindow");
+            finish();
+        }, 120000, 2000});
+        if (host) steps.push_back({"leave", [has] { return has("guest-result.json"); }, [session] { session->Leave(); }});
     } else if (probe->shake) { // 乱点结束后等两边都没有要发要收的，再比较
         const auto own = probe->role + QStringLiteral("-shaken"), others = (host ? QStringLiteral("guest") : QStringLiteral("host")) + QStringLiteral("-shaken");
         steps.push_back({"shake", shaking, [probe, put, own] {
