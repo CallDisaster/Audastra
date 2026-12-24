@@ -72,6 +72,7 @@ struct Probe {
     std::size_t index = 0;
     QElapsedTimer clock, step, settle;
     bool settling = false;
+    bool letIn = false; // 后面再有人申请也让他进来
     QJsonArray record;
     QElapsedTimer beat;
     qint64 slowest = 0; // 这一步里界面线程最长一次没有响应
@@ -288,7 +289,7 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
     const auto say = [this, session](const QString& text, bool selection) {
         session->Say({false, "triggers", text.toStdString(), selection ? room_->SelectionCards() : std::vector<War3Map::Collab::ChatCard>{}});
     };
-    const auto live = [session, online] { return session->Live() && online() == 2; };
+    const auto live = [session, online] { return session->Live() && online() >= 2; };
     const auto always = [] { return true; };
     // 存盘在后台进行；换成了新文件才算真的存过。
     const auto save = [this, probe, project] {
@@ -387,7 +388,11 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
             if (!status.Succeeded()) probe->record.append(QJsonObject{{"start_error", QString::fromStdString(status.diagnostics.front().message)}});
         }, 15000, 500});
         steps.push_back({"write-invite", [session, has] { return session->Live() && (!has("relay.txt") || session->Relay() == RoomSession::RelayState::Ready); }, [session, put, shot] { shot("1-room"); put("invite.txt", session->InviteText().toUtf8()); }, 120000, 300});
-        steps.push_back({"accept", [session] { return !session->Requests().empty(); }, [session, shot] { shot("2-request"); session->Decide(session->Requests().front().connection, true); }, 180000, 300});
+        steps.push_back({"accept", [session] { return !session->Requests().empty(); }, [session, probe, shot] {
+            shot("2-request");
+            session->Decide(session->Requests().front().connection, true);
+            probe->letIn = probe->directory.exists("more.txt"); // 演练途中还会有别人进来，例如旧版本的编辑器
+        }, 180000, 300});
         steps.push_back({"select", live, [select] { select(1); }, 240000, 500});
     } else {
         steps.push_back({"join", [has] { return has("invite.txt"); }, [this, probe, session] {
@@ -652,6 +657,7 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
     timer->setInterval(20);
     connect(timer, &QTimer::timeout, this, [this, probe, timer, session, finish] {
         probe->slowest = (std::max)(probe->slowest, probe->beat.restart());
+        if (probe->letIn && !session->Requests().empty()) session->Decide(session->Requests().front().connection, true);
         const auto end = [&](bool passed) {
             timer->stop();
             if (!passed) { grab().save(probe->directory.filePath(probe->role + QStringLiteral("-failed.png"))); finish(); }
