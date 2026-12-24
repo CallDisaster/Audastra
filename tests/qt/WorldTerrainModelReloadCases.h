@@ -278,15 +278,17 @@ void WorldModuleTests::UndoOfAnEditOlderThanTheSceneIsQuiet() {
 }
 
 void WorldModuleTests::MarkerEditsKeepTheRunningModelLoad_data() {
-    QTest::addColumn<bool>("moveUnit"); QTest::addColumn<bool>("several");
-    QTest::newRow("regions-only") << false << false;
-    QTest::newRow("several-at-once") << false << true; // 房间里别人的修改一批送来，只通知一次
-    QTest::newRow("and-a-unit") << true << false;
+    QTest::addColumn<bool>("moveUnit"); QTest::addColumn<bool>("several"); QTest::addColumn<bool>("twice");
+    QTest::newRow("regions-only") << false << false << false;
+    QTest::newRow("several-at-once") << false << true << false; // 房间里别人的修改一批送来，只通知一次
+    QTest::newRow("told-twice") << false << false << true;      // 在房间里撤销，同一次修改通知两次
+    QTest::newRow("and-a-unit") << true << false << false;
+    QTest::newRow("and-a-unit-told-twice") << true << false << true;
 }
 
 // 模型还在读的时候新建、改动、撤销区域：读着的那份照样用，读完补上现在的修订，不重读。同时挪过单位才要重来。
 void WorldModuleTests::MarkerEditsKeepTheRunningModelLoad() {
-    QFETCH(bool, moveUnit); QFETCH(bool, several);
+    QFETCH(bool, moveUnit); QFETCH(bool, several); QFETCH(bool, twice);
     PlacementEditScene scene; QVERIFY(scene.Open(QStringLiteral("regions-while-loading.w3x")));
     scene.page->show();
     QTRY_VERIFY_WITH_TIMEOUT(scene.player->Ready() && scene.module->Viewport()->HasAnimationScene(), 10000);
@@ -305,6 +307,7 @@ void WorldModuleTests::MarkerEditsKeepTheRunningModelLoad() {
     QVERIFY(region(0, !several) && region(32));
     if (moveUnit) QVERIFY(scene.Move(16.0f));
     else scene.project.mapDataUndoStack_->undo();
+    if (twice) emit scene.project.mapDataUndoStack_->indexChanged(scene.project.mapDataUndoStack_->index());
     QVERIFY(loading());
     QTRY_VERIFY_WITH_TIMEOUT(scene.UpToDate() && !loading(), 10000);
     QCOMPARE(scene.ShownX(), (std::vector{moveUnit ? 16.0f : -32.0f, 96.0f}));
@@ -314,6 +317,37 @@ void WorldModuleTests::MarkerEditsKeepTheRunningModelLoad() {
     QCOMPARE(scene.ShownX(), (std::vector{24.0f, 96.0f}));
     QCOMPARE(scene.state.rosterSubmits - submits, std::uint64_t{moveUnit ? 1u : 2u});
     QCOMPARE(scene.Complaints(), QStringList{});
+}
+
+// 区域和单位一起选中、一起删，是两步修改、一次通知：画面对得上，不报看不懂的错；撤销、重做、后面的修改也一样。
+void WorldModuleTests::DeletingRegionsWithUnitsIsNoError() {
+    PlacementEditScene scene; QVERIFY(scene.Open(QStringLiteral("region-and-unit.w3x")));
+    const MapData::RegionsDocument regions{5, {{-16, -16, 16, 16, "Deleted with a unit", 7, {}, "", {0, 0, 0, 255}}}, {}};
+    QVERIFY(scene.Push(scene.project.mapEdits_->EditRegions(regions).Succeeded()));
+    scene.project.triggerDocument_ = std::make_unique<Trigger::TriggerDocument>(); // 完整的空触发器：没有谁用着这个区域
+    scene.page->show();
+    QTRY_VERIFY_WITH_TIMEOUT(scene.player->Ready() && scene.module->Viewport()->HasAnimationScene(), 10000);
+    scene.player->SetPlaying(false);
+    WORLD_TRY_VERIFY(*scene.player, !scene.player->Busy() && !scene.player->InstancesBusy());
+    const auto shows = [&](std::vector<float> wanted, std::size_t count) {
+        return QTest::qWaitFor([&] { return scene.UpToDate() && scene.ShownX() == wanted; }, 10000)
+            && scene.project.mapEdits_->Snapshot().Regions()->entries.size() == count && scene.Complaints().isEmpty();
+    };
+    const auto region = MapData::MakeRegionId(0, scene.project.mapEdits_->Snapshot().Regions()->entries.front());
+    auto* remove = scene.page->findChild<QPushButton*>("worldDeleteAuxiliary"); QVERIFY(remove);
+    QTRY_VERIFY(SelectAuxiliaryRow(*scene.page, region) && remove->isEnabled());
+    QVERIFY(SelectAuxiliaryRow(*scene.page, *scene.other, Qt::ControlModifier));
+    const auto steps = scene.project.mapDataUndoStack_->count();
+    QTRY_VERIFY(remove->isEnabled());
+    remove->click();
+    QCOMPARE(scene.project.mapDataUndoStack_->count(), steps + 1);
+    QVERIFY(shows({-32.0f}, 0));
+    scene.project.mapDataUndoStack_->undo();
+    QVERIFY(shows({-32.0f, 96.0f}, 1));
+    scene.project.mapDataUndoStack_->redo();
+    QVERIFY(shows({-32.0f}, 0));
+    QVERIFY(scene.Move(24.0f));
+    QVERIFY(shows({24.0f}, 0));
 }
 
 // 画面还是先前那一份、模型正在重读：属性栏照样跟上每一次修改，连着输入几个数都算数，画在地上的线也跟着动。

@@ -134,10 +134,11 @@ bool WorldModule::StagePlacementInstances(const MapDocument& document, const Wor
         }
         UpdateOverlay(); QueuePlacementInstances(); return true;
     }
-    // 整张表换过的修改没有逐行对应关系，只能整页重建；这是正常做法，不报错。
-    if (const auto receipt = project_.mapEdits_->LastAppliedEdit(); receipt.ChangesPlacements() && !receipt.HasPlacementLineage()) return false;
-    BeginInstanceTiming(refresh);
     const auto& receipt = project_.mapEdits_->LastAppliedEdit();
+    // 整张表换过的修改没有逐行对应关系；一次通知里改了不止一步的（区域和单位一起删），中间那步对不上。
+    // 都只能整页重建；这是正常做法，不报错。
+    if ((receipt.ChangesPlacements() && !receipt.HasPlacementLineage()) || receipt.BeforeRevision() != stagedInstanceRegistry_->Binding().editRevision) return false;
+    BeginInstanceTiming(refresh);
     const auto& binding = stagedInstanceRegistry_->Binding();
     const auto activeScene = animation_->Scene();
     std::optional<MapData::PlacementFile> changedFile;

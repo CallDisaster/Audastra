@@ -1238,9 +1238,11 @@ void WorldModule::RefreshBuildingSplats(bool rebindParent, const MapDocument* ca
 
 bool WorldModule::KeepModelLoad() {
     if (!modelWorker_ || worker_ || placementsDirty_ || !loadingRevisionGate_ || !project_.mapEdits_ || !project_.archiveSession_
-        || !viewport_->HasInstanceRosterSupport() // 有归档、能只改几个：装好以后补一次修改要用
-        || !project_.mapEdits_->OnlyMarkersSince(*loadingRevisionGate_)) return false;
-    *loadingRevisionGate_ = project_.mapEdits_->Revision();
+        || !viewport_->HasInstanceRosterSupport()) return false; // 有归档、能只改几个：装好以后补一次修改要用
+    const auto revision = project_.mapEdits_->Revision();
+    // 同一次修改会通知不止一次：在房间里撤销，写好时说一次，撤销栈自己又说一次。
+    if (revision != *loadingRevisionGate_ && !project_.mapEdits_->OnlyMarkersSince(*loadingRevisionGate_)) return false;
+    *loadingRevisionGate_ = revision;
     return true;
 }
 
