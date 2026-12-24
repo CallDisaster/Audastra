@@ -18,13 +18,7 @@ void RoomMatchClient::Answer(bool agree) {
     Say(AnswerMatchMessage{Current().id, Current().map.sha256, agree});
 }
 void RoomMatchClient::Report(State state, std::uint8_t percent, bool differs, std::string note) {
-    note = WithoutFolders(note);
-    if (note.size() > MatchPlayer::kMaximumNote) { // 不切断一个字
-        auto size = MatchPlayer::kMaximumNote;
-        while (size && (static_cast<unsigned char>(note[size]) & 0xC0) == 0x80) --size;
-        note.resize(size);
-    }
-    report_ = ReportMatchMessage{Current().id, state, percent, differs, std::move(note)};
+    report_ = ReportMatchMessage{Current().id, state, percent, differs, MatchNote(note)};
     Say(*report_);
 }
 
@@ -50,8 +44,10 @@ bool RoomMatchClient::Received(std::uint32_t self, std::string_view bytes) {
 
 bool RoomMatchClient::OnState(std::uint32_t self, MatchMessage message) {
     auto& next = message.match;
-    if (next.stage > Stage::Over || next.ending > RoomMatch::Ending::Failed || next.note.size() > MatchPlayer::kMaximumNote * 4
-        || message.able.size() > kMaximumRoomMembers || (next.stage != Stage::None && (!next.id || !next.Reasonable() || !next.Find(next.starter)))) return false;
+    next.note = MatchNote(next.note);
+    for (auto& player : next.players) player.note = MatchNote(player.note);
+    if (next.stage > Stage::Over || next.ending > RoomMatch::Ending::Failed || message.able.size() > kMaximumRoomMembers
+        || (next.stage != Stage::None && (!next.id || !next.Reasonable() || !next.Find(next.starter)))) return false;
     if (next.id && next.id == Current().id) {
         if (!next.SameMatch(Current())) return false; // 定下来以后，地图、座位、请了谁都不再变：答应的就是看到的那样
         if (next.stage < Current().stage) next = Current(); // 完了的不会自己又开始。换过房主又接回先前那个时，他可能还没停

@@ -175,7 +175,8 @@ void RoomMatchHost::OnAnswer(Member member, const AnswerMatchMessage& message) {
 }
 
 bool RoomMatchHost::OnReport(Member member, ReportMatchMessage message) {
-    if (!Agreed(message.state) || message.percent > 100 || message.note.size() > MatchPlayer::kMaximumNote) return false;
+    if (!Agreed(message.state) || message.percent > 100) return false;
+    message.note = MatchNote(message.note);
     auto* player = Player(member);
     if (message.id != match_.id || !player) return true;
     if (Playing() ? player->state != State::Playing || message.state != State::Unable : match_.stage != Stage::Asking || !Agreed(player->state)) return true;
@@ -270,7 +271,7 @@ void RoomMatchHost::End(Ending ending, Member by, std::string note) {
     match_.stage = Stage::Over;
     match_.ending = ending;
     match_.endedBy = by;
-    match_.note = WithoutFolders(note);
+    match_.note = MatchNote(note);
     Publish();
 }
 

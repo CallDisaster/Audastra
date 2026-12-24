@@ -16,6 +16,22 @@ constexpr std::uint64_t kLargestMap = 1024ull * 1024 * 1024;
     for (auto& one : extension) if (one >= 'A' && one <= 'Z') one = static_cast<char>(one - 'A' + 'a');
     return extension;
 }
+[[nodiscard]] std::string WithoutFolders(std::string_view text) {
+    const auto letter = [](char one) { return (one >= 'a' && one <= 'z') || (one >= 'A' && one <= 'Z'); };
+    const auto slash = [](char one) { return one == '\\' || one == '/'; };
+    std::string kept;
+    for (std::size_t at = 0; at < text.size();) {
+        const auto rest = text.substr(at);
+        const bool drive = rest.size() > 2 && letter(rest[0]) && rest[1] == ':' && slash(rest[2]) && (!at || !letter(text[at - 1]));
+        const bool share = rest.size() > 2 && rest[0] == '\\' && rest[1] == '\\' && !slash(rest[2]);
+        if (!drive && !share) { kept += text[at++]; continue; }
+        std::size_t name = drive ? 3 : 2;
+        for (auto next = name; next < rest.size() && static_cast<unsigned char>(rest[next]) >= 0x20 && std::string_view(":*?\"<>|").find(rest[next]) == std::string_view::npos; ++next)
+            if (slash(rest[next])) name = next + 1;
+        at += name;
+    }
+    return kept;
+}
 } // namespace
 
 std::string VersionWithAbilities(std::string_view version) { return std::string(version) + "+" + std::string(kMatchAbility); }
@@ -66,21 +82,15 @@ bool MatchTerms::SameMatch(const MatchTerms& other) const {
     return agreed({*this, 0, {}}) == agreed({other, 0, {}});
 }
 
-std::string WithoutFolders(std::string_view text) {
-    const auto letter = [](char one) { return (one >= 'a' && one <= 'z') || (one >= 'A' && one <= 'Z'); };
-    const auto slash = [](char one) { return one == '\\' || one == '/'; };
-    std::string kept;
-    for (std::size_t at = 0; at < text.size();) {
-        const auto rest = text.substr(at);
-        const bool drive = rest.size() > 2 && letter(rest[0]) && rest[1] == ':' && slash(rest[2]) && (!at || !letter(text[at - 1]));
-        const bool share = rest.size() > 2 && rest[0] == '\\' && rest[1] == '\\' && !slash(rest[2]);
-        if (!drive && !share) { kept += text[at++]; continue; }
-        std::size_t name = drive ? 3 : 2;
-        for (auto next = name; next < rest.size() && static_cast<unsigned char>(rest[next]) >= 0x20 && std::string_view(":*?\"<>|").find(rest[next]) == std::string_view::npos; ++next)
-            if (slash(rest[next])) name = next + 1;
-        at += name;
+std::string MatchNote(std::string_view text) {
+    auto note = WithoutFolders(text);
+    for (auto& one : note) if (static_cast<unsigned char>(one) < 0x20) one = ' ';
+    if (note.size() > MatchPlayer::kMaximumNote) { // 不切断一个字
+        auto size = MatchPlayer::kMaximumNote;
+        while (size && (static_cast<unsigned char>(note[size]) & 0xC0) == 0x80) --size;
+        note.resize(size);
     }
-    return kept;
+    return note;
 }
 
 std::string MatchFolder(const RoomMatch& match, std::uint32_t member) {

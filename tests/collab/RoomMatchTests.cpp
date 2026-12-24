@@ -558,16 +558,39 @@ void TestRules() {
     Require(!listener.Received(PackMessage(news)), "news of nobody");
 }
 
-// 说给别人听的原因里，本机的路径只留文件名。
+// 说给别人听的原因里，本机的路径只留文件名；换行、制表符这些写成什么样，都不会让任何人断开。
 void TestReasons() {
-    const auto same = [](std::string_view text, std::string_view want) { Require(WithoutFolders(text) == want, std::string(text) + " -> " + WithoutFolders(text)); };
+    const auto same = [](std::string_view text, std::string_view want) { Require(MatchNote(text) == want, std::string(text) + " -> " + MatchNote(text)); };
     same("磁盘空间不够放下这张地图。", "磁盘空间不够放下这张地图。");
     same("打不开 E:\\某人的 地图\\新建文件夹\\test.w3x", "打不开 test.w3x");
-    same("打不开 C:/Program Files (x86)/游戏/Game.dll\n再试一次", "打不开 Game.dll\n再试一次");
+    same("打不开 C:/Program Files (x86)/游戏/Game.dll\n再试一次", "打不开 Game.dll 再试一次");
+    same("a\nb\tc\r\n" + std::string(1, '\0') + "d", "a b c   d");
     same("放不进 \\\\server\\share\\map.w3x：D:\\x\\y", "放不进 map.w3x：y");
     same("见 https://example.com/a，1/2，a:b", "见 https://example.com/a，1/2，a:b");
     same("D:\\", "");
     same("C:", "C:");
+    Require(MatchNote(std::string(400, 'x') + std::string(200, '\n')) == std::string(400, 'x') + std::string(80, ' '), "a long one is cut");
+    // 说明不经过 RoomClient 直接送来：房主那边照样收拾好，大家都收得下。
+    Room room(3, "reasons");
+    room.Begin(1, {1, 2});
+    const auto id = room.seats[1]->Match().id;
+    room.seats[2]->client.Matches().Answer(true);
+    room.Talk();
+    for (const std::string bad : {std::string("a\nb"), std::string("\t"), std::string("a\0b", 3), std::string("D:\\someone\\x.log\r\n"), std::string(9'000, '\n'), std::string(9'000, 'y')}) {
+        Require(room.Send(2, ReportMatchMessage{id, State::Unable, 0, false, bad}), "a note is only text");
+        room.Talk(); // 有谁收不下，这里就会说出来
+        for (const auto& seat : room.seats) Require(seat->Match().Find(room.seats[2]->Id())->note == MatchNote(bad) && seat->client.CurrentStage() != RoomClient::Stage::Ended, "everybody reads it");
+        Require(room.Send(2, AnswerMatchMessage{id, room.signature.sha256, true}), "he tries again");
+        room.Talk();
+    }
+    room.host.Matches().NoFile(room.signature.sha256, "line one\nline two");
+    room.Talk();
+    for (const auto& seat : room.seats) Require(seat->Match().stage == Stage::Over && seat->Match().note == "line one line two" && seat->client.CurrentStage() != RoomClient::Stage::Ended, "how it ended");
+    // 房主（被改过的编辑器）说明写得不对：来宾只是看到收拾过的，不断开。
+    auto state = room.seats[2]->Match();
+    state.note = "x\ny";
+    state.players[1].note = std::string(2'000, '\t');
+    Require(room.seats[2]->client.Received(PackMessage(MatchMessage{state, {}})) && room.seats[2]->Match().note == "x y" && room.seats[2]->Match().players[1].note == std::string(MatchPlayer::kMaximumNote, ' '), "a bad note from the host");
 }
 } // namespace
 

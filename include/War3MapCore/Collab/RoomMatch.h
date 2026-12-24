@@ -91,8 +91,9 @@ struct RoomMatch : MatchTerms {
 // 测试地图放在这个人的游戏目录里的哪里：Maps\Audastra\<16 位十六进制>\test.w3x。各人的不一样，两个编辑器用着同一个游戏目录时也放得下。
 [[nodiscard]] std::string MatchFolder(const RoomMatch& match, std::uint32_t member);
 [[nodiscard]] std::string MatchGamePath(const RoomMatch& match, std::uint32_t member);
-// 来不了、打不成的原因房间里的人都看得到：本机的路径只留文件名，文件夹里常有用户名。
-[[nodiscard]] std::string WithoutFolders(std::string_view text);
+// 来不了、打不成的原因房间里的人都看得到，发出去以前、收下以后都过一遍：本机的路径只留文件名（文件夹里常有用户名），
+// 换行这类控制字符换成空格，太长的截短。它只是给人看的，写成什么样都不算不合规则。
+[[nodiscard]] std::string MatchNote(std::string_view text);
 // 告诉自己电脑上的魔兽“局域网里有这一局”；key、port 见 MatchGoMessage。
 [[nodiscard]] std::string MatchAnnouncement(const RoomMatch& match, std::uint32_t member, std::uint32_t key, std::uint16_t port);
 
