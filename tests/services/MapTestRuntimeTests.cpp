@@ -244,6 +244,15 @@ struct Fixture {
         artifact.runtimeBridge = helper / "audastra-warcraft-launcher.exe";
         artifact.runtimeBootstrap = helper / "audastra-warcraft-bootstrap.dll";
     }
+    // 计划里说装进游戏的就是这几个文件，内容也对得上。
+    static void Loads(const Services::MapTestLaunchPlan& plan, Services::MapTestExtras::Engine engine, std::vector<std::filesystem::path> files) {
+        std::ranges::sort(files, {}, [](const auto& file) { return Lower(file.filename().string()); });
+        Require(plan.extras.engine == engine && plan.extras.files.size() == files.size(), "how many files go into the game");
+        for (std::size_t i = 0; i < files.size(); ++i)
+            Require(plan.extras.files[i].name == Lower(files[i].filename().string()) && plan.extras.files[i].mark == std::stoull(Sha256File(files[i]).value->substr(0, 16), nullptr, 16),
+                ("what goes into the game: " + plan.extras.files[i].name).c_str());
+    }
+    static std::string Lower(std::string text) { for (auto& one : text) if (one >= 'A' && one <= 'Z') one = static_cast<char>(one - 'A' + 'a'); return text; }
     void Unchanged(const Services::MapTestArtifact& artifact) {
         Require(*Sha256File(artifact.sourceMap).value == artifact.inputSha256, "runtime planning preserves original map byte identity");
         Require(!std::filesystem::exists(game / "Maps"), "runtime planning never copies maps into game or launches processes");
@@ -475,6 +484,7 @@ void CheckOriginalProviderPlan(const std::filesystem::path& originalGame) {
         argument(L"--provider-module").ends_with(L"|Initialize|original|" + (dependency / "original.dll").wstring()),
         "plan carries provider mode, ID, module, and exact native signature");
     Require(launch.value->runtimeRoot.empty(), "new provider does not mix old DLLs");
+    Fixture::Loads(*launch.value, Services::MapTestExtras::Engine::None, {dependency / "original.dll"});
     fixture.Unchanged(artifact);
 }
 
@@ -505,6 +515,8 @@ void OwnedLuaSourcesAndComponents() {
         "owned preflight needs no external DLLs even with obsolete configured paths");
     Require(plan.value->runtimeBootstrap == map.runtimeBootstrap
         && plan.value->runtimeBootstrapSha256 == *Sha256File(map.runtimeBootstrap).value, "bootstrap identity frozen in launch plan");
+    std::filesystem::copy_file(map.runtimeBootstrap, fixture.root / Services::kMapTestOwnLuaFile);
+    Fixture::Loads(*plan.value, Services::MapTestExtras::Engine::Own, {fixture.root / Services::kMapTestOwnLuaFile}); // 不管它放在哪里、叫什么
     map.enableLuaHotReload = true;
     Success(Script::BuildIndependentMapTestLaunchPlan(map), "explicit reload survives owned preflight");
     auto changed = members(); changed[2].data = Bytes("return false\n");
@@ -675,6 +687,9 @@ void RuntimeFilesAndProfileAreCheckedWithoutExecution() {
     auto plan = Script::BuildIndependentMapTestLaunchPlan(map); Success(plan, "synthetic independent x86 Lua53 profile passes static preflight");
     Require(plan.value->executable == map.runtimeBridge && plan.value->runtimeRoot == fixture.runtime
         && plan.value->arguments[0] == L"--game", "runtime plan uses Audastra independent bridge");
+    std::vector<std::filesystem::path> six;
+    for (const auto* name : {"ydbase.dll", "lua53.dll", "ydwar3.dll", "yd_loader.dll", "yd_jass_api.dll", "yd_lua_engine.dll"}) six.push_back(fixture.runtime / name);
+    Fixture::Loads(*plan.value, Services::MapTestExtras::Engine::Ydwe, six);
     Write(fixture.runtime / "yd_jass_api.dll", Pe(true));
     Require(Code(Script::BuildIndependentMapTestLaunchPlan(map), "MAP_TEST_RUNTIME_EXPORT"), "JASS plugin must export executable Initialize");
     Write(fixture.runtime / "yd_jass_api.dll", Pe(true, true));
@@ -705,7 +720,9 @@ void YdweTreeFallbackIsReadonlyAndOnlyNeededForExtensions() {
         && plan.value->runtimeLayout == Services::MapTestRuntimeLayout::YdweTree
         && plan.value->arguments.size() == 12 && plan.value->arguments[10] == L"--runtime-layout"
         && plan.value->arguments[11] == L"ydwe-tree", "discovered layout is explicit in the frozen launcher plan without changing user preferences");
-    for (const auto& [path, sha] : identities) Require(*Sha256File(path).value == sha, "all local runtime DLL bytes remain unchanged");
+    std::vector<std::filesystem::path> six;
+    for (const auto& [path, sha] : identities) { Require(*Sha256File(path).value == sha, "all local runtime DLL bytes remain unchanged"); six.push_back(path); }
+    Fixture::Loads(*plan.value, Services::MapTestExtras::Engine::Ydwe, six);
     for (const auto& uiRoot : {fixture.runtime / "ui", fixture.runtime / "share/mpq"}) {
         map.runtimeYdweRoot = uiRoot;
         const auto subdirectoryPlan = Script::BuildIndependentMapTestLaunchPlan(map);
@@ -742,6 +759,7 @@ void YdweTreeFallbackIsReadonlyAndOnlyNeededForExtensions() {
     Success(direct, "native map ignores unavailable configured YDWE libraries");
     Require(direct.value->runtimeRoot.empty() && direct.value->arguments.size() == 3,
         "ordinary maps keep direct native launch and never acquire an automatic runtime dependency");
+    Fixture::Loads(*direct.value, Services::MapTestExtras::Engine::None, {});
     fixture.Unchanged(map); fixture.Unchanged(native);
 
     Fixture flatFixture;
@@ -797,6 +815,9 @@ void PluginConfigRuntimeFollowsConfigAndImports() {
         L"i|plugin\\warcraft3\\yd_jass_api.dll", L"l|bin\\LuaCore.dll", L"-|bin\\SlkLib.dll", L"i|plugin\\warcraft3\\yd_lua_engine.dll"};
     Require(modules(*plan.value) == expected,
         "bin dependencies load before each plugin, in directory order, unlisted plugins included, without yd_loader or plugins set to 0");
+    std::vector<std::filesystem::path> loaded;
+    for (const auto& module : expected) loaded.push_back(kkwe / module.substr(2));
+    Fixture::Loads(*plan.value, Services::MapTestExtras::Engine::Kkwe, loaded);
     Require(Code(plan, "MAP_TEST_PLUGIN_RUNTIME_SELECTED") && Code(plan, "MAP_TEST_PLUGIN_RUNTIME_MISSING_PLUGIN")
         && !Code(plan, "MAP_TEST_PLUGIN_RUNTIME_NATIVE_UNMATCHED") && !Code(plan, "MAP_TEST_LEGACY_NATIVE_UNVERIFIED"),
         "KKWE notes name loaded and missing plugins; a native found by name raises no warning");

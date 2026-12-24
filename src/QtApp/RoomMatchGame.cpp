@@ -76,7 +76,7 @@ void RoomMatchGame::Place(quint64 match, const QString& file) {
     const Services::MapTestDisplay display{.renderer = QtCommon::ReadMapTestDisplay(QSettings{}).renderer}; // 要能走进那一局，只能是普通窗口
     life_.Run(this, [request, display, own = std::move(own), files = folder_.files, game = terms.game, place = MatchFolder(terms, room_.Self())](const KeepGoing&) {
         Prepared made;
-        const auto here = Match::ReadGameIdentity(request.gameRoot);
+        const auto here = Match::ReadGameIdentity(request.gameRoot, request.inputMap);
         if (!here.Succeeded()) { made.why = "读不出游戏文件：" + Reason(here.diagnostics); return made; }
         if (here.value->library != game.library) { made.why = "游戏版本不一样：这边的 Game.dll 是 " + here.value->version + "，发起的人的是 " + game.version; return made; }
         if (const auto table = Match::DifferentTable(*here.value, game); !table.empty()) { made.why = "游戏资料和发起的人的不一样，打起来会不同步：" + table; return made; }

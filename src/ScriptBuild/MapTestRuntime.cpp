@@ -713,18 +713,55 @@ Status CheckRuntimePe(const std::filesystem::path& path, bool dll, bool initiali
     return Status::Ok();
 }
 
-// 老 YDWE 六件套是否齐全；KKWE 没有 lua53.dll / ydwar3.dll，要按插件目录装入。
-bool SixModuleRuntime(const std::filesystem::path& root, Services::MapTestRuntimeLayout layout) {
-    const bool tree = layout == Services::MapTestRuntimeLayout::YdweTree;
-    std::size_t index = 0;
-    for (const auto* name : {"ydbase.dll", "lua53.dll", "ydwar3.dll", "yd_loader.dll", "yd_jass_api.dll", "yd_lua_engine.dll"}) {
-        auto path = root;
-        if (tree) path /= index < 3 ? "bin" : "plugin/warcraft3";
-        ++index;
-        std::error_code error;
-        if (!std::filesystem::is_regular_file(path / name, error) || error) return false;
+// 老 YDWE 的六件套，按装入的先后。
+struct SixModule {
+    std::string label; // 相对运行库目录，给人看的
+    std::filesystem::path path;
+    bool initialize = false; // 装入以后还要调用它的 Initialize
+};
+std::vector<SixModule> SixModules(const std::filesystem::path& root, Services::MapTestRuntimeLayout layout) {
+    std::vector<SixModule> modules;
+    for (const std::string name : {"ydbase.dll", "lua53.dll", "ydwar3.dll", "yd_loader.dll", "yd_jass_api.dll", "yd_lua_engine.dll"}) {
+        const std::string folder = layout != Services::MapTestRuntimeLayout::YdweTree ? "" : modules.size() < 3 ? "bin" : "plugin/warcraft3";
+        modules.push_back({folder.empty() ? name : folder + "/" + name, folder.empty() ? root / name : root / folder / name, modules.size() >= 4});
     }
-    return true;
+    return modules;
+}
+// 六件套是否齐全；KKWE 没有 lua53.dll / ydwar3.dll，要按插件目录装入。
+bool SixModuleRuntime(const std::filesystem::path& root, Services::MapTestRuntimeLayout layout) {
+    return std::ranges::all_of(SixModules(root, layout), [](const SixModule& module) {
+        std::error_code error;
+        return std::filesystem::is_regular_file(module.path, error) && !error;
+    });
+}
+
+// 挑定的这些里会参加计算的。选了什么见 selected，它已经是最后的结果。
+Result<Services::MapTestExtras> ExtrasOf(const Services::MapTestArtifact& selected, const std::string& bootstrapSha256) {
+    using Engine = Services::MapTestExtras::Engine;
+    Services::MapTestExtras extras;
+    const auto add = [&](const std::filesystem::path& file, const std::string& sha256) {
+        extras.files.push_back({LowerAscii(IO::PathUtf8(file.filename())), std::stoull(sha256.substr(0, 16), nullptr, 16)});
+    };
+    std::vector<std::filesystem::path> modules;
+    if (selected.useOwnedLuaRuntime) {
+        extras.engine = Engine::Own;
+        add(Services::kMapTestOwnLuaFile, bootstrapSha256);
+    } else if (!selected.runtimeModules.empty()) {
+        extras.engine = Engine::Kkwe;
+        for (const auto& module : selected.runtimeModules) modules.push_back(selected.runtimeRoot / module.relativePath);
+    } else if (!selected.runtimeRoot.empty()) {
+        extras.engine = Engine::Ydwe;
+        for (auto& module : SixModules(selected.runtimeRoot, selected.runtimeLayout)) modules.push_back(std::move(module.path));
+    }
+    for (const auto& file : modules) {
+        const auto sha = Sha256File(file);
+        if (!sha.Succeeded()) return {std::nullopt, sha.diagnostics};
+        add(file, *sha.value);
+    }
+    for (const auto* files : {&selected.externalDependencyFiles, &selected.legacyPluginFiles})
+        for (const auto& file : *files) add(file.path, file.sha256);
+    std::ranges::sort(extras.files, {}, &Services::MapTestExtras::File::name);
+    return Result<Services::MapTestExtras>::Success(std::move(extras));
 }
 
 std::string JoinNames(const std::vector<std::string>& names) {
@@ -1035,30 +1072,15 @@ Result<Services::MapTestLaunchPlan> BuildIndependentMapTestLaunchPlan(const Serv
                 diagnostics.insert(diagnostics.end(), notes.begin(), notes.end());
                 return {std::nullopt, std::move(diagnostics)};
             };
-            const bool tree = selected.runtimeLayout == Services::MapTestRuntimeLayout::YdweTree;
-            constexpr std::array modules{std::pair{"ydbase.dll", false}, std::pair{"lua53.dll", false},
-                std::pair{"ydwar3.dll", false}, std::pair{"yd_loader.dll", false},
-                std::pair{"yd_jass_api.dll", true}, std::pair{"yd_lua_engine.dll", true}};
-            const auto modulePath = [&](std::size_t index, std::string& label) {
-                const std::string folder = tree ? (index < 3 ? "bin" : "plugin/warcraft3") : "";
-                label = folder.empty() ? std::string(modules[index].first) : folder + "/" + modules[index].first;
-                return folder.empty() ? selected.runtimeRoot / modules[index].first : selected.runtimeRoot / folder / modules[index].first;
-            };
+            const auto modules = SixModules(selected.runtimeRoot, selected.runtimeLayout);
             // 先把六个文件都查一遍：缺几个一次列全，不让作者补一个、再测一次、再发现下一个。
             std::vector<std::string> absent;
-            for (std::size_t index = 0; index < modules.size(); ++index) {
-                std::string label;
-                const auto path = modulePath(index, label);
-                if (!OrdinaryAbsoluteFile(path)) absent.push_back(IO::PathUtf8(path));
-            }
+            for (const auto& module : modules) if (!OrdinaryAbsoluteFile(module.path)) absent.push_back(IO::PathUtf8(module.path));
             if (!absent.empty()) return rejected(Status::Failure("Map.Test.Runtime", "MAP_TEST_RUNTIME_MISSING",
                 "YDWE / 运行时目录缺少 " + std::to_string(absent.size()) + " 个文件（或不是普通文件、经重解析目录）："
                     + JoinNames(absent)));
             std::vector<PlannedRuntimeModule> planned;
-            for (std::size_t index = 0; index < modules.size(); ++index) {
-                const bool initialize = modules[index].second;
-                std::string label;
-                const auto path = modulePath(index, label);
+            for (const auto& [label, path, initialize] : modules) {
                 const auto status = CheckRuntimePe(path, true, initialize);
                 if (!status.Succeeded()) return rejected(status);
                 const auto bytes = IO::ReadFileBytes(path, kPeBudget);
@@ -1083,6 +1105,9 @@ Result<Services::MapTestLaunchPlan> BuildIndependentMapTestLaunchPlan(const Serv
                     ? "KKWE 运行库预检通过；实际 Game.dll 身份与插件初始化由独立启动器及 bootstrap 回执确认。"
                     : "独立 x86 Lua 5.3 扩展运行时预检通过；实际 Game.dll 身份与插件初始化由独立启动器及 bootstrap 回执确认。", std::nullopt});
         }
+        auto extras = ExtrasOf(selected, plan.value->runtimeBootstrapSha256);
+        if (!extras.Succeeded()) return {std::nullopt, std::move(extras.diagnostics)};
+        plan.value->extras = std::move(*extras.value);
         return plan;
     } catch (const std::bad_alloc&) {
         return Failure<LaunchPlan>("MAP_TEST_RUNTIME_BUDGET", "测试运行时检查无法取得预算内存，未启动游戏。");

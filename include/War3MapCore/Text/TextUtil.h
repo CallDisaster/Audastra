@@ -26,6 +26,9 @@ namespace War3Map::Text {
 // WE / YDTrigger 对象脚本名规则；触发器、整图生成与地图数据身份检查共用。
 [[nodiscard]] std::string ObjectScriptName(std::string_view name);
 
+// 把几个名字连起来给人看；多的只写前几个，再写一共多少个。
+[[nodiscard]] std::string ListNames(const std::vector<std::string>& names, std::size_t most = 4);
+
 // 不识别引号；保留空字段（包括末尾字段）。
 [[nodiscard]] std::vector<std::string_view> SplitPlain(std::string_view text, char separator);
 

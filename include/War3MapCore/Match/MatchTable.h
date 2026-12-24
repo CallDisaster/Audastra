@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <string>
 #include <vector>
 
 // 几个魔兽打一局局域网游戏要先定下来的东西：每一格坐谁，以及游戏拿来核对“大家的图是不是同一份”的几个数。
@@ -34,12 +35,13 @@ struct MapCheck { // 游戏核对地图用的
     std::array<std::uint8_t, 20> sha1{};       // 同样那几个成员的 SHA-1
     [[nodiscard]] bool operator==(const MapCheck&) const = default;
 };
-// 脚本函数库先用地图自带的，没有就从游戏目录读，和游戏自己算的一样。
-[[nodiscard]] Result<MapCheck> CheckMap(const std::filesystem::path& map, const std::filesystem::path& gameRoot);
+[[nodiscard]] bool ReadsLocalFiles(); // 游戏是不是也看自己目录里散着的文件（注册表 Allow Local Files）
 struct MatchMap {
     MapCheck check;
     Table table;
+    std::vector<std::string> programs; // 图里带着的程序文件（dll、exe……），只认得出图里写了名字的
 };
-[[nodiscard]] Result<MatchMap> ReadMatchMap(const std::filesystem::path& map, const std::filesystem::path& gameRoot);
+// 脚本函数库先用地图自带的，没有就从游戏目录读，和游戏自己算的一样。
+[[nodiscard]] Result<MatchMap> ReadMatchMap(const std::filesystem::path& map, const std::filesystem::path& gameRoot, bool localFiles = ReadsLocalFiles());
 
 } // namespace War3Map::Match

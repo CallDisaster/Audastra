@@ -1,5 +1,6 @@
 # 几个魔兽打一局局域网游戏：座位、地图核对、主机，以及本机回环上的端口。不碰界面，也不碰联机编辑的房间。
 add_library(War3MapMatch STATIC
+    GameFiles.cpp
     GameHost.cpp
     GameIdentity.cpp
     LoopbackPort.cpp

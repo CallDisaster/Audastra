@@ -336,7 +336,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
                     update("verify");
                     folder.Register(Services::MapTestCopyKind::Prepared);
                     matchMap = War3Map::Match::ReadSeatedMap(artifact.value->testMap, request.gameRoot, match->seats, match->offered);
-                    if (matchMap.Succeeded()) gameIdentity = War3Map::Match::ReadGameIdentity(request.gameRoot);
+                    if (matchMap.Succeeded()) gameIdentity = War3Map::Match::ReadGameIdentity(request.gameRoot, artifact.value->testMap);
                 } else if (match) artifact.value->openMatch = [&](const Services::MapTestLaunchPlan& plan) -> Result<std::vector<War3Map::Runtime::MatchWindow>> {
                     matchRequest.map = plan.testMap;
                     matchRequest.gamePath = War3Map::IO::PathUtf8(plan.gameMapCopy.lexically_relative(plan.workingDirectory));

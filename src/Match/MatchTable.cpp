@@ -1,8 +1,9 @@
 #include "War3MapCore/Match/MatchTable.h"
 
-#include "War3MapCore/Game/GameDataSource.h"
+#include "GameFiles.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/ScriptLimits.h"
+#include "War3MapCore/Services/ProgramFiles.h"
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -92,7 +93,7 @@ private:
 
 template <class T> Result<T> Failed(const char* code, std::string message) { return Result<T>::Failure("Map.Match", code, std::move(message)); }
 
-Result<MapCheck> Check(const std::filesystem::path& map, const Mpq::MpqArchive& archive, const std::filesystem::path& gameRoot) {
+Result<MapCheck> Check(const std::filesystem::path& map, const Mpq::MpqArchive& archive, const std::filesystem::path& gameRoot, bool localFiles) {
     MapCheck check;
     {
         std::ifstream file(map, std::ios::binary);
@@ -109,22 +110,31 @@ Result<MapCheck> Check(const std::filesystem::path& map, const Mpq::MpqArchive& 
     }
     const auto read = [&](std::string_view name) { return archive.ReadFileBounded(name, kScriptBytes); };
     Sha1 sha1;
-    std::optional<Game::GameDataSource> game;
+    std::optional<GameFiles> game;
     for (const std::string name : {"common.j", "blizzard.j"}) {
-        const auto inside = "scripts\\" + name;
-        Result<std::vector<std::byte>> bytes;
-        if (archive.HasFile(inside)) bytes = read(inside);
-        else {
-            if (!game) {
-                auto mounted = Game::GameDataSource::MountStrict(gameRoot);
-                if (!mounted.Succeeded()) return {std::nullopt, std::move(mounted.diagnostics)};
-                game.emplace(std::move(*mounted.value));
+        std::optional<std::vector<std::byte>> found;
+        for (const auto& path : {name, "scripts\\" + name}) { // 游戏按这个次序找，每个位置都是先地图后自己
+            if (archive.HasFile(path)) {
+                auto bytes = read(path);
+                if (!bytes.Succeeded()) return {std::nullopt, std::move(bytes.diagnostics)};
+                found = std::move(*bytes.value);
+                break;
             }
-            bytes = game->ReadFileBounded(game->HasFile(inside) ? inside : name, kScriptBytes);
+            if (!game) {
+                auto opened = GameFiles::Open(gameRoot, localFiles);
+                if (!opened.Succeeded()) return {std::nullopt, std::move(opened.diagnostics)};
+                game.emplace(std::move(*opened.value));
+            }
+            const auto text = game->Read(path);
+            if (!text.Succeeded()) return {std::nullopt, text.diagnostics};
+            if (!*text.value) continue;
+            const auto bytes = std::as_bytes(std::span(**text.value));
+            found.emplace(bytes.begin(), bytes.end());
+            break;
         }
-        if (!bytes.Succeeded()) return {std::nullopt, std::move(bytes.diagnostics)};
-        check.hash ^= Mix(*bytes.value);
-        sha1.Add(*bytes.value);
+        if (!found) return Failed<MapCheck>("MATCH_SCRIPT_LIBRARY", "游戏目录里找不到 " + name + "。");
+        check.hash ^= Mix(*found);
+        sha1.Add(*found);
     }
     constexpr std::array salt{std::byte{0x9E}, std::byte{0x37}, std::byte{0xF1}, std::byte{0x03}};
     check.hash = Turn(Turn(check.hash) ^ 0x03F1379Eu);
@@ -171,22 +181,31 @@ Table SeatsOf(const MapData::MapSettings& settings) {
     return table;
 }
 
-Result<MapCheck> CheckMap(const std::filesystem::path& map, const std::filesystem::path& gameRoot) {
-    const auto archive = Mpq::MpqArchive::OpenReadOnly(map);
-    if (!archive.Succeeded()) return {std::nullopt, archive.diagnostics};
-    return Check(map, *archive.value, gameRoot);
+bool ReadsLocalFiles() {
+    // 和游戏一样：先看当前用户的，没有再看整台电脑的；写成数字还是文字都认。
+    for (const auto root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
+        std::array<wchar_t, 32> text{};
+        DWORD type = 0, bytes = sizeof(text);
+        if (RegGetValueW(root, L"Software\\Blizzard Entertainment\\Warcraft III", L"Allow Local Files", RRF_RT_REG_DWORD | RRF_RT_REG_SZ | RRF_SUBKEY_WOW6432KEY,
+                &type, text.data(), &bytes) != ERROR_SUCCESS) continue;
+        if (type != REG_DWORD) return std::wcstol(text.data(), nullptr, 0) != 0;
+        DWORD value = 0;
+        std::memcpy(&value, text.data(), sizeof(value));
+        return value != 0;
+    }
+    return false;
 }
 
-Result<MatchMap> ReadMatchMap(const std::filesystem::path& map, const std::filesystem::path& gameRoot) {
+Result<MatchMap> ReadMatchMap(const std::filesystem::path& map, const std::filesystem::path& gameRoot, bool localFiles) {
     const auto archive = Mpq::MpqArchive::OpenReadOnly(map);
     if (!archive.Succeeded()) return {std::nullopt, archive.diagnostics};
-    const auto bytes = archive.value->ReadFileBounded("war3map.w3i", 16u * 1024 * 1024);
-    if (!bytes.Succeeded()) return {std::nullopt, bytes.diagnostics};
-    const auto settings = MapData::MapSettings::Parse(*bytes.value);
+    const auto settings = ReadSettings(*archive.value);
     if (!settings.Succeeded()) return {std::nullopt, settings.diagnostics};
-    auto check = Check(map, *archive.value, gameRoot);
+    auto check = Check(map, *archive.value, gameRoot, localFiles);
     if (!check.Succeeded()) return {std::nullopt, std::move(check.diagnostics)};
-    return Result<MatchMap>::Success({*check.value, SeatsOf(*settings.value)});
+    auto programs = archive.value->ListFiles();
+    std::erase_if(programs, [](const std::string& name) { return !Services::IsProgramFile(name); });
+    return Result<MatchMap>::Success({*check.value, SeatsOf(*settings.value), std::move(programs)});
 }
 
 } // namespace War3Map::Match

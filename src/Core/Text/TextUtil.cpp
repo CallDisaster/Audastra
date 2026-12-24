@@ -74,6 +74,12 @@ std::string UpperCType(std::string_view text) {
     return result;
 }
 
+std::string ListNames(const std::vector<std::string>& names, std::size_t most) {
+    std::string text;
+    for (std::size_t i = 0; i < names.size() && i < most; ++i) text.append(i ? "、" : "").append(names[i]);
+    return names.size() > most ? text + " 等 " + std::to_string(names.size()) + " 个" : text;
+}
+
 std::vector<std::string_view> SplitPlain(std::string_view text, char separator) {
     std::vector<std::string_view> parts;
     for (;;) {

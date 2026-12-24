@@ -4,6 +4,7 @@
 
 #include <Windows.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -11,7 +12,7 @@
 #include <stdexcept>
 #include <string>
 
-// 座位从地图信息来；核对地图用的几个数按游戏的算法算。地图是现编的，函数库也放在地图里，不需要游戏目录。
+// 座位从地图信息来；核对地图用的几个数按游戏的算法算。地图和游戏目录都是现编的。
 namespace {
 using namespace War3Map;
 using namespace War3Map::Match;
@@ -113,6 +114,13 @@ void TestSeats() {
 
 void TestCheck() {
     const Folder folder;
+    const auto archive = [&](const char* name, const std::vector<std::pair<std::string, std::string>>& members) {
+        std::vector<Mpq::MpqBuildFile> list;
+        for (const auto& [member, content] : members) list.push_back({member, Bytes(content)});
+        std::filesystem::remove(folder.path / name);
+        Require(Mpq::WriteMpqArchive(folder.path / name, list).Succeeded(), name);
+    };
+    archive("war3.mpq", {{"Scripts\\common.j", "never used"}, {"Scripts\\Blizzard.j", "never used"}}); // 地图里有的先用地图的
     std::mt19937 random(5);
     const auto text = [&](std::size_t size) { std::string bytes(size, '\0'); for (auto& one : bytes) one = static_cast<char>(random()); return bytes; };
     for (int round = 0; round < 6; ++round) {
@@ -135,13 +143,41 @@ void TestCheck() {
         Require(read.Succeeded(), "read the map: " + (read.diagnostics.empty() ? std::string("?") : read.diagnostics.front().message));
         Require(read.value->check == MapCheck{static_cast<std::uint32_t>(whole.size()), Crc(whole), hash,
             Sha1(common + blizzard + "\x9E\x37\xF1\x03" + used + ground + units)}, "round " + std::to_string(round));
-        Require(read.value->table.seats.size() == 4 && read.value->check == *CheckMap(map, folder.path).value, "seats of the map");
+        Require(read.value->table.seats.size() == 4 && read.value->programs.empty(), "seats of the map");
     }
     // 地图里没有函数库，游戏目录也不是游戏：说得出原因，不能算出一个假的来。
+    const auto nowhere = folder.path / "nowhere";
     const auto bare = folder.path / "bare.w3x";
     const std::vector<Mpq::MpqBuildFile> few{{"war3map.j", Bytes("x")}, {"war3map.w3i", *Settings(0).Serialize().value}};
     Require(Mpq::WriteMpqArchive(bare, few).Succeeded(), "write the bare map");
-    Require(!ReadMatchMap(bare, folder.path).Succeeded() && !ReadMatchMap(folder.path / "missing.w3x", folder.path).Succeeded(), "made something up");
+    Require(!ReadMatchMap(bare, nowhere).Succeeded() && !ReadMatchMap(folder.path / "missing.w3x", folder.path).Succeeded(), "made something up");
+
+    // 函数库从游戏目录来：补丁最先，散着的盖得过别的归档；根目录的比 Scripts 里的先。
+    const auto hash = [&](bool localFiles) {
+        const auto read = ReadMatchMap(bare, folder.path, localFiles);
+        Require(read.Succeeded(), read.diagnostics.empty() ? "check" : read.diagnostics.front().message);
+        return read.value->check.hash;
+    };
+    const auto of = [](std::string_view common, std::string_view blizzard) { return Left3(Left3(Left3(Mix(std::string(common)) ^ Mix(std::string(blizzard))) ^ 0x03F1379Eu) ^ Mix("x")); };
+    const auto loose = [&](const std::filesystem::path& name, std::string_view content) { std::filesystem::create_directories((folder.path / name).parent_path()); std::ofstream(folder.path / name, std::ios::binary) << content; };
+    archive("war3.mpq", {{"Scripts\\common.j", "old common"}, {"Scripts\\Blizzard.j", "old blizzard"}});
+    Require(hash(false) == of("old common", "old blizzard"), "the archive");
+    loose("Scripts\\Blizzard.j", "loose blizzard");
+    Require(hash(false) == of("old common", "old blizzard") && hash(true) == of("old common", "loose blizzard"), "loose files count only when the game looks at them");
+    archive("war3patch.mpq", {{"Scripts\\Blizzard.j", "new blizzard"}});
+    Require(hash(true) == of("old common", "new blizzard"), "nothing loose hides what the patch has");
+    loose("common.j", "root common");
+    Require(hash(true) == of("root common", "new blizzard") && hash(false) == of("old common", "new blizzard"), "the root comes first");
+
+    // 图里带着程序文件的，请人的时候要说出来。
+    auto files = few;
+    for (const auto* name : {"tools\\Loader.DLL", "readme.txt", "dll", "a.dll\\b.txt", "setup.exe"}) files.push_back({name, Bytes("MZ")});
+    Require(Mpq::WriteMpqArchive(folder.path / "programs.w3x", files).Succeeded(), "write a map with programs");
+    const auto read = ReadMatchMap(folder.path / "programs.w3x", folder.path, false);
+    Require(read.Succeeded(), read.diagnostics.empty() ? "programs" : read.diagnostics.front().message);
+    auto programs = read.value->programs;
+    std::ranges::sort(programs);
+    Require(programs == std::vector<std::string>{"setup.exe", "tools\\Loader.DLL"}, "the programs in the map");
 }
 } // namespace
 

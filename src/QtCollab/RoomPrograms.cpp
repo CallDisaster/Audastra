@@ -3,10 +3,9 @@
 #include "AssetOwnedPayload.h"
 #include "EditorProject.h"
 #include "War3MapCore/Collab/AssetItems.h"
+#include "War3MapCore/Services/ProgramFiles.h"
 
-#include <QFileInfo>
 #include <QSettings>
-#include <QStringList>
 
 #include <algorithm>
 
@@ -29,10 +28,7 @@ void Save(const char* key, QHash<QString, bool>& known) {
     QSettings().setValue(key, saved);
 }
 
-bool IsProgram(const QString& path) {
-    static const QStringList endings{"dll", "exe", "com", "scr", "bat", "cmd", "ps1", "vbs", "wsf", "msi", "ocx", "cpl", "pif", "lnk", "asi", "mix", "m3d", "flt"};
-    return endings.contains(QFileInfo(path).suffix().toLower());
-}
+bool IsProgram(const QString& path) { return Services::IsProgramFile(path.toStdString()); }
 } // namespace
 
 RoomPrograms::RoomPrograms(const QtProject::EditorProject& project, bool remember) : project_(project), remember_(remember) {

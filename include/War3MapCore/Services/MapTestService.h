@@ -3,6 +3,7 @@
 #include "War3MapCore/Types.h"
 #include "War3MapCore/Runtime/MatchWindow.h"
 #include "War3MapCore/Services/ExternalDependencies.h"
+#include "War3MapCore/Services/MapTestExtras.h"
 
 #include <cstdint>
 #include <functional>
@@ -184,6 +185,7 @@ struct MapTestLaunchPlan {
     // 几个窗口打一局；窗口的参数由 AddMapTestMatchWindows 补进 arguments，之后 matchWindows 是窗口个数。
     bool match = false;
     std::size_t matchWindows = 0;
+    MapTestExtras extras; // 装进游戏的那些；几台电脑打一局时各人要一样
     // 实际采用的显示设置（看不见的测试已退回默认）。无边框与限制鼠标由启动组件在游戏进程里处理，只在 1.27a 上提供。
     MapTestDisplay display;
     // 见 MapTestArtifact::gameEnvironment，启动时并入子进程环境。

@@ -1,18 +1,15 @@
 #include "War3MapCore/Match/GameIdentity.h"
 
-#include "War3MapCore/Game/GameDataSource.h"
+#include "GameFiles.h"
 #include "War3MapCore/Hash.h"
-#include "War3MapCore/ScriptLimits.h"
+#include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/Text/SlkCells.h"
 #include "War3MapCore/Text/TextUtil.h"
 
 #include <windows.h>
 
 #include <algorithm>
-#include <fstream>
-#include <iterator>
 #include <map>
-#include <system_error>
 #include <utility>
 
 namespace War3Map::Match {
@@ -65,11 +62,27 @@ std::string CountedKeys(std::string_view name, std::string_view text) {
     return kept;
 }
 
-Result<std::string> LocalFile(const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::binary);
-    std::string text{std::istreambuf_iterator<char>(file), {}};
-    if (!file) return Result<std::string>::Failure("Map.Match", "MATCH_GAME_FILE", "游戏目录里的 " + path.filename().string() + " 读不出来。");
-    return Result<std::string>::Success(std::move(text));
+// 盖在 Units 上面的是哪一套：对战的地图用 Melee_V1，别的用 Custom_V1。原版只有后一套里有东西。
+std::string_view DataSetOf(const MapData::MapSettings& settings) {
+    constexpr std::uint32_t melee = 0x4; // W3I 的地图选项
+    const bool custom = settings.gameDataSet == 1 || (settings.gameDataSet != 2 && !(settings.flags & melee));
+    return custom ? "Custom_V1" : "Melee_V1";
+}
+
+using Extras = Services::MapTestExtras;
+std::string EngineName(Extras::Engine engine) {
+    switch (engine) {
+    case Extras::Engine::None: return "不装扩展运行库";
+    case Extras::Engine::Own: return "用编辑器自带的 Lua 环境";
+    case Extras::Engine::Ydwe: return "装 YDWE 的运行库";
+    case Extras::Engine::Kkwe: return "装 KKWE 的运行库";
+    }
+    return "用不认识的环境";
+}
+std::vector<std::string> OnlyIn(const Extras& one, const Extras& other) {
+    std::vector<std::string> names;
+    for (const auto& file : one.files) if (std::ranges::find(other.files, file.name, &Extras::File::name) == other.files.end()) names.push_back(file.name);
+    return names;
 }
 } // namespace
 
@@ -83,12 +96,7 @@ Result<std::uint64_t> GameTableDigest(std::string_view name, std::string_view te
     return Result<std::uint64_t>::Success(std::stoull(hash.value->substr(0, 16), nullptr, 16) | 1); // 0 留给没有这个文件
 }
 
-bool ReadsLocalFiles() {
-    DWORD value = 0, bytes = sizeof(value);
-    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Blizzard Entertainment\\Warcraft III", L"Allow Local Files", RRF_RT_REG_DWORD, nullptr, &value, &bytes) == ERROR_SUCCESS && value;
-}
-
-Result<GameIdentity> ReadGameIdentity(const std::filesystem::path& gameRoot, bool localFiles) {
+Result<GameIdentity> ReadGameIdentity(const std::filesystem::path& gameRoot, const std::filesystem::path& map, bool localFiles) {
     GameIdentity game;
     const auto library = gameRoot / L"Game.dll";
     DWORD ignored = 0;
@@ -104,24 +112,18 @@ Result<GameIdentity> ReadGameIdentity(const std::filesystem::path& gameRoot, boo
         if (!hash.Succeeded()) return {std::nullopt, hash.diagnostics};
         for (std::size_t i = 0; i < to->size(); ++i) (*to)[i] = static_cast<std::uint8_t>(std::stoi(hash.value->substr(i * 2, 2), nullptr, 16));
     }
-    const auto source = Game::GameDataSource::MountStrict(gameRoot);
-    if (!source.Succeeded()) return {std::nullopt, source.diagnostics};
+    const auto archive = Mpq::MpqArchive::OpenReadOnly(map);
+    if (!archive.Succeeded()) return {std::nullopt, archive.diagnostics};
+    const auto settings = ReadSettings(*archive.value);
+    if (!settings.Succeeded()) return {std::nullopt, settings.diagnostics};
+    const auto files = GameFiles::Open(gameRoot, localFiles);
+    if (!files.Succeeded()) return {std::nullopt, files.diagnostics};
     for (const auto name : kTables) {
-        std::string text;
-        std::error_code error;
-        if (const auto local = gameRoot / name; localFiles && std::filesystem::is_regular_file(local, error)) {
-            auto read = LocalFile(local);
-            if (!read.Succeeded()) return {std::nullopt, std::move(read.diagnostics)};
-            text = std::move(*read.value);
-        } else if (source.value->HasFile(std::string(name))) {
-            const auto read = source.value->ReadFileBounded(std::string(name), kScriptBytes);
-            if (!read.Succeeded()) return {std::nullopt, read.diagnostics};
-            text.assign(reinterpret_cast<const char*>(read.value->data()), read.value->size());
-        } else {
-            game.tables.push_back(0);
-            continue;
-        }
-        auto digest = GameTableDigest(name, text);
+        if (archive.value->HasFile(std::string(name))) { game.tables.push_back(0); continue; }
+        const auto text = files.value->Read(name, DataSetOf(*settings.value));
+        if (!text.Succeeded()) return {std::nullopt, text.diagnostics};
+        if (!*text.value) { game.tables.push_back(0); continue; }
+        auto digest = GameTableDigest(name, **text.value);
         if (!digest.Succeeded()) {
             for (auto& item : digest.diagnostics) item.message = std::string(name) + "：" + item.message;
             return {std::nullopt, std::move(digest.diagnostics)};
@@ -136,6 +138,24 @@ std::string DifferentTable(const GameIdentity& here, const GameIdentity& there) 
     if (mine == here.tables.end() || theirs == there.tables.end()) return {};
     const auto index = static_cast<std::size_t>(mine - here.tables.begin());
     return index < kTables.size() ? std::string(kTables[index]) : "资料";
+}
+
+std::string DifferentExtras(const Extras& here, const Extras& there) {
+    if (here.engine != there.engine) return "这边" + EngineName(here.engine) + "，那边" + EngineName(there.engine);
+    std::string text;
+    for (const auto& [side, names] : {std::pair{"这边", OnlyIn(here, there)}, {"那边", OnlyIn(there, here)}})
+        if (!names.empty()) text += (text.empty() ? "" : "；") + std::string("只有") + side + "装了 " + Text::ListNames(names);
+    return text;
+}
+
+std::string OtherEdition(const Extras& here, const Extras& there) {
+    std::vector<std::string> names;
+    for (const auto& file : here.files) {
+        const auto other = std::ranges::find(there.files, file.name, &Extras::File::name);
+        if (other == there.files.end() || other->mark == file.mark) continue;
+        names.push_back(file.name == Services::kMapTestOwnLuaFile ? "编辑器自带的 Lua 环境" : file.name);
+    }
+    return Text::ListNames(names);
 }
 
 } // namespace War3Map::Match
