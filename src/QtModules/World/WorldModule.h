@@ -480,6 +480,7 @@ private:
     void CancelDrag();
     void DeleteSelection();
     void DeletePlacementSelection();
+    void RenumberPlacements(); // 共用编号的摆放换成新编号，换完才能修改
     void DuplicateSelectedAuxiliary();
     void CreateAuxiliary(MapDataKind kind);
     void EditSelectedAuxiliary();
@@ -672,6 +673,7 @@ private:
     QLabel* cameraDetails_ = nullptr;
     QPushButton* openDefinition_ = nullptr;
     QPushButton* deleteSelected_ = nullptr;
+    QPushButton* renumberPlacements_ = nullptr;
     QLabel* selectionNote_ = nullptr;
     QLabel* instanceDiagnosticNote_ = nullptr;
     QLabel* sceneTerrain_ = nullptr;

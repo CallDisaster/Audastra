@@ -31,8 +31,9 @@ Result<MapDataEditSession::PreparedTerrainEdit> MapDataEditSession::PrepareAbsol
             noun + "必须使用固定enforceWaterLimits=true的实际完整规则owner，供恢复和保存复核。");
     const auto doodadIndex = Index(MapDataKind::Doodads), unitIndex = Index(MapDataKind::Units);
     const auto available = [this](std::size_t index) {
-        return !preservedSources_[index] && (states_[index] == MapDataState::Missing || states_[index] == MapDataState::Ready);
+        return !preservedSources_[index] && (states_[index] == MapDataState::Missing || TableUsable(index));
     };
+    if (const auto repeated = RepeatedNumbersStatus(followDoodads); !repeated.Succeeded()) return {{}, repeated.diagnostics};
     if (!available(doodadIndex))
         return Output::Failure("MapData.Edit", "MAP_DOODADS_UNSAFE", "实际装饰物来源不可读，不能以空表代替特殊模型来源。");
     if (followDoodads && !available(unitIndex))

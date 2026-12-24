@@ -37,6 +37,7 @@ bool SameDocument(const MapDocument& a, const MapDocument& b) {
 Status SourceStatus(const MapDocument& document, MapDataKind kind) {
     const auto& member = document.Member(kind);
     const auto expected = kind == MapDataKind::Units ? "war3mapUnits.doo" : "war3map.doo";
+    if (OnlyRepeatedPlacements(member)) return RepeatedPlacementStatus(kind);
     if (member.state != MapDataState::Ready || member.sources.size() != 1 || member.memberName != expected)
         return Status::Failure("MapData.Placement", "MAP_PLACEMENT_SOURCE_UNSAFE", "摆放成员须为唯一、已有且完整可解析来源。");
     const auto known = [](const auto& table) {

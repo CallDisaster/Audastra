@@ -1,5 +1,7 @@
+#include "../MapDataFixtures.h"
 #include "ObjectCommandsFixture.h"
 #include "War3MapCore/Services/PlacementCreation.h"
+#include "War3MapCore/Trigger/TriggerDocument.h"
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -128,9 +130,47 @@ void RejectUnknownAndInvalidInputs() {
     context = fixture.Context(ObjectType::Unit); context.document = cyclic; valid.rawcode = "U001";
     Require(!PreparePlacementCreation(valid, context, Sample()).Succeeded(), "cyclic inheritance rejected");
 }
+// 两个步兵和一个农民共用编号 20，两棵树共用编号 5。触发器用到的那个留着编号，别的换新的。
+void TriggersKeepTheNumberTheyUse() {
+    auto units = MapData::ParseUnitPlacements(MapDataFixtures::EmptyUnitsV8Sub11());
+    auto trees = MapData::ParseDoodadPlacements(MapDataFixtures::EmptyDoodadsV8Sub11());
+    Require(units.Succeeded() && trees.Succeeded(), "empty fixtures parse");
+    MapData::UnitPlacement unit; unit.creationId = 20; unit.owner = 1; unit.scale = {1, 1, 1};
+    for (const auto* rawcode : {"hfoo", "hfoo", "hpea"}) { unit.rawcode = rawcode; units.value->units.push_back(unit); }
+    MapData::DoodadPlacement tree; tree.rawcode = "LTlt"; tree.creationId = 5; tree.flags = 2; tree.scale = {1, 1, 1};
+    trees.value->doodads = {tree, tree};
+    const auto unitBytes = units.value->Serialize(), treeBytes = trees.value->Serialize();
+    Require(unitBytes.Succeeded() && treeBytes.Succeeded(), "fixtures serialize");
+    const std::vector<MapArchiveMember> members{{"war3map.w3i", MapDataFixtures::FullMapSettingsV25().bytes},
+        {"war3mapUnits.doo", *unitBytes.value}, {"war3map.doo", *treeBytes.value}};
+    const auto source = MapDocument::FromMembers(members);
+    const auto numbers = [&](const Trigger::TriggerDocument* triggers) {
+        MapData::MapDataEditSession edits(source);
+        const auto changed = RenumberRepeatedPlacements(edits, triggers);
+        Require(changed.Succeeded() && *changed.value == 3, "three placements get a new number");
+        const auto after = edits.Snapshot();
+        std::vector<std::int32_t> result;
+        for (const auto& row : after.Units()->units) result.push_back(row.creationId);
+        for (const auto& row : after.Doodads()->doodads) result.push_back(row.creationId);
+        return result;
+    };
+    Require(numbers(nullptr) == std::vector<std::int32_t>{20, 21, 22, 5, 6}, "without triggers the first one keeps its number");
+    Trigger::TriggerDocument triggers;
+    Require(numbers(&triggers) == std::vector<std::int32_t>{20, 21, 22, 5, 6}, "triggers which use none of them change nothing");
+    Trigger::ArgumentNode argument; argument.type = 1; argument.value.text = "gg_unit_hpea_0020";
+    triggers.argumentNodes.push_back(argument);
+    Trigger::TriggerRecord code; code.customText.text = "    call KillDestructable(gg_dest_LTlt_0005)\n";
+    triggers.triggers.push_back(code);
+    Require(numbers(&triggers) == std::vector<std::int32_t>{21, 22, 20, 6, 5}, "statements and hand-written code are both respected");
+    triggers.wct.customCode.text = "// gg_unit_hfoo_0020";
+    MapData::MapDataEditSession edits(source);
+    const auto refused = RenumberRepeatedPlacements(edits, &triggers);
+    Require(!refused.Succeeded() && refused.diagnostics.front().code == "MAP_PLACEMENT_NUMBERS_IN_USE" && edits.Revision() == 0,
+        "two used types cannot both keep the number");
+}
 }
 int main() {
-    try { FourKindsAndNativeFields(); PosesFollowTheObjectData(); RejectUnknownAndInvalidInputs();
+    try { FourKindsAndNativeFields(); PosesFollowTheObjectData(); RejectUnknownAndInvalidInputs(); TriggersKeepTheNumberTheyUse();
         std::cout << "PlacementCreation tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

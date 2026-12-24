@@ -57,8 +57,9 @@ Result<MapDataEditSession::PreparedTerrainEdit> MapDataEditSession::PrepareTerra
     const auto available = [this](std::size_t index) {
         // Ready/Missing来源之后的显式增删同样属于已知草稿；损坏、歧义和只读来源不是缺失。
         return !preservedSources_[index]
-            && (states_[index] == MapDataState::Missing || states_[index] == MapDataState::Ready);
+            && (states_[index] == MapDataState::Missing || TableUsable(index));
     };
+    if (const auto repeated = RepeatedNumbersStatus(followDoodads); !repeated.Succeeded()) return {{}, repeated.diagnostics};
     if (!available(doodadIndex))
         return Output::Failure("MapData.Edit", "MAP_DOODADS_UNSAFE", "无法确认实际装饰物来源，不能以空表代替水刷输入。");
     if (followDoodads && !available(unitIndex))

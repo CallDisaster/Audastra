@@ -1,4 +1,5 @@
 #include "War3MapCore/MapData/MapDataFieldEditing.h"
+#include "War3MapCore/MapData/PlacementEditing.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Text/TextUtil.h"
 
@@ -30,12 +31,15 @@ bool SameSource(const MapMemberState& first, const MapMemberState& second) {
         if (first.sources[i].name != second.sources[i].name || first.sources[i].data != second.sources[i].data) return false;
     return true;
 }
-Status Editable(const MapDocument& document, MapDataKind kind) {
+// source：打开地图时的那一份，只用来核对来源；它的单位编号有重复、当前这份已经换过编号时照样能改。
+Status Editable(const MapDocument& document, MapDataKind kind, bool source = false) {
     if (!Allowed(kind)) return Status::Failure("MapData.Fields", "MAP_FIELD_KIND_UNSUPPORTED",
         "字段事务只开放已证明的地图设置、字符串、单位、区域、镜头和既有声音字段；其它类别保持只读。");
     if (kind == MapDataKind::Sounds) return ValidateSoundFieldSource(document);
     const auto& member = document.Member(kind);
-    if (member.state != MapDataState::Ready || member.sources.size() != 1
+    const bool repeated = OnlyRepeatedPlacements(member);
+    if (repeated && !source) return RepeatedPlacementStatus(kind);
+    if ((member.state != MapDataState::Ready && !repeated) || member.sources.size() != 1
         || member.memberName != kMembers[static_cast<std::size_t>(kind)])
         return Status::Failure("MapData.Fields", "MAP_FIELD_SOURCE_UNSAFE",
             "成员必须是唯一、已有且完整可解析的原生来源，不能把缺失或损坏来源重建为空表。");
@@ -152,10 +156,8 @@ struct MapDataFieldEditingAccess {
         const auto kind = edits.front().kind;
         if (std::any_of(edits.begin(), edits.end(), [kind](const auto& edit) { return edit.kind != kind; }))
             return Failure<PreparedMapDataFields>("MAP_FIELD_KIND_MIXED", "C1 单次字段批次只能修改同一类别。");
-        for (const auto* document : {&original, &current}) {
-            const auto checked = Editable(*document, kind);
-            if (!checked.Succeeded()) return Forward<PreparedMapDataFields>(checked.diagnostics);
-        }
+        if (const auto checked = Editable(original, kind, true); !checked.Succeeded()) return Forward<PreparedMapDataFields>(checked.diagnostics);
+        if (const auto checked = Editable(current, kind); !checked.Succeeded()) return Forward<PreparedMapDataFields>(checked.diagnostics);
         auto beforeSha = Sha256(current.Member(kind).sources.front().data);
         if (!beforeSha.Succeeded() || !beforeSha.value) return Forward<PreparedMapDataFields>(std::move(beforeSha.diagnostics));
         if (*beforeSha.value != expectedSha256)

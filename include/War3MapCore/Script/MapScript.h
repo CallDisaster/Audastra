@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -193,5 +194,7 @@ struct GuiTriggerRecoveryProfile {
 
 // WE 对触发器 / 区域 / 声音等对象名称的标识符转换（非字母数字字节替换为 '_'，结尾补 'u'）。
 [[nodiscard]] std::string ConvertObjectName(std::string_view name);
+// 一段文字里提到的预放对象名（gg_unit_、gg_item_、gg_dest_）。照字面找，注释和字符串里的也算，不会漏掉 vJass 宏的参数。
+void CollectPlacedNames(std::string_view text, std::set<std::string>& names);
 
 } // namespace War3Map::Script

@@ -86,6 +86,7 @@
 
 - `ENTITY_REVISION_CONFLICT` 或 `LIVE_EDITOR_REVISION_CONFLICT`：工程已经变化，重新查询。
 - `MAP_PLACEMENT_MEMBER_STALE`、`MAP_PLACEMENT_ROW_STALE`：成员或行身份过期，重新取得定位。
+- `MAP_PLACEMENT_NUMBERS_REPEATED`：这张地图里有几件摆放共用一个编号。请作者在世界页选中任意一件，点检查面板里的“换成新编号”，再重新查询。
 - `ENTITY_CREATE_HOST_UNAVAILABLE`：创建所需的物编或地形宿主未接通。
 - `PLACEMENT_OWNER_INVALID`、`PLACEMENT_DROPS_INVALID`：玩家或掉落字段不适用于该类型，或数值无效。
 - `MCP_PLACEMENT_COMBINATION_UNSUPPORTED`：独立事务中已有不兼容的操作，应结束当前事务后重新打开候选。

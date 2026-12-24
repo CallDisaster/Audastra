@@ -542,15 +542,22 @@ private:
     [[nodiscard]] Result<TerrainStrokeJournal> ExportTerrainJournalCommands(
         std::span<const std::shared_ptr<const Command>> commands, bool baselineLayers, bool retainOrdinary = false) const;
     [[nodiscard]] Result<std::vector<ArchiveExactMember>> TerrainHistoryBaselineMembers(std::size_t maximumBytes) const;
-    [[nodiscard]] Status Apply(MapDataKind kind, Result<std::vector<std::byte>> serialized);
+    // draft：放回草稿里整张的表，不是新的修改。编号有重复的照样收下：换过编号、存过盘又撤销回去时，草稿就是原来那张。
+    [[nodiscard]] Status Apply(MapDataKind kind, Result<std::vector<std::byte>> serialized, bool draft = false);
     [[nodiscard]] Status Prepare(MapDataKind kind, Result<std::vector<std::byte>> serialized,
-        std::vector<MemberChange>& changes, bool ownedBounds = false) const;
+        std::vector<MemberChange>& changes, bool ownedBounds = false, bool draft = false) const;
     [[nodiscard]] Status Commit(std::vector<MemberChange> changes);
     [[nodiscard]] Status CommitCommand(Command command,
         const std::function<Status(const EditReceipt&)>& prepublish = {});
+    // 只换编号：各行的先后和其他内容都不变，不牵动玩家起点；换过编号的行在谱系里算作新的一行。
+    [[nodiscard]] Status EditPlacementNumbers(const MapDocument& source, const UnitPlacements* units, const DoodadPlacements* doodads,
+        std::vector<PlacementRowLineage> lineage);
     [[nodiscard]] Status EditPlacementRows(const MapDocument& source, const UnitPlacements* units, const DoodadPlacements* doodads,
         std::vector<PlacementRowLineage> lineage,
         const std::function<Status(const EditReceipt&)>& prepublish = {});
+    [[nodiscard]] Status CommitPlacementRows(Command command, const MapDocument& source, const UnitPlacements* units,
+        const DoodadPlacements* doodads, std::vector<PlacementRowLineage> lineage,
+        const std::function<Status(const EditReceipt&)>& prepublish);
     [[nodiscard]] bool TerrainMatches(const Command& command, bool forward) const;
     // 贴图槽替换/追加与地面重映射共用：remap 时改顶点、按区块进撤销，否则只改表头。
     [[nodiscard]] Result<PreparedTerrainEdit> PrepareTerrainPaletteEdit(TerrainTextureTable table, std::uint32_t slot,
@@ -630,6 +637,13 @@ private:
     MapDataEditSession(const MapDataEditSession& source, TextureSlotSnapshotTag, bool includeDoodads);
 
     std::array<MapDataState, 7> states_{};
+    // 来源的摆放表已经读全，只是有编号重复：写出的整张表没有重复时才接受。
+    std::array<bool, 7> repeatedNumbers_{};
+    [[nodiscard]] bool TableUsable(std::size_t index) const noexcept {
+        return states_[index] == MapDataState::Ready || (repeatedNumbers_[index] && current_[index] != original_[index]);
+    }
+    // 地形笔刷要读整张装饰物表，地物跟着地面走时还要单位表；只差编号重复时说清楚怎么办。
+    [[nodiscard]] Status RepeatedNumbersStatus(bool units) const;
     std::array<std::string, 7> memberNames_{};
     std::array<std::optional<std::vector<std::byte>>, 7> original_{};
     std::array<std::optional<std::vector<std::byte>>, 7> current_{};

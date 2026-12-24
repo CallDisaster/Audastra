@@ -2,6 +2,7 @@
 #include "MapDataEditSessionTerrainInternal.h"
 #include "War3MapCore/MapData/MapPathing.h"
 #include "War3MapCore/MapData/MapFields.h"
+#include "War3MapCore/MapData/PlacementEditing.h"
 #include "War3MapCore/MapData/TerrainEditInspection.h"
 #include "War3MapCore/MapData/TerrainStartLocations.h"
 #include "War3MapCore/Hash.h"
@@ -137,6 +138,7 @@ MapDataEditSession::MapDataEditSession(const MapDocument& source) {
             && member.sources.size() == 1 && member.memberName == kNativeMembers[i])
             original_[i] = member.sources.front().data;
         current_[i] = original_[i];
+        repeatedNumbers_[i] = original_[i] && OnlyRepeatedPlacements(member);
         if (!original_[i] && member.state != MapDataState::Missing) preservedSources_[i] = member;
     }
     TouchContent();
@@ -147,14 +149,20 @@ MapDataEditSession::MapDataEditSession(const MapDocument& source) {
     InitializeTerrainStartLocations(source);
 }
 
-Status MapDataEditSession::Apply(MapDataKind kind, Result<std::vector<std::byte>> serialized) {
+Status MapDataEditSession::RepeatedNumbersStatus(bool units) const {
+    const auto repeated = [this](MapDataKind kind) { return repeatedNumbers_[Index(kind)] && !TableUsable(Index(kind)); };
+    if (repeated(MapDataKind::Doodads)) return RepeatedPlacementStatus(MapDataKind::Doodads);
+    return units && repeated(MapDataKind::Units) ? RepeatedPlacementStatus(MapDataKind::Units) : Status::Ok();
+}
+
+Status MapDataEditSession::Apply(MapDataKind kind, Result<std::vector<std::byte>> serialized, bool draft) {
     std::vector<MemberChange> changes;
-    const auto status = Prepare(kind, std::move(serialized), changes);
+    const auto status = Prepare(kind, std::move(serialized), changes, false, draft);
     return status.Succeeded() ? Commit(std::move(changes)) : status;
 }
 
 Status MapDataEditSession::Prepare(MapDataKind kind, Result<std::vector<std::byte>> serialized,
-    std::vector<MemberChange>& changes, bool ownedBounds) const {
+    std::vector<MemberChange>& changes, bool ownedBounds, bool draft) const {
     const auto index = Index(kind);
     if (index >= states_.size())
         return Status::Failure("MapData.Edit", "MAP_KIND_INVALID", "未知的公共地图成员类别");
@@ -165,7 +173,7 @@ Status MapDataEditSession::Prepare(MapDataKind kind, Result<std::vector<std::byt
             return Status::Failure("MapData.Edit", "MAP_SERIALIZE_FAILED", "地图成员序列化失败");
         return result;
     }
-    if (states_[index] != MapDataState::Ready && states_[index] != MapDataState::Missing
+    if (states_[index] != MapDataState::Ready && states_[index] != MapDataState::Missing && !repeatedNumbers_[index]
         && !(kind == MapDataKind::Settings && states_[index] == MapDataState::Partial))
         return Status::Failure("MapData.Edit", "MAP_SOURCE_UNSAFE",
             "来源损坏、歧义或部分无法解析，不能编辑该成员");
@@ -193,7 +201,9 @@ Status MapDataEditSession::Prepare(MapDataKind kind, Result<std::vector<std::byt
             return diagnostic.severity != DiagnosticSeverity::Error
                 && (diagnostic.code == "W3I_UNKNOWN_TAIL" || diagnostic.code == "W3I_CUSTOM_TABLES_OMITTED");
         });
-    if (state.state != MapDataState::Ready && !knownSettingsTail)
+    const bool repeated = OnlyRepeatedPlacements(state);
+    if (repeated && !draft) return RepeatedPlacementStatus(kind);
+    if (state.state != MapDataState::Ready && !knownSettingsTail && !repeated)
         return Status::Failure("MapData.Edit", "MAP_OUTPUT_UNSAFE",
             "修改后的地图成员存在重复身份或无法作为完整可编辑结构");
     if (kind == MapDataKind::Settings && boundsState_ && !ownedBounds
@@ -483,6 +493,25 @@ Status MapDataEditSession::EditPlacementRows(const MapDocument& source, const Un
     auto& changes = command.changes;
     if (doodads) if (const auto status = Prepare(MapDataKind::Doodads, doodads->Serialize(), changes); !status.Succeeded()) return status;
     if (units) if (const auto status = PrepareUnits(*units, changes, true, &command); !status.Succeeded()) return status;
+    return CommitPlacementRows(std::move(command), source, units, doodads, std::move(lineage), prepublish);
+}
+
+Status MapDataEditSession::EditPlacementNumbers(const MapDocument& source, const UnitPlacements* units, const DoodadPlacements* doodads,
+    std::vector<PlacementRowLineage> lineage) {
+    Command command;
+    auto& changes = command.changes;
+    if (doodads) if (const auto status = Prepare(MapDataKind::Doodads, doodads->Serialize(), changes); !status.Succeeded()) return status;
+    if (units) {
+        if (const auto status = Prepare(MapDataKind::Units, units->Serialize(), changes); !status.Succeeded()) return status;
+        if (source.Units())
+            if (const auto starts = PrepareTerrainStartLocations(command, *source.Units(), *units, changes); !starts.Succeeded()) return starts;
+    }
+    return CommitPlacementRows(std::move(command), source, units, doodads, std::move(lineage), {});
+}
+
+Status MapDataEditSession::CommitPlacementRows(Command command, const MapDocument& source, const UnitPlacements* units,
+    const DoodadPlacements* doodads, std::vector<PlacementRowLineage> lineage,
+    const std::function<Status(const EditReceipt&)>& prepublish) {
     bool seenUnits = false, seenDoodads = false;
     const auto invalid = [] { return Status::Failure("MapData.Edit", "MAP_PLACEMENT_LINEAGE_INVALID", "摆放操作未提供完整可信的行映射。"); };
     for (const auto& map : lineage) {
@@ -621,12 +650,14 @@ Status MapDataEditSession::DeserializeAndApply(MapDataKind kind, std::span<const
     case MapDataKind::Units: {
         const auto parsed = ParseUnitPlacements(bytes);
         return parsed.Succeeded() && parsed.value
-            ? (linkStartLocations ? EditUnits(*parsed.value) : Apply(kind, parsed.value->Serialize()))
+            ? (linkStartLocations ? EditUnits(*parsed.value) : Apply(kind, parsed.value->Serialize(), true))
             : forward(parsed);
     }
     case MapDataKind::Doodads: {
         const auto parsed = ParseDoodadPlacements(bytes);
-        return parsed.Succeeded() && parsed.value ? EditDoodads(*parsed.value) : forward(parsed);
+        return parsed.Succeeded() && parsed.value
+            ? (linkStartLocations ? EditDoodads(*parsed.value) : Apply(kind, parsed.value->Serialize(), true))
+            : forward(parsed);
     }
     case MapDataKind::Regions: {
         const auto parsed = ParseRegions(bytes);
@@ -972,7 +1003,8 @@ std::vector<std::string> MapDataEditSession::Removals() const {
 }
 
 MapDataEditSession::MapDataEditSession(const MapDataEditSession& source, SaveSnapshotTag)
-    : states_(source.states_), memberNames_(source.memberNames_), original_(source.original_), current_(source.current_),
+    : states_(source.states_), repeatedNumbers_(source.repeatedNumbers_), memberNames_(source.memberNames_),
+      original_(source.original_), current_(source.current_),
       preservedSources_(source.preservedSources_), revision_(source.revision_), sessionIdentity_(source.sessionIdentity_),
       nextCommandIdentity_(source.nextCommandIdentity_), terrainSourceRevision_(source.terrainSourceRevision_),
       specialDoodads_(source.specialDoodads_), savedSpecialDoodads_(source.savedSpecialDoodads_),
@@ -1005,7 +1037,8 @@ MapDataEditSession::MapDataEditSession(const MapDataEditSession& source, Texture
     if (!includeDoodads) return;
     for (const auto kind : {MapDataKind::Doodads, MapDataKind::Settings}) {
         const auto index = Index(kind);
-        states_[index] = source.states_[index]; memberNames_[index] = source.memberNames_[index];
+        states_[index] = source.states_[index]; repeatedNumbers_[index] = source.repeatedNumbers_[index];
+        memberNames_[index] = source.memberNames_[index];
         original_[index] = source.original_[index]; current_[index] = source.current_[index];
         preservedSources_[index] = source.preservedSources_[index];
     }
@@ -1130,10 +1163,12 @@ void MapDataEditSession::CommitSavedBaseline(const MapDocument& saved,
         savedSpecial = std::make_shared<const std::vector<SpecialDoodadPlacement>>();
     }
     std::array<MapDataState, 7> states{};
+    std::array<bool, 7> repeatedNumbers{};
     std::array<std::optional<MapMemberState>, 7> preservedSources{};
     for (std::size_t i = 0; i < states_.size(); ++i) {
         const auto& member = saved.Member(static_cast<MapDataKind>(i));
         states[i] = member.state;
+        repeatedNumbers[i] = original[i] && OnlyRepeatedPlacements(member);
         if (!original[i] && member.state != MapDataState::Missing) preservedSources[i] = member;
     }
     static_assert(noexcept(original_.swap(original)));
@@ -1148,6 +1183,7 @@ void MapDataEditSession::CommitSavedBaseline(const MapDocument& saved,
     pathingProtected_.swap(protectedPathing);
     pathingRestrictions_.swap(restrictions);
     states_.swap(states);
+    repeatedNumbers_ = repeatedNumbers;
     {
         std::lock_guard snapshotLock(snapshotCacheMutex_); // 同 Commit：与 SharedSnapshot 同锁换入。
         preservedSources_.swap(preservedSources);

@@ -173,10 +173,7 @@ bool ReadablePhysicalRows(std::size_t index, const MapMemberState& member) {
     if (member.state == MapDataState::Ready) return true;
     // 小地图按物理行读取；重复初始化ID不改变单位位置或类型，不授予编辑/初始化资格。
     // 其它Partial原因以及地物层的身份问题仍维持原拒绝，正文另经完整classic parser核验。
-    return index == 0 && member.state == MapDataState::Partial && !member.diagnostics.empty()
-        && std::all_of(member.diagnostics.begin(), member.diagnostics.end(), [](const Diagnostic& diagnostic) {
-            return diagnostic.severity == DiagnosticSeverity::Warning && diagnostic.code == "MAP_IDENTITY_AMBIGUOUS";
-        });
+    return index == 0 && member.OnlyRepeatedIdentity();
 }
 
 void CheckCurrentMember(std::size_t index, const ArchiveExactMember& source,

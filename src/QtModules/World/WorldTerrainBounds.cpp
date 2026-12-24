@@ -120,6 +120,7 @@ void PrepareBoundsTask(const Request& request, const MapData::MapDataEditSession
         if (!doodads.Succeeded()) { result.status.diagnostics = std::move(doodads.diagnostics); return; }
         const auto& member = doodads.value->Member(MapDataKind::Doodads);
         const std::vector<std::byte>* currentDoodads = nullptr;
+        if (MapData::OnlyRepeatedPlacements(member)) { result.status = MapData::RepeatedPlacementStatus(member.kind); return; }
         if (member.state == MapDataState::Ready && member.sources.size() == 1) currentDoodads = &member.sources.front().data;
         else if (member.state != MapDataState::Missing || !member.sources.empty()) {
             result.status = BoundsFailure("WORLD_BOUNDS_DOODADS_UNAVAILABLE", "装饰物来源不完整，范围未修改。"); return;

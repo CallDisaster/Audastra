@@ -366,6 +366,13 @@ QWidget* WorldModule::BuildInspector() {
     selectionNote_->setObjectName(QStringLiteral("worldSelectionNote"));
     selectionNote_->setWordWrap(true);
     cardColumn->addWidget(selectionNote_);
+    renumberPlacements_ = new QPushButton(tr("换成新编号"), card);
+    renumberPlacements_->setObjectName(QStringLiteral("worldRenumberPlacements"));
+    renumberPlacements_->setProperty("worldAction", true);
+    renumberPlacements_->setCursor(Qt::PointingHandCursor);
+    renumberPlacements_->setToolTip(tr("共用编号的各换一个没用过的编号，触发器用到的那个不变；位置和内容不变，可撤销"));
+    renumberPlacements_->hide();
+    cardColumn->addWidget(renumberPlacements_);
     auto* actions = new QHBoxLayout;
     actions->setSpacing(6);
     openDefinition_ = new QPushButton(UiKit::SvgIcon(QStringLiteral("lucide/arrow-right")), tr("物编定义"), card);
@@ -457,6 +464,7 @@ QWidget* WorldModule::BuildInspector() {
     for (auto* spin : {cameraX_, cameraY_}) connect(spin, &QDoubleSpinBox::editingFinished, this, &WorldModule::CommitCameraFields);
     connect(openDefinition_, &QPushButton::clicked, this, &WorldModule::OpenSelectedDefinition);
     connect(deleteSelected_, &QPushButton::clicked, this, &WorldModule::DeleteSelection);
+    connect(renumberPlacements_, &QPushButton::clicked, this, &WorldModule::RenumberPlacements);
     connect(waterFrame_, &QSpinBox::valueChanged, this, [this](int frame) {
         if (frame >= 0) QueueWaterFrame(static_cast<std::uint32_t>(frame));
     });
@@ -477,6 +485,8 @@ void WorldModule::UpdateInspector(bool animate) {
         ? worldSelection_.EditStatus(SelectionContext(), *worldSelection_.Version()) : Status{};
     const auto readOnlyNote = editStatus.Succeeded() ? tr("不能一起编辑")
         : tr("只读：%1").arg(WorldDiagnosticText(editStatus.diagnostics));
+    renumberPlacements_->setVisible(std::ranges::any_of(editStatus.diagnostics, [](const auto& entry) { return entry.code == "MAP_PLACEMENT_NUMBERS_REPEATED"; }));
+    renumberPlacements_->setEnabled(SelectionBoundToCurrentMap());
     const auto snapshot = worldSelection_.Version()
         ? worldSelection_.Snapshot(SelectionContext(), *worldSelection_.Version()) : Result<Services::WorldSelectionSnapshot>{};
     if (worldSelection_.Version() && !snapshot.Succeeded()) {

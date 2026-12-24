@@ -25,6 +25,8 @@ struct MapMemberState {
     std::vector<MapArchiveMember> sources;
     std::vector<Diagnostic> diagnostics;
     std::optional<std::size_t> recordCount;
+    // 整张表已经读全，只是有两条以上共用一个编号（或名称）：位置和种类照样可用，按编号分不清是哪一条。
+    [[nodiscard]] bool OnlyRepeatedIdentity() const;
 };
 
 // 地图基础数据的只读文档。解析失败局限于对应成员；原归档和工程继续保留其原字节。

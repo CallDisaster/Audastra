@@ -199,10 +199,8 @@ void PartialSourceRemainsInspectable() {
     const WorldObjectId id = MapData::MakePlacementId(MapData::PlacementFile::Units, 0, units.units[0]);
     Require(selection.Select(context, *selection.Version(), SelectionMode::Replace, std::span(&id, 1)).Succeeded(), "partial record remains selectable for inspection");
     const auto status = selection.EditStatus(context, *selection.Version());
-    Require(!status.Succeeded() && status.diagnostics.front().code == "MAP_SOURCE_UNSAFE"
-        && status.diagnostics.front().message.find("war3mapUnits.doo") != std::string::npos, "partial member disables editing with source identity");
-    Require(std::any_of(status.diagnostics.begin(), status.diagnostics.end(), [](const auto& diagnostic) {
-        return diagnostic.code == "MAP_IDENTITY_AMBIGUOUS"; }), "original duplicate identity diagnosis survives");
+    Require(!status.Succeeded() && status.diagnostics.front().code == "MAP_PLACEMENT_NUMBERS_REPEATED"
+        && status.diagnostics.front().message.find("换成新编号") != std::string::npos, "repeated numbers disable editing and name the way out");
 }
 }
 int main() {

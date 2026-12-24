@@ -16,26 +16,26 @@
 #include <unordered_set>
 
 namespace War3Map::Script {
+void CollectPlacedNames(std::string_view text, std::set<std::string>& names) {
+    for (const std::string_view prefix : {std::string_view("gg_unit_"), std::string_view("gg_item_"), std::string_view("gg_dest_")}) {
+        std::size_t position = 0;
+        while ((position = text.find(prefix, position)) != std::string_view::npos) {
+            std::size_t end = position + prefix.size();
+            while (end < text.size() && (std::isalnum(static_cast<unsigned char>(text[end])) || text[end] == '_')) ++end;
+            names.emplace(text.substr(position, end - position));
+            position = end;
+        }
+    }
+}
+
 namespace detail {
 namespace {
 
 bool IsCode(const Trigger::TriggerRecord& trigger) { return trigger.type == 0; }
 bool IsEmittedTrigger(const Trigger::TriggerRecord& trigger) { return IsCode(trigger) && trigger.enabled != 0; }
 
-// GUI 输出只收集 JASS 标识符；手写代码保守扫描原文，避免漏掉 vJass 的 //! 宏参数。
-void CollectObjectReferences(std::string_view text, std::set<std::string>& output, bool handwritten = false) {
-    if (handwritten) {
-        for (const std::string_view prefix : {std::string_view("gg_unit_"), std::string_view("gg_item_"), std::string_view("gg_dest_")}) {
-            std::size_t position = 0;
-            while ((position = text.find(prefix, position)) != std::string_view::npos) {
-                std::size_t end = position + prefix.size();
-                while (end < text.size() && (std::isalnum(static_cast<unsigned char>(text[end])) || text[end] == '_')) ++end;
-                output.emplace(text.substr(position, end - position));
-                position = end;
-            }
-        }
-        return;
-    }
+// 触发器生成出来的代码只收集 JASS 标识符；手写代码用 CollectPlacedNames 照字面找。
+void CollectObjectReferences(std::string_view text, std::set<std::string>& output) {
     enum class State { Code, LineComment, BlockComment, String, Rawcode } state = State::Code;
     const auto identifier = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
     for (std::size_t index = 0; index < text.size();) {
@@ -134,11 +134,11 @@ bool CollectEmittedObjectReferences(const Trigger::TriggerDocument& document, co
     ScriptText emitted;
     std::vector<Diagnostic> probeDiagnostics;
     TriggerEmitter emitter(document, catalog, emitted, probeDiagnostics, context.in.debug, context.in.nullSafeHandleSet);
-    CollectObjectReferences(document.wct.customCode.text, context.referencedObjects, true);
+    CollectPlacedNames(document.wct.customCode.text, context.referencedObjects);
     for (const auto& trigger : document.triggers) {
         if (!IsEmittedTrigger(trigger)) continue;
         if (trigger.customTextFlag != 0) {
-            CollectObjectReferences(trigger.customText.text, context.referencedObjects, true);
+            CollectPlacedNames(trigger.customText.text, context.referencedObjects);
         } else {
             if (!validator.Trigger(trigger)) return false;
             emitter.EmitGuiTrigger(trigger);

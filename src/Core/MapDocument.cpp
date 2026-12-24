@@ -66,6 +66,13 @@ void CheckUnique(MapMemberState& member, const Records& records, Key key) {
 }
 }
 
+bool MapMemberState::OnlyRepeatedIdentity() const {
+    return state == MapDataState::Partial && !diagnostics.empty() && std::all_of(diagnostics.begin(), diagnostics.end(),
+        [](const Diagnostic& diagnostic) {
+            return diagnostic.severity != DiagnosticSeverity::Error && diagnostic.code == "MAP_IDENTITY_AMBIGUOUS";
+        });
+}
+
 MapDocument::MapDocument() {
     for (std::size_t i = 0; i < names.size(); ++i) {
         members_[i].kind = static_cast<MapDataKind>(i);

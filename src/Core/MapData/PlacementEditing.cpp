@@ -4,8 +4,10 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <set>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -16,6 +18,10 @@ struct PlacementEditingAccess {
     static Status Commit(MapDataEditSession& session, const MapDocument& source, const UnitPlacements* units, const DoodadPlacements* doodads,
         std::vector<PlacementRowLineage> lineage) {
         return session.EditPlacementRows(source, units, doodads, std::move(lineage));
+    }
+    static Status CommitNumbers(MapDataEditSession& session, const MapDocument& source, const UnitPlacements* units,
+        const DoodadPlacements* doodads, std::vector<PlacementRowLineage> lineage) {
+        return session.EditPlacementNumbers(source, units, doodads, std::move(lineage));
     }
 };
 }
@@ -207,6 +213,108 @@ Result<PlacementId> AddDoodadPlacement(MapDataEditSession& session, DoodadPlacem
     auto added = AddPlacements(session, PlacementCreationRecords{std::move(records)});
     if (!added.Succeeded()) return {std::nullopt, std::move(added.diagnostics)};
     return Result<PlacementId>::Success(std::move(added.value->front()));
+}
+
+namespace {
+template <class List>
+std::vector<RepeatedPlacement> Repeated(const List& list, PlacementFile file) {
+    std::unordered_map<std::int32_t, std::size_t> count;
+    for (const auto& row : list) ++count[row.creationId];
+    std::map<std::int32_t, RepeatedPlacement> groups;
+    for (std::size_t row = 0; row < list.size(); ++row) {
+        const auto number = list[row].creationId;
+        if (count[number] < 2) continue;
+        auto& group = groups[number];
+        group.creationId = number;
+        group.rows.push_back(MakePlacementId(file, static_cast<std::uint32_t>(row), list[row]));
+    }
+    std::vector<RepeatedPlacement> result;
+    for (auto& [number, group] : groups) result.push_back(std::move(group));
+    return result;
+}
+
+std::int32_t OwnerOf(const UnitPlacement& unit) { return unit.owner; }
+std::int32_t OwnerOf(const DoodadPlacement&) { return 0; }
+
+// 留下的那一件在组里的下标；没法确定该留哪件时为空。
+template <class List>
+std::optional<std::size_t> KeptRow(const RepeatedPlacement& group, const List& list, const std::function<bool(const PlacementId&)>& inUse) {
+    std::optional<std::size_t> kept;
+    for (std::size_t i = 0; i < group.rows.size(); ++i) {
+        if (!inUse || !inUse(group.rows[i])) continue;
+        // 种类不同名字就不同，两件都用到时换谁都会断；同种不同玩家的创建先后要看归属，不去猜。
+        if (kept && (group.rows[*kept].rawcode != group.rows[i].rawcode
+            || OwnerOf(list[group.rows[*kept].index]) != OwnerOf(list[group.rows[i].index]))) return std::nullopt;
+        kept = i;
+    }
+    return kept.value_or(0);
+}
+
+template <class List>
+Result<std::size_t> Renumber(const MapDocument& document, List& list, PlacementFile file,
+    const std::function<bool(const PlacementId&)>& inUse, std::vector<PlacementRowLineage>& lineage) {
+    const auto groups = Repeated(list, file);
+    std::vector<PlacementId> changed;
+    for (const auto& group : groups) {
+        const auto kept = KeptRow(group, list, inUse);
+        if (!kept) return Result<std::size_t>::Failure("MapData.Placement", "MAP_PLACEMENT_NUMBERS_IN_USE",
+            "编号 " + std::to_string(group.creationId) + " 的 " + group.rows.front().rawcode + " 等几件都被触发器用到，换掉哪一件都会让触发器找不到它；"
+            "请先在触发器里改掉其中一处");
+        for (std::size_t i = 0; i < group.rows.size(); ++i) if (i != *kept) changed.push_back(group.rows[i]);
+    }
+    if (changed.empty()) return Result<std::size_t>::Success(0);
+    const auto first = FirstCreationId(document, list, changed.size());
+    if (!first) return Result<std::size_t>::Failure("MapData.Placement", "PLACEMENT_ID_EXHAUSTED", "创建编号已用尽，不能换成新编号");
+    // 换了编号的行算作去掉旧的、在原处放上新的：先后不变。
+    auto rows = Rows(file, list.size(), list.size());
+    for (std::size_t i = 0; i < changed.size(); ++i) {
+        list[changed[i].index].creationId = *first + static_cast<std::int32_t>(i) * document.Numbers().step;
+        rows.beforeToAfter[changed[i].index].reset();
+    }
+    lineage.push_back(std::move(rows));
+    return Result<std::size_t>::Success(changed.size());
+}
+} // namespace
+
+std::vector<RepeatedPlacement> FindRepeatedPlacements(const MapDocument& document, PlacementFile file) {
+    if (file == PlacementFile::Units) return document.Units() ? Repeated(document.Units()->units, file) : std::vector<RepeatedPlacement>{};
+    return document.Doodads() ? Repeated(document.Doodads()->doodads, file) : std::vector<RepeatedPlacement>{};
+}
+
+bool OnlyRepeatedPlacements(const MapMemberState& member) {
+    return (member.kind == MapDataKind::Units || member.kind == MapDataKind::Doodads) && member.OnlyRepeatedIdentity();
+}
+
+Status RepeatedPlacementStatus(MapDataKind kind) {
+    return Failure("MAP_PLACEMENT_NUMBERS_REPEATED", kind == MapDataKind::Units
+        ? "有几个单位或物品共用一个编号，分不清改的是哪一个。在世界页选中任意一个单位或物品，点检查面板里的“换成新编号”，就能改了"
+        : "有几个装饰物共用一个编号，分不清改的是哪一个。在世界页选中任意一个装饰物，点检查面板里的“换成新编号”，就能改了");
+}
+
+Result<std::size_t> RenumberRepeatedPlacements(MapDataEditSession& session, const std::function<bool(const PlacementId&)>& inUse) {
+    const auto shared = session.SharedSnapshot();
+    const auto& document = *shared;
+    std::vector<PlacementRowLineage> lineage;
+    std::optional<UnitPlacements> units = document.Units();
+    std::optional<DoodadPlacements> doodads = document.Doodads();
+    std::size_t total = 0;
+    if (units) {
+        const auto changed = Renumber(document, units->units, PlacementFile::Units, inUse, lineage);
+        if (!changed.Succeeded() || !changed.value) return changed;
+        if (!*changed.value) units.reset();
+        total += *changed.value;
+    }
+    if (doodads) {
+        const auto changed = Renumber(document, doodads->doodads, PlacementFile::Doodads, inUse, lineage);
+        if (!changed.Succeeded() || !changed.value) return changed;
+        if (!*changed.value) doodads.reset();
+        total += *changed.value;
+    }
+    if (!total) return Result<std::size_t>::Success(0);
+    const auto status = detail::PlacementEditingAccess::CommitNumbers(session, document,
+        units ? &*units : nullptr, doodads ? &*doodads : nullptr, std::move(lineage));
+    if (!status.Succeeded()) return {std::nullopt, status.diagnostics};
+    return Result<std::size_t>::Success(total);
 }
 
 namespace {

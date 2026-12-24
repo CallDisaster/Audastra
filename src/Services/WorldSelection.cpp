@@ -274,6 +274,7 @@ Status WorldSelection::CheckWritable(const WorldSelectionContext& context,
         if (checked[static_cast<std::size_t>(kind)]) continue;
         checked[static_cast<std::size_t>(kind)] = true;
         const auto& member = context.document->Member(kind);
+        if (MapData::OnlyRepeatedPlacements(member)) return MapData::RepeatedPlacementStatus(kind);
         if (member.state != MapDataState::Ready) {
             auto status = Invalid("MAP_SOURCE_UNSAFE", member.memberName + " 来源不完整、损坏或身份歧义；可查看，不能编辑。");
             status.diagnostics.insert(status.diagnostics.end(), member.diagnostics.begin(), member.diagnostics.end());

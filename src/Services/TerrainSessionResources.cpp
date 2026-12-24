@@ -1,4 +1,5 @@
 #include "War3MapCore/Services/TerrainSessionResources.h"
+#include "War3MapCore/MapData/PlacementEditing.h"
 #include "War3MapCore/MapData/TerrainResizeEditing.h"
 #include "War3MapCore/MapData/TerrainWorkBudget.h"
 #include "War3MapCore/ObjectData/NativeDestructablePathing.h"
@@ -108,6 +109,7 @@ Result<TerrainSessionResources> TerrainSessionResources::CaptureInputs(const Mem
         if (!snapshot.Succeeded() || !snapshot.value) return {{}, std::move(snapshot.diagnostics)};
         const auto& member = snapshot.value->Member(kind);
         if (kind == MapDataKind::Units && member.state == MapDataState::Missing && member.sources.empty()) continue;
+        if (MapData::OnlyRepeatedPlacements(member)) return Failed<TerrainSessionResources>(MapData::RepeatedPlacementStatus(kind));
         if (member.state != MapDataState::Ready || member.sources.size() != 1
             || (kind == MapDataKind::Settings && (!snapshot.value->Settings() || !snapshot.value->Settings()->FullyParsed()
                 || (!snapshot.value->Settings()->HasClassicLayout() && !snapshot.value->Settings()->HasRocLayout())))

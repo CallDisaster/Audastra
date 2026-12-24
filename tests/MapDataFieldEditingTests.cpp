@@ -1,5 +1,6 @@
 #include "War3MapCore/MapData/MapDataFieldEditing.h"
 #include "War3MapCore/MapData/MapDataFieldPatchCodec.h"
+#include "War3MapCore/MapData/PlacementEditing.h"
 #include "War3MapCore/Hash.h"
 #include "LniMapSettingsFixtures.h"
 #include "MapDataFixtures.h"
@@ -18,7 +19,7 @@
 namespace {
 using namespace War3Map;
 using namespace War3Map::MapData;
-void Require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
+void Require(bool value, const std::string& message) { if (!value) throw std::runtime_error(message); }
 template<class T> bool HasCode(const T& result, std::string_view code) {
     return std::any_of(result.diagnostics.begin(), result.diagnostics.end(), [code](const auto& item) { return item.code == code; });
 }
@@ -238,8 +239,18 @@ void UnitPositionReadonlyLayoutsAndReentrantPublication() {
         && !MapFieldRowAllowsWrite(partial, 0, *x), "重复实例的 Partial 来源不可编辑 XYZ");
     const auto partialEdit = Edit(partial, MapDataKind::Units, 0, "x", "3");
     Require(HasCode(ApplyMapFieldEdits(partial, std::span(&partialEdit, 1)), "MAP_FIELD_LAYOUT_READ_ONLY")
-        && HasCode(PrepareMapDataFields(partial, partial, Sha(partial, MapDataKind::Units), std::span(&partialEdit, 1)), "MAP_FIELD_SOURCE_UNSAFE"),
+        && HasCode(PrepareMapDataFields(partial, partial, Sha(partial, MapDataKind::Units), std::span(&partialEdit, 1)), "MAP_PLACEMENT_NUMBERS_REPEATED"),
         "公开字段入口和 prepared 入口都须拒绝 Partial XYZ");
+    // 换过编号的那份能改；打开时那份仍有重复，只用来核对来源。
+    MapDataEditSession renumbered(partial);
+    Require(*RenumberRepeatedPlacements(renumbered).value == 1, "重复的实例换成新编号");
+    const auto unique = *ProjectMapData(partial, renumbered).value;
+    const auto uniqueEdit = Edit(unique, MapDataKind::Units, 0, "x", "3");
+    const auto uniquePlan = PrepareMapDataFields(partial, unique, Sha(unique, MapDataKind::Units), std::span(&uniqueEdit, 1));
+    Require(uniquePlan.Succeeded(), "换过编号以后字段可以修改：" + (uniquePlan.diagnostics.empty() ? std::string() : uniquePlan.diagnostics.front().code));
+    const auto written = renumbered.ApplyPreparedFields(*uniquePlan.value, {});
+    Require(written.Succeeded(), "换过编号以后字段写得进去：" + (written.diagnostics.empty() ? std::string() : written.diagnostics.front().code));
+    Require(renumbered.Snapshot().Units()->units[0].position[0] == 3, "换过编号以后写进去的是新位置");
     auto settings = MapSettings::Parse(MapDataFixtures::FullMapSettingsV25().bytes);
     Require(settings.Succeeded(), "Skin 来源须从真实 W3I 版本布局建立");
     settings.value->formatVersion = 31; settings.value->gameVersion = {1, 32, 10, 20456};

@@ -940,6 +940,7 @@ private slots:
     void AuxiliaryDragCancellationAndIdentity();
     void CameraDragUsesSharedTableTransaction();
     void TypedMultiSelectionWithoutModelsUsesOneUndo();
+    void RepeatedNumbersAreEditableAfterRenumbering();
     void NavigationTypedBookmarkCodecKeepsAllIdentityBytes();
     void NavigationBookmarkRestoresPagedOutlinePrimaryAndCamera();
     void PlacementCaptureFileScopeMatchesFullCapture();
@@ -6263,6 +6264,52 @@ void WorldModuleTests::TypedMultiSelectionWithoutModelsUsesOneUndo() {
     QCOMPARE(project.mapEdits_->Revision(), revision); QCOMPARE(project.mapDataUndoStack_->count(), history);
     QCOMPARE(project.mapDataUndoStack_->index(), 1); QVERIFY(project.mapEdits_->IsDirty());
     QFile source(sourcePath); QVERIFY(source.open(QIODevice::ReadOnly)); QCOMPARE(source.readAll(), sourceBytes);
+}
+
+void WorldModuleTests::RepeatedNumbersAreEditableAfterRenumbering() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const auto terrain = TerrainBytes(); QVERIFY(Write(directory.filePath("war3map.w3e"), terrain));
+    auto units = MapData::ParseUnitPlacements(MapDataFixtures::EmptyUnitsV8Sub11()); QVERIFY(units.Succeeded());
+    MapData::UnitPlacement first; first.rawcode = "hfoo"; first.flags = 2; first.scale = {1, 1, 1};
+    first.creationId = 7; first.position = {-32, -16, 0};
+    auto second = first; second.position = {32, 16, 0};
+    units.value->units = {first, second}; const auto unitBytes = units.value->Serialize(); QVERIFY(unitBytes.Succeeded());
+    QVERIFY(Write(directory.filePath("war3mapUnits.doo"), QByteArray(reinterpret_cast<const char*>(unitBytes.value->data()),
+        static_cast<qsizetype>(unitBytes.value->size()))));
+    const std::array<MapArchiveMember, 1> members{{{"war3mapUnits.doo", *unitBytes.value}}};
+    QtProject::EditorProject project; project.projectRoot_ = directory.path().toStdWString();
+    auto workspace = DirectoryWorkspace::Open(project.projectRoot_); QVERIFY(workspace.Succeeded());
+    project.directorySnapshot_ = std::make_unique<DirectoryWorkspace>(std::move(*workspace.value));
+    project.mapDocument_ = std::make_unique<MapDocument>(MapDocument::FromMembers(members));
+    project.mapEdits_ = std::make_unique<MapData::MapDataEditSession>(*project.mapDocument_);
+    QVERIFY(project.mapEdits_->AttachTerrain(std::span<const std::byte>(reinterpret_cast<const std::byte*>(terrain.constData()),
+        static_cast<std::size_t>(terrain.size()))).Succeeded()); project.ResetEditTracking();
+    BackendState state; activeBackend = &state; WorldModule module(project, &modelBackend);
+    auto* page = module.Widget(); state.viewport = module.Viewport(); page->resize(1200, 760); page->show();
+    auto* outliner = page->findChild<QTreeView*>("worldOutliner"); QVERIFY(outliner);
+    auto* model = dynamic_cast<WorldOutlinerModel*>(outliner->model()); QVERIFY(model);
+    const Services::WorldObjectId secondId = MapData::MakePlacementId(MapData::PlacementFile::Units, 1, second);
+    QTRY_VERIFY(FindWorldObject(*model, secondId).isValid()); QTRY_VERIFY(state.frames > 0); outliner->expandAll();
+    auto* x = page->findChild<QDoubleSpinBox*>("worldFieldX"); QVERIFY(x);
+    auto* note = page->findChild<QLabel*>("worldSelectionNote"); QVERIFY(note);
+    auto* renumber = page->findChild<QPushButton*>("worldRenumberPlacements"); QVERIFY(renumber); QVERIFY(!renumber->isVisible());
+    QTest::mouseClick(outliner->viewport(), Qt::LeftButton, {}, outliner->visualRect(model->Find(secondId)).center());
+    QTRY_VERIFY(renumber->isVisible() && renumber->isEnabled()); QVERIFY(!x->isEnabled());
+    QVERIFY(note->text().contains(QStringLiteral("共用一个编号")) && note->text().contains(renumber->text()));
+    renumber->click();
+    QCOMPARE(project.mapDataUndoStack_->count(), 1);
+    QCOMPARE(project.mapEdits_->Snapshot().Units()->units[0].creationId, 7);
+    QCOMPARE(project.mapEdits_->Snapshot().Units()->units[1].creationId, 8);
+    // 选中的还是那一个，这时就能改了。
+    QTRY_VERIFY(x->isEnabled()); QVERIFY(!renumber->isVisible()); QCOMPARE(x->value(), 32.0);
+    x->setFocus(); QTest::keyClick(x, Qt::Key_A, Qt::ControlModifier); QTest::keyClicks(x, "64");
+    QTest::keyClick(x, Qt::Key_Return); QTRY_COMPARE(project.mapDataUndoStack_->count(), 2);
+    QCOMPARE(project.mapEdits_->Snapshot().Units()->units[1].position[0], 64.0f);
+    QCOMPARE(project.mapEdits_->Snapshot().Units()->units[0].position[0], first.position[0]);
+    project.mapDataUndoStack_->undo(); project.mapDataUndoStack_->undo(); QVERIFY(!project.mapEdits_->IsDirty());
+    QTRY_VERIFY(FindWorldObject(*model, secondId).isValid()); outliner->expandAll();
+    QTest::mouseClick(outliner->viewport(), Qt::LeftButton, {}, outliner->visualRect(model->Find(secondId)).center());
+    QTRY_VERIFY(renumber->isVisible()); QVERIFY(!x->isEnabled());
 }
 
 void WorldModuleTests::NavigationTypedBookmarkCodecKeepsAllIdentityBytes() {

@@ -1,4 +1,6 @@
 #include "War3MapCore/Services/PlacementCreation.h"
+#include "War3MapCore/MapData/GeneratedObjectSymbol.h"
+#include "War3MapCore/Script/MapScript.h"
 
 #include <algorithm>
 #include <cmath>
@@ -162,6 +164,22 @@ Result<NewPlacementRecord> PreparePlacementCreation(const PlacementCreateRequest
         } else if (request.hitPointsPercent) value.lifePercent = static_cast<std::uint8_t>(*request.hitPointsPercent);
     }, record);
     return Result<NewPlacementRecord>::Success(std::move(record));
+}
+
+Result<std::size_t> RenumberRepeatedPlacements(MapData::MapDataEditSession& session, const Trigger::TriggerDocument* triggers) {
+    std::set<std::string> names;
+    if (triggers) {
+        for (const auto& argument : triggers->argumentNodes) Script::CollectPlacedNames(argument.value.text, names);
+        for (const auto& trigger : triggers->triggers) Script::CollectPlacedNames(trigger.customText.text, names);
+        Script::CollectPlacedNames(triggers->wct.customCode.text, names);
+    }
+    const auto used = [&names](const MapData::PlacementId& id, std::string_view kind) {
+        const auto name = MapData::GeneratedObjectSymbol(kind, id.rawcode, id.creationId);
+        return name.Succeeded() && name.value && names.contains(*name.value);
+    };
+    return MapData::RenumberRepeatedPlacements(session, [&](const MapData::PlacementId& id) {
+        return id.file == MapData::PlacementFile::Doodads ? used(id, "dest") : used(id, "unit") || used(id, "item");
+    });
 }
 
 } // namespace War3Map::Services

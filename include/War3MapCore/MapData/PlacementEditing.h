@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -59,6 +60,22 @@ using PlacementCreationRecords = std::variant<std::vector<UnitPlacement>, std::v
 inline constexpr std::size_t PlacementBatchMaximumRecords = 100000;
 [[nodiscard]] Result<std::vector<PlacementId>> AddPlacementBatch(MapDataEditSession& session,
     std::span<const UnitPlacement> units, std::span<const DoodadPlacement> doodads);
+
+// 共用一个编号的几件东西。原版编辑器和脚本都按编号认，分不清是哪一件，所以有重复的表只能看。
+struct RepeatedPlacement {
+    std::int32_t creationId = 0;
+    std::vector<PlacementId> rows; // 表里的先后
+};
+[[nodiscard]] std::vector<RepeatedPlacement> FindRepeatedPlacements(const MapDocument& document, PlacementFile file);
+// 单位表或装饰物表已经读全，只差编号重复。
+[[nodiscard]] bool OnlyRepeatedPlacements(const MapMemberState& member);
+// 编辑、检查面板和地形工具遇到这样的表时说同一句话：为什么不能改、怎么解决。
+[[nodiscard]] Status RepeatedPlacementStatus(MapDataKind kind);
+// 每组留下一件，其余换成没用过的编号：两个文件一次提交、一步撤销，返回换了几件。
+// inUse 回答“触发器按名字用到了这一件吗”。同一种东西名字相同，脚本里后创建的那件才是触发器拿到的，所以留最后一件；
+// 种类不同时留被用到的那件，两件以上都被用到就不改，说明是哪个编号。
+[[nodiscard]] Result<std::size_t> RenumberRepeatedPlacements(MapDataEditSession& session,
+    const std::function<bool(const PlacementId&)>& inUse = {});
 
 // 按同一世界坐标偏移复制最多 4096 个单位/物品/装饰物/可破坏物，可跨两个文件。
 // 所有身份、坐标、创建编号及起始位置规则先校验，再一次提交；返回标识与请求顺序一致。

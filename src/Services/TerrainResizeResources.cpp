@@ -4,6 +4,7 @@
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
+#include "War3MapCore/MapData/PlacementEditing.h"
 #include "War3MapCore/MapData/TerrainPathingResources.h"
 #include "War3MapCore/ObjectData/NativeDestructablePathing.h"
 #include "War3MapCore/Text/TextUtil.h"
@@ -143,6 +144,7 @@ Result<TerrainResizeResources> TerrainResizeResources::CaptureInputs(const Membe
         work += amount;
         auto snapshot = Take(session.Snapshot(kSpatialKinds[i], limits.maximumCandidateBytes - bytes + amount * 32));
         const auto& member = snapshot.Member(kSpatialKinds[i]);
+        if (OnlyRepeatedPlacements(member)) Check(RepeatedPlacementStatus(member.kind));
         const bool present = member.state == MapDataState::Ready;
         if ((!present && member.state != MapDataState::Missing) || (present && member.sources.size() != 1))
             Fail("TERRAIN_RESIZE_SPATIAL_LAYOUT", "尺寸调整需要完整唯一的空间成员或明确缺失：" + member.memberName);

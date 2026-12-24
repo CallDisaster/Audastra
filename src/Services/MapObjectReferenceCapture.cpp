@@ -83,10 +83,7 @@ void CapturePlacements(CaptureState& state, const MapDocument& map) {
             "没有预放单位成员；未建立任何预放对象资格。", input.source);
     } else {
         // MapDocument 已证完整布局、仅创建编号重复时，可逐项剔除歧义项；其余Partial不猜测。
-        const bool duplicatesOnly = member.state == MapDataState::Partial && !member.diagnostics.empty()
-            && std::all_of(member.diagnostics.begin(), member.diagnostics.end(), [](const Diagnostic& diagnostic) {
-                return diagnostic.severity != DiagnosticSeverity::Error && diagnostic.code == "MAP_IDENTITY_AMBIGUOUS";
-            });
+        const bool duplicatesOnly = member.OnlyRepeatedIdentity();
         state.Append(member.diagnostics);
         if ((member.state != MapDataState::Ready && !duplicatesOnly) || member.sources.size() != 1 || !map.Units())
             state.Reject("MAP_OBJECT_REFERENCE_MEMBER_UNQUALIFIED", "预放成员来源、结构或布局不唯一，不能授予引用资格。", input.source);

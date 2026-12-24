@@ -545,6 +545,32 @@ void WorldModule::DeletePlacementSelection() {
     if (!project_.mapDataUndoStack_) RefreshPlacements();
 }
 
+void WorldModule::RenumberPlacements() {
+    if (!SelectionBoundToCurrentMap() || MapPicking()) return;
+    const auto selected = selectedPlacements_;
+    const auto changed = Services::RenumberRepeatedPlacements(*project_.mapEdits_, project_.triggerDocument_.get());
+    if (!changed.Succeeded() || !changed.value) {
+        project_.AddDiagnostics(changed.diagnostics);
+        selectionStatus_->setText(tr("不能换编号：%1").arg(WorldDiagnosticText(changed.diagnostics)));
+        return;
+    }
+    if (!*changed.value) return;
+    (void)project_.ObserveMapDataEdit("摆放换成新编号");
+    QtProject::PushMapDataEdit(project_, tr("%1 个摆放换成新编号").arg(*changed.value), "摆放换成新编号");
+    if (!project_.mapDataUndoStack_) RefreshPlacements();
+    // 先后没有变：选中的还是那几个，只是编号可能换了。
+    const auto document = project_.mapEdits_->SharedSnapshot();
+    std::vector<Services::WorldObjectId> ids;
+    for (const auto& id : selected) {
+        if (id.file == MapData::PlacementFile::Units && document->Units() && id.index < document->Units()->units.size())
+            ids.emplace_back(MapData::MakePlacementId(id.file, id.index, document->Units()->units[id.index]));
+        if (id.file == MapData::PlacementFile::Doodads && document->Doodads() && id.index < document->Doodads()->doodads.size())
+            ids.emplace_back(MapData::MakePlacementId(id.file, id.index, document->Doodads()->doodads[id.index]));
+    }
+    (void)SelectObjects(ids, Services::SelectionMode::Replace);
+    selectionStatus_->setText(tr("%1 个摆放换了新编号，现在可以修改").arg(*changed.value));
+}
+
 // ── 摆放 ──
 
 void WorldModule::RefreshPalette() {
