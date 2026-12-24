@@ -36,7 +36,7 @@ namespace War3Map::QtFeedback { class FeedbackClient; class ProgramIssueReporter
 namespace War3Map::QtUpdate { class UpdateClient; struct PreparedUpdate; }
 namespace War3Map::Script { class MapTestLaunchLease; }
 namespace War3Map::Match { struct LocalMatch; struct LocalMatchRequest; }
-namespace War3Map::QtApp { class MatchTestRun; struct MatchTestChoice; }
+namespace War3Map::QtApp { class MatchTestRun; struct MatchTestChoice; struct MatchTestSeats; }
 namespace War3Map::Services { struct MapCreateOptions; class MapTestWorkspaceLease; }
 namespace War3Map::Agent { struct RecoveryPreferences; }
 namespace War3Map::QtProject { class LegacyMapBackupCheck; }
@@ -379,6 +379,7 @@ private:
     QString StartMapTest(bool interactive, bool hiddenDesktop = false, WarVKLiveLinkPreparedTest* prepareOnly = nullptr,
         const War3Map::QtApp::MatchTestChoice* match = nullptr);
     void TestMatch(); // 多开测试
+    [[nodiscard]] War3Map::Result<War3Map::QtApp::MatchTestSeats> MatchSeats();
     [[nodiscard]] War3Map::Match::LocalMatchRequest MatchRequest(const War3Map::QtApp::MatchTestChoice& choice, const std::filesystem::path& gameRoot);
     void FollowMatch(War3Map::Match::LocalMatch match);
     // WarVK 联动（WarVKLiveLinkActions.cpp）：作者按的测试勾了联动时，游戏启动后连上游戏里的 WarVK。

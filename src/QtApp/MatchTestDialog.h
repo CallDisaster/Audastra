@@ -17,8 +17,14 @@ class QRadioButton;
 
 namespace War3Map::QtApp {
 
+struct MatchTestSeats { // 地图里现在有哪些位子
+    Match::Table table;
+    QStringList names; // 地图给它们起的名字，与 table.seats 同序
+};
 struct MatchTestChoice {
     std::vector<Match::SeatChoice> seats;  // 与 Match::Table::seats 同序
+    std::vector<Match::Seat> offered;      // 选的时候有哪些位子
+    std::vector<bool> fixed;               // 上次选的时候，哪几格是地图定成电脑的
     std::size_t main = 0;                  // 哪一格是主窗口
     std::optional<bool> graphicsOnlyMain;  // 只有主窗口带光影；没选过时照窗口的多少来定
     QString screen;                        // 排在哪个屏幕上；空的用编辑器所在的那个

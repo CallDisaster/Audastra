@@ -11,6 +11,7 @@
 #include "Widgets/ObjectCatalogWidgets.h"
 #include "PopupCapture.h"
 #include <QStatusBar>
+#include <QTableWidget>
 #include "Shell/HeaderBar.h"
 #include "Shell/StartupPage.h"
 #include "Dock/DockHost.h"
@@ -19,6 +20,7 @@
 #include "ObjectModule.h"
 #include "SyntheticObjectCatalogFixture.h"
 #include "MapSettingsModule.h"
+#include "MatchTestDialog.h"
 #include "SoundsModule.h"
 #include "TriggerModule.h"
 #include "TriggerLuaScripts.h"
@@ -743,6 +745,7 @@ private slots:
     void IncompleteLuaDraftSurvivesApplyHostRecoveryAndMapGate();
     void HandwrittenLuaReloadStaysAvailableAfterApply();
     void MapDataOnlyChangesProduceAutomaticRecovery();
+    void MatchSeatsFollowTheSettingsBeingEdited();
     void FrozenRecoveryKeepsLaterEditsAndRejectsNewSession();
     void ProjectDirectoryUnicodeBaselineRoundTrip();
     void MapSaveWaitsForRecoveryAndCapturesLaterEdit();
@@ -7527,6 +7530,47 @@ void NativeWorkbenchTests::MapDataOnlyChangesProduceAutomaticRecovery() {
     QVERIFY(restored.project_->mapEdits_ && restored.project_->mapEdits_->Snapshot().Settings());
     QCOMPARE(restored.project_->mapEdits_->Snapshot().Settings()->mapName, QStringLiteral("仅地图数据也应恢复").toUtf8().toStdString());
     QVERIFY(restored.project_->mapEdits_->IsDirty()); QCOMPARE(ReadFile(source), original);
+}
+
+// 多开测试选位子：改了玩家设置、没应用也没保存，看到的就是改过的，和保存时要写出的一样。
+void NativeWorkbenchTests::MatchSeatsFollowTheSettingsBeingEdited() {
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    const auto source = NativePath(fixture.filePath("seats.w3x"));
+    auto settings = War3Map::MapData::MapSettings::Parse(MapDataFixtures::FullMapSettingsV25().bytes); QVERIFY(settings.Succeeded());
+    settings.value->players.resize(2);
+    for (int i = 0; i < 2; ++i) {
+        auto& player = settings.value->players[static_cast<std::size_t>(i)];
+        player.number = i; player.controller = 2; player.name = i ? "Second" : "First"; // 都是电脑
+    }
+    const auto encoded = settings.value->Serialize(); QVERIFY(encoded.Succeeded());
+    const std::vector<War3Map::MapArchiveMember> members{{"war3map.w3i", *encoded.value}};
+    QVERIFY(War3Map::WriteVerifiedArchive(source, members).Succeeded());
+    const auto original = ReadFile(source);
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    QCOMPARE(window.MatchSeats().diagnostics.front().code, std::string("MATCH_NO_MAP"));
+    QVERIFY(window.OpenMapArchivePath(source));
+    QCOMPARE(window.MatchSeats().diagnostics.front().code, std::string("MATCH_NO_SEAT"));
+    const auto controller = [&](int player, const QString& value) {
+        window.settingsModule_->Widget()->findChild<QTableWidget*>("mapSettingsPlayers")->item(player, 2)->setText(value);
+        QVERIFY(window.settingsModule_->HasPendingDraft());
+    };
+    controller(1, QStringLiteral("1"));
+    const auto one = window.MatchSeats(); QVERIFY(one.Succeeded());
+    QCOMPARE(one.value->table.seats.size(), std::size_t{2});
+    QVERIFY(one.value->table.seats[0].computer && !one.value->table.seats[1].computer);
+    QCOMPARE(one.value->names, QStringList({"First", "Second"}));
+    QVERIFY(!window.settingsModule_->HasPendingDraft() && window.project_->HasUnsavedMapChanges());
+    controller(0, QStringLiteral("1"));
+    const auto two = window.MatchSeats(); QVERIFY(two.Succeeded() && !two.value->table.seats[0].computer);
+    const auto edits = window.project_->mapEdits_->Replacements(); QCOMPARE(edits.size(), std::size_t{1});
+    QVERIFY(War3Map::Match::SeatsOf(*War3Map::MapData::MapSettings::Parse(edits[0].data).value).seats == two.value->table.seats);
+    // 没填对的先不开。
+    window.settingsModule_->Widget()->findChild<QTableWidget*>("mapSettingsPlayers")->item(0, 5)->setText(QStringLiteral("x"));
+    QCOMPARE(window.MatchSeats().diagnostics.front().code, std::string("MATCH_SETTINGS_DRAFT"));
+    QVERIFY(window.CurrentModule() == "map-settings");
+    window.settingsModule_->DiscardDraft();
+    QVERIFY(window.MatchSeats().Succeeded());
+    QCOMPARE(ReadFile(source), original);
 }
 
 void NativeWorkbenchTests::RecoveryPolicyCadenceDisableAndActualTimeoutKeepOriginalMap() {

@@ -23,7 +23,11 @@ MatchTestDialog::MatchTestDialog(const Match::Table& table, const QStringList& n
     : QDialog(parent), graphicsOnlyMain_(last.graphicsOnlyMain), spare_(Match::ReadSpareMemory()), mapBytes_(mapBytes) {
     setObjectName(QStringLiteral("matchTestDialog"));
     setWindowTitle(tr("多开测试"));
-    const auto seats = Match::Fits(table, last.seats) ? last.seats : Match::UsualChoices(table, 2);
+    const bool fits = Match::Fits(table, last.seats);
+    auto seats = fits ? last.seats : Match::UsualChoices(table, 2);
+    // 上次是地图定成电脑的、现在能坐人了：那一格不是作者选的，开个窗口。
+    for (std::size_t i = 0; fits && i < (std::min)(seats.size(), last.fixed.size()); ++i)
+        if (last.fixed[i] && !table.seats[i].computer) seats[i] = {Match::SeatUse::Window};
     auto* layout = new QVBoxLayout(this);
     auto* grid = new QGridLayout;
     grid->setHorizontalSpacing(12);

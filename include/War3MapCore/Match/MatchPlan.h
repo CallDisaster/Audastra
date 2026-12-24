@@ -62,6 +62,7 @@ struct LocalMatchRequest {
     std::string gamePath;            // 它在游戏目录里的位置，例如 Maps\Audastra\1234\test.w3x
     std::filesystem::path gameRoot;
     std::vector<SeatChoice> choices; // 与 Table::seats 同序
+    std::vector<Seat> offered;       // 选的时候看到的位子；测试副本里的和它不一样就不开局，免得坐到别人的位子上。空的不核对
     std::size_t main = 0;            // 哪一格是主窗口：有声音，一直在最前，用作者自己的名字。不是窗口时用第一个窗口
     std::string author;              // 作者的名字
     std::vector<Area> areas;         // 每个窗口放在哪里，按座位的先后；少了的由游戏自己定

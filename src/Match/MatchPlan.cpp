@@ -186,7 +186,7 @@ Result<LocalMatch> OpenLocalMatch(const LocalMatchRequest& request) {
     auto map = ReadMatchMap(request.map, request.gameRoot);
     if (!map.Succeeded()) return {std::nullopt, std::move(map.diagnostics)};
     auto table = std::move(map.value->table);
-    if (!Fits(table, request.choices))
+    if (!Fits(table, request.choices) || (!request.offered.empty() && request.offered != table.seats))
         return Result<LocalMatch>::Failure("Map.Match", "MATCH_SEATS_CHANGED", "地图的玩家设置和刚才选座位时不一样了，请重新选一次。");
     LocalMatch match;
     MatchServer::Setup setup;

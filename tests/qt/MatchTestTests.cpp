@@ -77,6 +77,13 @@ private slots:
         other.seats[1].computer = true; // 这张图的二号是电脑，上次的对不上
         MatchTestDialog different(other, {}, last, false);
         QCOMPARE(Match::WriteChoices(different.Choice().seats), std::string("w,c1,w,-,c2"));
+        auto freed = Example();
+        freed.seats[4].computer = false;
+        MatchTestDialog chosen(freed, {}, last, false); // 自己选的电脑
+        QCOMPARE(Match::WriteChoices(chosen.Choice().seats), std::string("-,w:o,c1,w,c0"));
+        last.fixed = {false, false, false, false, true}; // 地图定成的电脑，现在能坐人了
+        MatchTestDialog opened(freed, {}, last, false);
+        QCOMPARE(Match::WriteChoices(opened.Choice().seats), std::string("-,w:o,c1,w,w"));
     }
     void lightingFollowsTheNumberOfWindows() {
         MatchTestDialog dialog(Example(), {}, {}, true);
