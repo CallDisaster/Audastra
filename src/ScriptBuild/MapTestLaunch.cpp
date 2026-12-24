@@ -54,9 +54,24 @@ struct MapTestLaunchLease::Impl {
     FILETIME launcherCreated{};
     bool launcherGameIdentity = false;
     std::atomic<std::uint32_t> inputSequence{0};
-    struct Child { HANDLE handle; DWORD id; FILETIME created; bool gameIdentity = false; bool exited = false; DWORD exitCode = STILL_ACTIVE; bool exitKnown = false; };
+    std::string launcherProgram;
+    struct Child {
+        HANDLE handle; DWORD id; FILETIME created;
+        bool gameIdentity = false, exited = false; DWORD exitCode = STILL_ACTIVE; bool exitKnown = false;
+        std::string program;
+    };
     std::vector<Child> children;
     std::thread monitor;
+    static std::string ProgramName(HANDLE handle) {
+        std::vector<wchar_t> text(32768); DWORD length = static_cast<DWORD>(text.size());
+        return QueryFullProcessImageNameW(handle, 0, text.data(), &length)
+            ? IO::PathUtf8(std::filesystem::path(std::wstring_view(text.data(), length)).filename()) : std::string();
+    }
+    // 本次启动以后写下的才算；文件时间和 FILETIME 用同一个起点和刻度。
+    std::optional<GameCrashReport> Crash() const {
+        const auto started = static_cast<std::int64_t>((static_cast<std::uint64_t>(launcherCreated.dwHighDateTime) << 32) | launcherCreated.dwLowDateTime);
+        return FindGameCrashReport(gameImage.parent_path(), std::filesystem::file_time_type(std::filesystem::file_time_type::duration(started)));
+    }
     static bool ImageMatches(HANDLE handle, const std::filesystem::path& expected) noexcept {
         std::array<wchar_t, 32768> text{}; DWORD length = static_cast<DWORD>(text.size());
         return !expected.empty() && QueryFullProcessImageNameW(handle, 0, text.data(), &length)
@@ -144,8 +159,9 @@ struct MapTestLaunchLease::Impl {
                     && child.created.dwHighDateTime == created.dwHighDateTime) duplicate = true;
                 // 消息延迟/PID复用不能把两个过去身份折成一个新句柄。
                 if (duplicate) { CloseHandle(handle); uncertain.store(true); continue; }
-                const bool gameIdentity = CompareFileTime(&created, &launcherCreated) >= 0 && ImageMatches(handle, gameImage);
-                try { children.push_back({handle, id, created, gameIdentity, false}); }
+                Child child{handle, id, created};
+                child.gameIdentity = CompareFileTime(&created, &launcherCreated) >= 0 && ImageMatches(handle, gameImage);
+                try { child.program = ProgramName(handle); children.push_back(std::move(child)); }
                 catch (...) { CloseHandle(handle); throw; }
             }
         } catch (...) { uncertain.store(true); }
@@ -413,14 +429,21 @@ std::vector<MapTestProcessExit> MapTestLaunchLease::ProcessExits() const {
 #ifdef _WIN32
     if (!impl_) return result;
     std::lock_guard stateLock(impl_->lifecycle); std::lock_guard lock(impl_->mutex);
-    result.push_back({impl_->launcherId.load(), impl_->exitCode, true, impl_->launcherGameIdentity, impl_->finished});
+    result.push_back({impl_->launcherId.load(), impl_->exitCode, true, impl_->launcherGameIdentity, impl_->finished, impl_->launcherProgram});
     for (const auto& child : impl_->children) {
         DWORD code = child.exitCode;
         const bool known = child.handle ? WaitForSingleObject(child.handle, 0) == WAIT_OBJECT_0 && GetExitCodeProcess(child.handle, &code) : child.exitKnown;
-        result.push_back({child.id, code, false, child.gameIdentity, known});
+        result.push_back({child.id, code, false, child.gameIdentity, known, child.program});
     }
 #endif
     return result;
+}
+
+std::optional<GameCrashReport> MapTestLaunchLease::CrashReport() const {
+#ifdef _WIN32
+    if (impl_ && !IsActive()) return impl_->Crash();
+#endif
+    return std::nullopt;
 }
 
 Result<MapTestRetainedSnapshot> MapTestLaunchLease::InspectRetainedState() const {
@@ -536,8 +559,10 @@ Status MapTestLaunchLease::Cleanup() {
     for (auto handle : impl_->protectedFiles) CloseHandle(handle);
     impl_->protectedFiles.clear();
     impl_->cleaned = true;
-    if (impl_->exitCode != 0) {
+    const auto crash = impl_->Crash();
+    if (impl_->exitCode != 0 || crash) {
         std::string detail = "游戏测试进程已退出（代码=" + std::to_string(impl_->exitCode) + "）。";
+        if (crash) detail = "游戏出错退出了：" + crash->Summary() + "（代码=" + std::to_string(impl_->exitCode) + "）。游戏自己的出错报告：" + IO::GenericPathUtf8(crash->file);
         if (!impl_->receipt.empty()) {
             const auto sha = Sha256File(impl_->receipt);
             const auto bytes = sha.Succeeded() ? ReadVerifiedFile(impl_->receipt, *sha.value, 256 * 1024)
@@ -884,6 +909,7 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
     if (!IsProcessInJob(process.hProcess, rawState->job, &inJob) || !inJob)
         return abort("MAP_TEST_LAUNCH_JOB_ASSIGN", "独立启动器的Job归属复核失败，已停止尚未恢复的启动器");
     rawState->launcherGameIdentity = MapTestLaunchLease::Impl::ImageMatches(process.hProcess, rawState->gameImage);
+    rawState->launcherProgram = MapTestLaunchLease::Impl::ProgramName(process.hProcess);
     // 使用CreateProcess的原launcher句柄，绝不按PID重开过去身份。
     HANDLE launcherJobKeeper = nullptr;
     if (!DuplicateHandle(GetCurrentProcess(), rawState->job, process.hProcess, &launcherJobKeeper, 0, FALSE, DUPLICATE_SAME_ACCESS))

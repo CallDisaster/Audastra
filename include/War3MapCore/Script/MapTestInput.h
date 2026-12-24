@@ -23,6 +23,7 @@ struct MapTestInputReceipt {
 struct MapTestProcessExit {
     std::uint32_t processId = 0, exitCode = 0;
     bool launcher = false, game = false, known = false;
+    std::string program; // 程序文件名，不含路径
 };
 struct MapTestNormalExitStep {
     double delaySeconds = 0;

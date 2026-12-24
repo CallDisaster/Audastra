@@ -125,6 +125,12 @@ target_compile_definitions(war3-map-test-copy-registry-tests PRIVATE NOMINMAX UN
 target_compile_options(war3-map-test-copy-registry-tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME core-map-test-copy-registry COMMAND war3-map-test-copy-registry-tests)
 
+add_executable(war3-map-game-crash-report-tests services/GameCrashReportTests.cpp)
+target_link_libraries(war3-map-game-crash-report-tests PRIVATE War3MapEditor::ScriptBuild)
+target_compile_definitions(war3-map-game-crash-report-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_options(war3-map-game-crash-report-tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME services-game-crash-report COMMAND war3-map-game-crash-report-tests)
+
 add_executable(war3-map-game-ui-tests GameUiTests.cpp)
 target_link_libraries(war3-map-game-ui-tests PRIVATE War3MapEditor::GameUi)
 target_compile_definitions(war3-map-game-ui-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)

@@ -423,9 +423,12 @@ int RunMapTest(int argc, wchar_t** argv) {
     bool exitKnown = false, gameExitZero = true;
     if (receipt.lease) for (const auto& process : receipt.lease->ProcessExits()) {
         std::cout << "process_exit=" << nlohmann::json{{"pid",process.processId},{"launcher",process.launcher},{"game",process.game},
-            {"known",process.known},{"exit_code",process.exitCode}}.dump() << std::endl;
+            {"known",process.known},{"exit_code",process.exitCode},{"program",process.program}}.dump() << std::endl;
         if (process.game) { exitKnown = true; gameExitZero &= process.known && process.exitCode == 0; }
     }
+    if (const auto crash = receipt.lease ? receipt.lease->CrashReport() : std::nullopt)
+        std::cout << "game_crash=" << nlohmann::json{{"report",War3Map::IO::GenericPathUtf8(crash->file)},{"reasons",crash->reasons},
+            {"stack",crash->stack}}.dump() << std::endl;
     const auto cleaned = receipt.lease ? receipt.lease->Cleanup() : War3Map::Status::Ok();
     Print(cleaned.diagnostics);
     auto files = (*workspace.value)->Cleanup(true);

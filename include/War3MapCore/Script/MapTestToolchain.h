@@ -2,10 +2,12 @@
 
 #include "War3MapCore/Services/MapTestService.h"
 #include "War3MapCore/Services/RuntimeTestSession.h"
+#include "War3MapCore/Script/GameCrashReport.h"
 #include "War3MapCore/Script/MapTestInput.h"
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace War3Map::Services { class LuaTestMailboxSession; }
@@ -63,6 +65,8 @@ public:
     // Complete只代表目标队列投递成功和虚拟状态完成；业务效果须另核截图/运行库回执。
     [[nodiscard]] Result<MapTestInputReceipt> SendTestInput(const MapTestInput& input) const;
     [[nodiscard]] std::vector<MapTestProcessExit> ProcessExits() const;
+    // 游戏在本次测试期间自己写下的出错报告；还在运行或没有报告时为空。
+    [[nodiscard]] std::optional<GameCrashReport> CrashReport() const;
     // 只读取本Job进程/窗口与冻结副本路径；未知游戏内部界面由截图佐证，不猜测菜单状态。
     [[nodiscard]] Result<MapTestRetainedSnapshot> InspectRetainedState() const;
     // 让本次测试的 1.27a 游戏用自己的截图功能存一张画面（取自游戏后台缓冲，屏幕关闭、锁屏、

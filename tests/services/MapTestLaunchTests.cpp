@@ -115,6 +115,8 @@ int wmain(int argc, wchar_t** argv) {
         const auto firstExits = first.value->lease->ProcessExits();
         Require(firstExits.size()==2 && firstExits[0].launcher && firstExits[0].known && firstExits[0].exitCode==0
             && firstExits[1].known && firstExits[1].exitCode==0, "original parent/child natural exit codes retained after handle closure");
+        Require(firstExits[0].program == "fakeWarcraftConsole.exe" && firstExits[1].program == firstExits[0].program, "every process is recorded with its file name");
+        Require(!first.value->lease->CrashReport(), "a normal exit has no crash report");
         Require(std::filesystem::exists(firstMarker), "child completed naturally");
         Success(first.value->lease->Cleanup(), "safe short map cleanup after complete actual Job terminal");
         Require(!std::filesystem::exists(plan.gameMapCopy.parent_path()), "only first owned task directory removed");
@@ -158,6 +160,19 @@ int wmain(int argc, wchar_t** argv) {
         Require(std::filesystem::exists(retainedCopy), "new successful task does not delete old unknown-lifecycle files");
         Require(!std::filesystem::exists(plan.gameMapCopy.parent_path()), "new task only removes its own short game directory");
         Require(Hash(plan.testMap) == plan.testMapSha256 && Hash(helper) == plan.executableSha256, "source and executable identity remain unchanged");
+        // 游戏自己留下出错报告时，退出码是 0 也算出错退出，并说出错在哪里；后面几局不再算这一份。
+        std::filesystem::create_directory(plan.workingDirectory / "Errors");
+        plan.gameMapCopy = task("crashed");
+        plan.arguments = {L"--parent", (temp.root / "crashed-ended").wstring(), L"600"};
+        auto crashed = Script::detail::LaunchVerifiedMapTestPlan(plan); Success(crashed, "fixture which leaves a crash report");
+        Sleep(100); // 文件时间比进程的启动时间粗，紧接着写会显得早几毫秒
+        WriteNew(plan.workingDirectory / "Errors/2026-01-02 03.04.05 Crash.txt",
+            "This application has encountered a critical error:\r\nException:\t0xC0000005 (ACCESS_VIOLATION) at 0023:6F001234\r\n---\r\n");
+        Require(!crashed.value->lease->CrashReport(), "no report while the game is still running");
+        WaitTerminal(crashed.value->lease);
+        const auto crashCleanup = crashed.value->lease->Cleanup();
+        Require(Code(crashCleanup, "MAP_TEST_PROCESS_EXIT") && crashCleanup.diagnostics.back().message.find("0xC0000005 (ACCESS_VIOLATION)") != std::string::npos
+            && !std::filesystem::exists(plan.gameMapCopy.parent_path()), "a crash is reported with its reason and the copy is still removed");
         plan.gameMapCopy = task("fast");
         plan.arguments = {L"--parent", (temp.root / "fast-ended").wstring(), L"0"};
         auto fast = Script::detail::LaunchVerifiedMapTestPlan(plan); Success(fast, "very fast child fixture launch");

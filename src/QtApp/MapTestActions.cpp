@@ -25,6 +25,7 @@
 #include <QDir>
 #include <QAction>
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QMessageBox>
@@ -490,8 +491,10 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     cleanup->setInterval(2000);
     const auto lease = mapTestLease_;
     const auto files = *workspace.value;
+    const bool fullscreen = display.windowMode == Services::MapTestWindowMode::Fullscreen;
+    QElapsedTimer running; running.start();
     connect(cleanup, &QTimer::timeout, this, [this, cleanup, lease, files, interactive, runName, copyRegistry, registerCopies, gameMapCopy,
-        registeredProcesses] {
+        registeredProcesses, fullscreen, running] {
         if (lease && lease->IsActive()) {
             // 启动器随后才起游戏进程：进程换了就补记，免得编辑器先关掉以后，下次启动把还在玩的那局的副本当成没人用。
             if (auto ids = lease->ProcessIds(); !ids.empty() && ids != *registeredProcesses) {
@@ -511,9 +514,10 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
                 if (lease) {
                     std::string exits;
                     for (const auto& process : lease->ProcessExits())
-                        exits += "\n进程 " + std::to_string(process.processId) + (process.game ? "（游戏）" : process.launcher ? "（启动器）" : "")
+                        exits += "\n进程 " + std::to_string(process.processId) + (process.game ? " 游戏 " : process.launcher ? " 启动器 " : " ") + process.program
                             + (process.known ? "，退出码 " + std::to_string(process.exitCode) : std::string("，退出码未知"));
                     War3Map::RunLog::Info("测试", "游戏已结束" + (exits.empty() ? std::string("（没有进程退出记录）") : exits));
+                    if (const auto crash = lease->CrashReport()) War3Map::RunLog::Warning("测试", "游戏自己的出错报告：" + crash->Lines());
                     if (const auto state = lease->InspectRetainedState(); state.Succeeded() && !state.value->launcherReceipt.empty()) {
                         if (const auto receipt = War3Map::IO::ReadFileBytes(state.value->launcherReceipt, 256 * 1024); receipt.Succeeded())
                             War3Map::RunLog::Info("测试", "启动器回执：" + std::string(reinterpret_cast<const char*>(receipt.value->data()), receipt.value->size()));
@@ -535,11 +539,14 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
                     "测试副本清理未能完成，未确认的文件已保留。");
             }
         });
-        connect(worker, &QThread::finished, this, [this, result, interactive] {
+        // 全屏一启动就退出，多半是显卡或系统不接受游戏要的显示模式。
+        const auto advice = fullscreen && running.elapsed() < 30000
+            ? tr("\n\n全屏打不开时，可以在“设置 → 地图测试”把窗口方式改成“窗口化”或“无边框窗口化”。") : QString();
+        connect(worker, &QThread::finished, this, [this, result, interactive, advice] {
             project_->AddDiagnostics(result->diagnostics);
             if (interactive) for (const auto& diagnostic : result->diagnostics) {
                 if (diagnostic.code == "MAP_TEST_PROCESS_EXIT") {
-                    QMessageBox::warning(this, tr("地图测试已退出"), QString::fromStdString(diagnostic.message));
+                    QMessageBox::warning(this, tr("地图测试已退出"), QString::fromStdString(diagnostic.message) + advice);
                     break;
                 }
             }
