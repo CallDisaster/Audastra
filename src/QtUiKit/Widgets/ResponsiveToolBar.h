@@ -12,7 +12,7 @@ class QToolButton;
 
 namespace War3Map::UiKit {
 
-// 共用命令条：先收起有图标按钮的文字，再按优先级收入更多菜单，最后收起搜索框。
+// 共用命令条：放不下时先收起有图标按钮的文字（按优先级一档一档收，同一档一起），再按优先级收入更多菜单，最后收起搜索框。
 // QAction原样复用；旧按钮的菜单入口只调用原按钮，不另建编辑或撤销路径。
 class ResponsiveToolBar final : public QFrame {
     Q_OBJECT

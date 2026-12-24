@@ -97,6 +97,8 @@ struct ResponsiveToolBar::Entry {
     std::vector<ButtonState> buttons;
     SearchSlot* search = nullptr;
     int fullWidth = 0;
+    int compactWidth = 0; // 收起文字后的宽度
+    bool compact = false;
     int priority = 0;
     bool wanted = true;
     bool overflow = false;
@@ -217,21 +219,39 @@ void ResponsiveToolBar::Refresh() {
     if (measure_) {
         preferredWidth_ = margins.left() + margins.right();
         for (auto& entry : entries_) if (entry->widget) {
-            for (auto& state : entry->buttons) SetCompact(state, false);
+            const auto wide = [&entry](bool compact) {
+                for (auto& state : entry->buttons) SetCompact(state, compact);
+                if (entry->widget->layout()) entry->widget->layout()->invalidate();
+                return std::max(entry->widget->sizeHint().width(), entry->widget->minimumSizeHint().width());
+            };
             if (entry->search) entry->search->SetMode(0);
-            if (entry->widget->layout()) entry->widget->layout()->invalidate();
-            entry->fullWidth = std::max({entry->widget->sizeHint().width(), entry->widget->minimumSizeHint().width(), entry->widget->minimumWidth()});
+            if (!entry->buttons.empty()) entry->compactWidth = wide(true);
+            entry->fullWidth = std::max(wide(false), entry->widget->minimumWidth());
             if (entry->wanted) preferredWidth_ += entry->fullWidth + row_->spacing();
         }
         measure_ = false;
     }
-    const bool compact = preferredWidth_ - margins.left() - margins.right() > available;
+    std::vector<Entry*> candidates;
+    for (auto& entry : entries_) if (entry->wanted && !entry->buttons.empty()) candidates.push_back(entry.get());
+    std::stable_sort(candidates.begin(), candidates.end(), [](const auto* left, const auto* right) { return left->priority > right->priority; });
+    const bool tight = preferredWidth_ - margins.left() - margins.right() > available;
+    int needed = 0;
+    for (auto& entry : entries_) {
+        entry->compact = false;
+        if (entry->widget && entry->wanted && !(tight && entry->separator)) needed += entry->fullWidth + row_->spacing();
+    }
+    // 放不下时先收文字，从优先级最低的一档收起，收到放得下为止；同一档一起收，不会一半有字一半没有。
+    for (auto it = candidates.rbegin(); it != candidates.rend() && needed - row_->spacing() > available;)
+        for (const int tier = (*it)->priority; it != candidates.rend() && (*it)->priority == tier; ++it) {
+            (*it)->compact = true;
+            needed -= (*it)->fullWidth - (*it)->compactWidth;
+        }
     for (auto& entry : entries_) if (entry->widget) {
         entry->overflow = false;
         if (!entry->search && !entry->separator) entry->widget->setMinimumWidth(0);
-        for (auto& state : entry->buttons) SetCompact(state, compact);
+        for (auto& state : entry->buttons) SetCompact(state, entry->compact);
         if (entry->search) entry->search->SetMode(0);
-        entry->widget->setVisible(entry->wanted && !(compact && entry->separator));
+        entry->widget->setVisible(entry->wanted && !(tight && entry->separator));
         if (entry->widget->layout()) entry->widget->layout()->invalidate();
     }
     auto required = [this] {
@@ -244,9 +264,6 @@ void ResponsiveToolBar::Refresh() {
         }
         return result + std::max(0, count - 1) * row_->spacing();
     };
-    std::vector<Entry*> candidates;
-    for (auto& entry : entries_) if (entry->wanted && !entry->buttons.empty()) candidates.push_back(entry.get());
-    std::stable_sort(candidates.begin(), candidates.end(), [](const auto* left, const auto* right) { return left->priority > right->priority; });
     auto collapse = [&](bool lowOnly) {
         for (auto it = candidates.rbegin(); it != candidates.rend() && required() > available; ++it) {
             auto* entry = *it;

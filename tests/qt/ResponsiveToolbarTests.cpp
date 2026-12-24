@@ -62,6 +62,7 @@ private slots:
     void HeaderWidths_data();
     void HeaderWidths();
     void OverflowRetainsCommandsAndState();
+    void TextsGiveWayByPriority();
     void SearchExpansionPreservesInput();
     void SplitButtonStates_data();
     void SplitButtonStates();
@@ -160,6 +161,39 @@ void ResponsiveToolbarTests::OverflowRetainsCommandsAndState() {
     QVERIFY(!button->isHidden()); QVERIFY(!legacy->isHidden());
     QCOMPARE(legacy->text(), QStringLiteral("显示原始字段"));
     CheckChildren(toolbar);
+}
+
+// 变窄时按优先级一档一档收文字，常用的名字留到最后；写明要留字的一直留着。
+void ResponsiveToolbarTests::TextsGiveWayByPriority() {
+    UiKit::ResponsiveToolBar toolbar;
+    const auto add = [&](const QString& text, int priority) {
+        auto* button = new QPushButton(UiKit::SvgIcon("lucide/file"), text); toolbar.AddWidget(button, priority); return button;
+    };
+    auto* tool = add(QStringLiteral("常用工具"), 100);
+    auto* named = add(QStringLiteral("新建区域"), 100); named->setProperty("toolbarKeepText", true);
+    auto* panel = add(QStringLiteral("场景目录"), 40);
+    auto* play = add(QStringLiteral("播放"), 0);
+    auto* pause = add(QStringLiteral("暂停"), 0);
+    toolbar.resize(1200, 44); toolbar.show(); QTest::qWait(20); toolbar.Refresh();
+    const QList<QPushButton*> buttons{tool, named, panel, play, pause};
+    const auto texts = [&] {
+        QStringList result;
+        for (const auto* button : buttons) if (!button->text().isEmpty()) result << button->text();
+        return result;
+    };
+    QList<QStringList> seen{texts()};
+    QCOMPARE(seen.front().size(), buttons.size());
+    for (int width = toolbar.sizeHint().width(); width > 60; width -= 4) {
+        toolbar.resize(width, 44); toolbar.Refresh();
+        if (texts() != seen.back()) seen << texts();
+        CheckChildren(toolbar);
+        if (seen.back().size() == 1) break;
+    }
+    QCOMPARE(seen, (QList<QStringList>{{"常用工具", "新建区域", "场景目录", "播放", "暂停"},
+        {"常用工具", "新建区域", "场景目录"}, {"常用工具", "新建区域"}, {"新建区域"}}));
+    for (const auto* button : buttons) QVERIFY(!button->isHidden()); // 只是收了字，按钮都还在
+    toolbar.resize(1200, 44); toolbar.Refresh();
+    QCOMPARE(texts(), seen.front());
 }
 
 void ResponsiveToolbarTests::SearchExpansionPreservesInput() {
