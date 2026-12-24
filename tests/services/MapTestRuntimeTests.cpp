@@ -290,6 +290,10 @@ void ExternalDependencyCatalog() {
     Require(missing.diagnostics.front().message.find("MissingAlpha") != std::string::npos &&
         missing.diagnostics.front().message.find("MissingBeta") != std::string::npos,
         "all missing names appear in the diagnostic");
+    const auto many = Services::MissingNatives({"MissingA", "MissingB", "MissingC", "MissingD", "MissingE"});
+    Require(many.size() == 2 && many[0].message == "本图需要 MissingA、MissingB、MissingC 等 5 个函数，外部依赖目录里没有可用文件提供这些接口。" &&
+        many[1].severity == DiagnosticSeverity::Info && many[1].message == "缺的 5 个函数：MissingA、MissingB、MissingC、MissingD、MissingE。",
+        "a long list of missing names stays out of the sentence that says what to do");
 
     auto map = fixture.Artifact({{"war3map.j", Bytes(Script("call AudastraFixtureAdd(1)",
         "native AudastraFixtureAdd takes integer i returns integer\n"))}, {"scripts/original.dll", Pe(true, true)},

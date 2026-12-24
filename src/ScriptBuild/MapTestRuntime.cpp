@@ -998,19 +998,15 @@ Result<Services::MapTestLaunchPlan> BuildIndependentMapTestLaunchPlan(const Serv
             std::string message;
             auto primaryCode = std::string(code);
             if (remainingRequired) {
-                if (!providerIssues.empty()) {
-                    primaryCode = providerIssues.front().code;
-                    message = std::move(providerIssues.front().message);
-                } else {
-                    std::string names;
-                    for (const auto& [name, signature] : needed) {
-                        if (names.size() >= 4096) { names += "等"; break; }
-                        if (!names.empty()) names += "、";
-                        names += name;
-                    }
-                    message = "本图需要 " + names + "，外部依赖目录里没有可用文件提供这些接口。";
-                    if (directoryUnavailable) primaryCode = "EXTERNAL_DEPENDENCY_DIRECTORY";
+                if (providerIssues.empty()) {
+                    std::vector<std::string> names;
+                    for (const auto& [name, signature] : needed) names.push_back(name);
+                    providerIssues = Services::MissingNatives(names);
+                    providerIssues.front().code = directoryUnavailable ? "EXTERNAL_DEPENDENCY_DIRECTORY" : code;
                 }
+                primaryCode = providerIssues.front().code;
+                message = std::move(providerIssues.front().message);
+                notes.insert(notes.begin(), providerIssues.begin() + 1, providerIssues.end());
                 if (!wantsYdweLua) message += " 请将带 provider.json 的兼容提供者放入外部依赖目录，或";
                 else message += " 请";
             } else {

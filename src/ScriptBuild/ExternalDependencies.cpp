@@ -377,6 +377,21 @@ Result<ExternalDependenciesStatus> QueryExternalDependencies(const fs::path& inp
     }
 }
 
+std::vector<Diagnostic> MissingNatives(const std::vector<std::string>& names) {
+    constexpr std::size_t kShown = 3;
+    const auto list = [&](std::size_t most) {
+        std::string text;
+        for (std::size_t i = 0; i < std::min(most, names.size()); ++i) text.append(i ? "、" : "").append(names[i]);
+        return text;
+    };
+    const auto count = std::to_string(names.size()) + " 个函数";
+    const bool many = names.size() > kShown;
+    std::vector<Diagnostic> said{{DiagnosticSeverity::Error, "Map.Test.ExternalDependencies", "EXTERNAL_DEPENDENCY_NATIVE_MISSING",
+        "本图需要 " + list(kShown) + (many ? " 等 " + count : std::string()) + "，外部依赖目录里没有可用文件提供这些接口。"}};
+    if (many) said.push_back({DiagnosticSeverity::Info, "Map.Test.ExternalDependencies", "EXTERNAL_DEPENDENCY_NATIVE_LIST", "缺的 " + count + "：" + list(names.size()) + "。"});
+    return said;
+}
+
 Result<std::vector<ExternalDependencyFile>> SelectExternalDependencyFiles(
     const ExternalDependenciesStatus& status, const ExternalNativeRequirements& requirements) {
     using R = std::vector<ExternalDependencyFile>;
@@ -401,16 +416,7 @@ Result<std::vector<ExternalDependencyFile>> SelectExternalDependencyFiles(
         if (match) chosen.insert(*match);
         else missing.push_back(name);
     }
-    if (!missing.empty()) {
-        std::string names;
-        for (const auto& name : missing) {
-            if (names.size() >= 4096) { names += "等"; break; }
-            if (!names.empty()) names += "、";
-            names += name;
-        }
-        return Fail<R>("EXTERNAL_DEPENDENCY_NATIVE_MISSING",
-            "本图需要 " + names + "，外部依赖目录里没有可用文件提供这些接口。");
-    }
+    if (!missing.empty()) return {std::nullopt, MissingNatives(missing)};
     R selected;
     std::set<std::string> modules, natives;
     for (const auto index : chosen) for (const auto& file : status.providers[index].files) {

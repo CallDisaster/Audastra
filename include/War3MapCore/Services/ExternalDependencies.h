@@ -60,6 +60,8 @@ using ExternalNativeRequirements = std::map<std::string, std::string, std::less<
 // 空签名表示只能从脚本取得名字。每个完整提供者按声明顺序载入。
 [[nodiscard]] Result<std::vector<ExternalDependencyFile>> SelectExternalDependencyFiles(
     const ExternalDependenciesStatus& status, const ExternalNativeRequirements& requirements);
+// 缺扩展函数时怎么说：第一条是错误，只写前几个名字，后面还要接该怎么办；缺得多时再跟一条列全的。
+[[nodiscard]] std::vector<Diagnostic> MissingNatives(const std::vector<std::string>& names);
 [[nodiscard]] std::string ExternalDependenciesJson(const ExternalDependenciesStatus& status);
 
 } // namespace War3Map::Services
