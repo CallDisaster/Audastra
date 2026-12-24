@@ -677,6 +677,49 @@ int CompareWithYdwe(const Folder& folder, const std::filesystem::path& game, con
     return failed ? 1 : 0;
 }
 
+// 自带战役图的单位表是第 1 版，有的字段末尾那四字节既不是零，也不是物体编号。改了触发器照样能保存，单位表一个字节不变。
+void UnitTablesWithUnknownMarkersAreCarried(const Folder& folder) {
+    const auto game = WriteGame(folder.Path() / "marker-game");
+    const auto catalog = Take(Trigger::UiCatalog::Load(game));
+    const auto triggers = Triggers(catalog);
+    const auto pair = Take(Trigger::WtgWctCodec{}.Serialize(triggers, catalog));
+    std::string table;
+    const auto number = [&table](std::uint32_t value) { table.append(reinterpret_cast<const char*>(&value), sizeof(value)); };
+    for (const auto value : {1u, 0u, 1u}) number(value);
+    table += "hfoon00Q";
+    number(1);
+    table += "uhpm";
+    number(0);
+    number(650);
+    table += "X999";
+    const auto original = AuxiliarySaveFixtures::Bytes(table);
+    auto members = AuxiliarySaveFixtures::SourceMembers(pair);
+    members.push_back({"war3map.w3u", original});
+    const auto source = folder.Path() / "marker-source.w3x";
+    (void)Take(WriteVerifiedArchive(source, members));
+    const auto carried = [&](const std::filesystem::path& path) {
+        auto opened = Take(MapArchiveSession::Open(path));
+        return Take(opened.ReadMember("war3map.w3u")) == original;
+    };
+
+    const auto saved = Save(source, folder.Path() / "marker-saved.w3x", {game, game, &catalog, &triggers, {}});
+    Require(saved.succeeded && carried(folder.Path() / "marker-saved.w3x"), "the editor saves such a map: " + Listed(saved.diagnostics));
+
+    // 命令行和 MCP 的保存另有一道对单位表的检查。
+    const auto parsed = Take(Trigger::WtgWctCodec{}.Parse(pair.wtg, pair.wct, catalog));
+    const auto& trigger = parsed.triggers.front();
+    const auto& action = parsed.ecaNodes[trigger.ecas.front()];
+    const auto& name = parsed.argumentNodes[action.arguments.front()];
+    MapEditSaveRequest request;
+    request.sourceMap = source;
+    request.targetCandidate = folder.Path() / "marker-command.w3x";
+    request.toolRoot = request.uiRoot = request.gameRoot = game;
+    request.expectedSourceSha256 = Take(Sha256File(source));
+    request.triggerEdits = Trigger::TriggerEditBatch{Take(Sha256(pair.wtg)), Take(Sha256(pair.wct)), catalog.Sha256(),
+        {Trigger::TriggerSetArgumentEdit{trigger.id, action.id, name.id, 3, name.value.text, "string", 3, "Saved from the command line"}}};
+    const auto candidate = SaveMapEditCandidate(request);
+    Require(candidate.Succeeded() && carried(request.targetCandidate), "the command line saves it too: " + Listed(candidate.diagnostics));
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -700,6 +743,7 @@ int main(int argc, char** argv) {
         FailedPluginLinesNameThePlugin(folder);
         ChangesAfterPreparationAreNoticed(folder);
         CodeIsCheckedAgainstTheGame(folder);
+        UnitTablesWithUnknownMarkersAreCarried(folder);
         std::cout << "save without YDWE tests passed\n";
         return 0;
     } catch (const std::exception& error) {

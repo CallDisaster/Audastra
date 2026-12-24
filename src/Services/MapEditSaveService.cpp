@@ -613,13 +613,18 @@ Status PrepareScript(MapSaveTask& task, const MapArchiveSession& source,
         auto* native = dynamic_cast<ObjectData::NativeObjectDocument*>(parsed.document.get());
         // 第 1、3 版只提供查询记录：字段编辑走物编事务，模板不能整类改写它们。
         if (native && (native->Version() == 1 || (native->Version() == 3 && native->IsEditable()))) {
+            // 自带战役图的单位表里有认不出的字段结尾标记：边界已确定、按原字节写回（下面还会核对），不妨碍查询记录。
             const std::string expectedCode = "native-v1-" + std::string(ObjectData::ToString(type)) + "-read-only";
+            const auto coded = [&parsed](std::string_view code) {
+                return std::count_if(parsed.diagnostics.begin(), parsed.diagnostics.end(), [code](const Diagnostic& diagnostic) {
+                    return diagnostic.severity == DiagnosticSeverity::Warning && diagnostic.code == code;
+                });
+            };
             const bool recognizedReadOnly = native->Version() == 3 ? parsed.Succeeded() : parsed.Succeeded() && native->IsStructurallySafe()
                 && native->Supports(ObjectData::NativeObjectOperation::EditExistingValue)
                 && !native->Supports(ObjectData::NativeObjectOperation::ReplaceFromTemplate)
-                && parsed.diagnostics.size() == 1
-                && parsed.diagnostics.front().severity == DiagnosticSeverity::Warning
-                && parsed.diagnostics.front().code == expectedCode;
+                && coded(expectedCode) == 1
+                && coded(expectedCode) + coded("native-end-marker-unknown") == std::ssize(parsed.diagnostics);
             if (!recognizedReadOnly) {
                 return Status::Failure("MapEdit.Save", "SAVE_OBJECT_BASELINE_UNSAFE",
                     "源地图物编成员无法建立完整只读查询记录：" + member);

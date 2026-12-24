@@ -65,6 +65,19 @@ std::vector<std::byte> Native(std::initializer_list<std::string_view> originals,
     return std::move(writer.bytes);
 }
 
+// 自带战役图里的写法：字段末尾的四字节既不是零，也不是原始或自定义编号。
+std::vector<std::byte> NativeWithUnknownMarker(std::string_view child, std::string_view parent, std::uint32_t version) {
+    Binary writer;
+    writer.U32(version);
+    writer.U32(0);
+    writer.U32(1);
+    writer.Id(parent); writer.Id(child);
+    writer.U32(1);
+    writer.Id("uhpm"); writer.U32(0); writer.U32(650);
+    writer.Id("X999");
+    return std::move(writer.bytes);
+}
+
 std::vector<std::byte> Slk(std::initializer_list<std::string_view> rawcodes) {
     std::string text = "ID;PWXL\nC;X1;Y1;K\"alias\"\nC;X2;K\"name\"\n";
     unsigned row = 2;
@@ -163,6 +176,20 @@ void PositiveOwnedInputsAndOldVersions() {
     v3.files["war3map.w3u"] = Native({"hfoo"}, {}, 3);
     const auto version3 = MapObjectReferenceCapture::Capture(Map({Placed("hfoo", 1)}), v3.Reader());
     Require(version3.Succeeded() && (*version3.value)->Find("gg_unit_hfoo_0001"), "known native v3 record boundaries provide category facts only");
+}
+
+void UnknownEndMarkersKeepTheCategory() {
+    for (const std::uint32_t version : {1u, 2u}) {
+        Sources native;
+        native.files["war3map.w3u"] = NativeWithUnknownMarker("n00Q", "hfoo", version);
+        const auto map = Map({Placed("n00Q", 17)});
+        const auto result = MapObjectReferenceCapture::Capture(map, native.Reader());
+        Require(result.Succeeded() && (*result.value)->Find("gg_unit_n00Q_0017"),
+            "an unknown marker after a field does not hide the object's own rawcode");
+        Require(HasCode(result.diagnostics, "native-end-marker-unknown"), "the marker is still reported");
+        native.files["war3map.w3u"].pop_back(); // 标记不完整：边界不明，照旧拒绝。
+        RequireFailure(MapObjectReferenceCapture::Capture(map, native.Reader()), "MAP_OBJECT_REFERENCE_NATIVE_UNQUALIFIED");
+    }
 }
 
 void MissingAndUnknownDoNotBecomeUnit() {
@@ -383,6 +410,7 @@ int main() {
     try {
         NamedRegionsFollowTheScriptGenerator();
         PositiveOwnedInputsAndOldVersions();
+        UnknownEndMarkersKeepTheCategory();
         MissingAndUnknownDoNotBecomeUnit();
         PlacementAmbiguityAndUnsupportedRecords();
         FixedDefaultModeAndActualRandomObjects();

@@ -148,11 +148,13 @@ void ReadNative(CaptureState& state, std::size_t inputIndex, ObjectData::ObjectT
     auto parsed = ObjectData::NativeObjectCodec(type).Parse(input.bytes);
     const auto* document = dynamic_cast<const ObjectData::NativeObjectDocument*>(parsed.document.get());
     const bool valid = parsed.Succeeded() && document && document->IsStructurallySafe();
-    // v1/v3只读提示不影响已明确的类别；其他语义歧义不能借只读解析变成资格。
+    // v1/v3只读提示不影响已明确的类别；认不出的字段结尾标记只在字段末尾，物体编号和边界都已确定，也不影响。
+    // 其他语义歧义不能借只读解析变成资格。
     const bool knownWarnings = std::all_of(parsed.diagnostics.begin(), parsed.diagnostics.end(), [](const Diagnostic& diagnostic) {
         return diagnostic.severity != DiagnosticSeverity::Error
             && (diagnostic.code == "native-v1-unit-read-only" || diagnostic.code == "native-v1-item-read-only"
-                || diagnostic.code == "native-v3-read-only" || diagnostic.code == "native-object-id-duplicate");
+                || diagnostic.code == "native-v3-read-only" || diagnostic.code == "native-object-id-duplicate"
+                || diagnostic.code == "native-end-marker-unknown");
     });
     state.Append(std::move(parsed.diagnostics), input.source);
     if (!valid || !knownWarnings)
