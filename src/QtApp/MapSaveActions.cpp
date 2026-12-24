@@ -137,9 +137,11 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
     // 测试副本的结果由地图测试自己交代（界面弹说明，助手调用返回原因），这里只写状态栏。
     const bool notify = background && !testSnapshot;
     const auto reportFailure = [&](const QString& summary, const MapSaveJob* job = nullptr) {
-        runLog.Failed(summary.toStdString() + (job && !job->written.empty() ? "；已写出 " + War3Map::IO::PathUtf8(job->written) : std::string()));
-        ReportProgramSaveFailures(firstDiagnostic);
         const auto errors = DiagnosticLines(*project_, firstDiagnostic, tr("错误"));
+        // 日志里 30 秒内不重复记同一条诊断，原因要写在失败这一行上，不然看不出为什么没存成。
+        runLog.Failed(summary.toStdString() + (job && !job->written.empty() ? "；已写出 " + War3Map::IO::PathUtf8(job->written) : std::string())
+            + (errors.isEmpty() ? std::string() : "；" + errors.back().section(QLatin1Char('\n'), 0, 0).toStdString()));
+        ReportProgramSaveFailures(firstDiagnostic);
         const auto warnings = DiagnosticLines(*project_, firstDiagnostic, tr("警告"));
         QStringList details{tr("目标：%1").arg(QString::fromStdWString((inPlace ? project_->sourceArchivePath_ : target).wstring()))};
         if (job && !job->written.empty()) {
