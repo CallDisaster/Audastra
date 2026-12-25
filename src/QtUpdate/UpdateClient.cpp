@@ -119,10 +119,14 @@ UpdateClient::UpdateClient(QObject* parent) : QObject(parent) {
     if (!name.match(releaseOwner_).hasMatch() || !name.match(releaseRepository_).hasMatch())
         configurationError_ = tr("此构建未配置有效的 GitHub 发布仓库。");
     else apiRoot_ = QUrl(QStringLiteral("https://api.github.com/repos/%1/%2").arg(releaseOwner_, releaseRepository_));
-    stagingRoot_ = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    if (!stagingRoot_.isEmpty()) stagingRoot_ += QStringLiteral("/updates");
+    stagingRoot_ = DownloadRoot();
     settings_ = new QSettings(this);
     Initialize();
+}
+
+QString UpdateClient::DownloadRoot() {
+    const auto root = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    return root.isEmpty() ? root : root + QStringLiteral("/updates");
 }
 
 UpdateClient::UpdateClient(const LoopbackUpdateSource& source, QSettings& settings, QObject* parent)
@@ -353,6 +357,7 @@ void UpdateClient::ClearReply() {
 }
 bool UpdateClient::ClearStaging() {
     if (packageFile_) { packageFile_->cancelWriting(); packageFile_.reset(); }
+    packageHold_.close();
     const bool removed = !staging_ || !staging_->isValid() || !staging_->autoRemove() || staging_->remove();
     staging_.reset(); manifestBytes_.clear(); signatureBytes_.clear(); received_ = 0;
     return removed;
@@ -741,6 +746,8 @@ void UpdateClient::StartPackageVerification() {
         if (!result->Succeeded() || !result->value) { Fail(DiagnosticCode(result->diagnostics, QStringLiteral("UPDATE_PACKAGE_VERIFICATION")), DiagnosticMessage(result->diagnostics, tr("更新包校验失败，不能安装。"))); return; }
         PreparedUpdate ready{staging_->filePath(QStringLiteral("package.zip")), staging_->filePath(QStringLiteral("update-manifest.json")),
             staging_->filePath(QStringLiteral("update-manifest.json.sig")), status_.availableVersion, Text(result->value->manifestSha256), Text(result->value->sha256)};
+        packageHold_.setFileName(ready.packagePath);
+        if (!packageHold_.open(QIODevice::ReadOnly)) { Fail(QStringLiteral("UPDATE_DOWNLOAD_WRITE"), tr("下载好的更新包打不开了，请重新下载。")); return; }
         prepared_ = ready; status_.canDownload = false;
         Publish(UpdateState::Ready, tr("更新包已通过签名和文件校验，可以安装并重启。"));
         if (status_.state == UpdateState::Ready && prepared_) emit PackagePrepared(ready);

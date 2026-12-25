@@ -2,6 +2,7 @@
 
 #include "War3MapCore/Update/UpdateArchive.h"
 
+#include <QFile>
 #include <QByteArray>
 #include <QMap>
 #include <QObject>
@@ -85,6 +86,8 @@ public:
     [[nodiscard]] QUrl CheckEndpoint() const;
     // 自动更新走不通时，让人自己去下完整包的网页。
     [[nodiscard]] QUrl ReleasePage() const;
+    // 正式更新下载到哪里：本机应用数据里的 updates。
+    [[nodiscard]] static QString DownloadRoot();
 
     [[nodiscard]] static UpdatePreferences ReadPreferences(QSettings& rootSettings);
     [[nodiscard]] static bool ValidatePreferences(const UpdatePreferences& preferences, QString* error = nullptr);
@@ -172,6 +175,7 @@ private:
     QMap<QString, Asset> assets_;
     std::unique_ptr<QTemporaryDir> staging_;
     std::unique_ptr<QSaveFile> packageFile_;
+    QFile packageHold_; // 下好、待安装的包一直开着：别的窗口启动时清旧下载，删不掉它
     std::optional<Update::VerifiedUpdateManifest> verifiedManifest_;
     std::optional<PreparedUpdate> prepared_;
     qint64 received_ = 0;

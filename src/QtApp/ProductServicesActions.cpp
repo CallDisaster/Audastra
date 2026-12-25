@@ -9,6 +9,7 @@
 #include "WorldViewport.h"
 #include "UpdateClient.h"
 #include "UpdateDialog.h"
+#include "UpdateLeftovers.h"
 #include "McpProductTools.h"
 #include "AudastraVersion.generated.h"
 #include "War3MapCore/Hash.h"
@@ -162,9 +163,12 @@ void MainWindow::SetupProductServices() {
             const auto key = War3Map::Update::ParseTrustedUpdateKeyHex(War3Map::BuildInfo::UpdatePublicKeyHex);
             if (!key.Succeeded() || !key.value->configured) return;
             const auto root = std::filesystem::path(InstallationRoot().toStdWString());
+            const auto downloads = War3Map::QtUpdate::UpdateClient::DownloadRoot();
+            const auto installers = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
             auto result = std::make_shared<War3Map::Result<War3Map::Update::UpdateBackupCleanupReceipt>>();
-            productWorker_ = QThread::create([root, key = *key.value, result] {
+            productWorker_ = QThread::create([root, downloads, installers, key = *key.value, result] {
                 try {
+                    War3Map::QtUpdate::RemoveUpdateLeftovers(downloads, installers, QDateTime::currentDateTime());
                     *result = War3Map::Update::CleanupUpdateBackups(root, key);
                 } catch (...) {
                     *result = War3Map::Result<War3Map::Update::UpdateBackupCleanupReceipt>::Failure(
@@ -263,7 +267,8 @@ void MainWindow::BeginProductUpdate(const War3Map::QtUpdate::PreparedUpdate& pre
             if (!key.Succeeded() || !key.value->configured) { launchData->error = QStringLiteral("尚未配置可信发布公钥，无法安装更新。"); return; }
             const auto baseline = DiscoverInstalledUpdateBaseline(std::filesystem::path(root.toStdWString()), BuildInfo::Version, *key.value);
             if (stagingRoot.isEmpty()) { launchData->error = QStringLiteral("无法定位独立更新临时目录。"); return; }
-            launchData->directory = std::make_unique<QTemporaryDir>(QDir(stagingRoot).filePath(QStringLiteral("audastra-installer-XXXXXX")));
+            launchData->directory = std::make_unique<QTemporaryDir>(QDir(stagingRoot).filePath(
+                QLatin1String(War3Map::QtUpdate::kInstallerFolderPrefix) + QStringLiteral("XXXXXX")));
             if (!launchData->directory->isValid()) { launchData->error = QStringLiteral("独立更新临时目录创建失败。"); return; }
             const auto write = [&](const QString& name, const std::vector<std::byte>& bytes) {
                 return WriteNew(launchData->directory->filePath(name), bytes);

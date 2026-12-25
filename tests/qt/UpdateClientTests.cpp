@@ -1,5 +1,6 @@
 #include "UpdateClient.h"
 #include "UpdateFixtures.h"
+#include "UpdateLeftovers.h"
 
 #include <QDate>
 #include <QDir>
@@ -53,6 +54,7 @@ private slots:
     void DestroyingClientFromInstalledBaselineStatusDoesNotStartAnOrphanWorker();
     void DestroyingClientFromChannelCancellationStopsApplyingPreferences();
     void DestroyingClientFromCommittedChannelIdleStopsPreferencesNotification();
+    void UsedUpdateFilesAreRemovedByALaterStart();
 };
 
 void UpdateClientTests::SignedLoopbackDownloadKeepsExactInputsAndOnlyPreparesInstallation() {
@@ -104,6 +106,7 @@ void UpdateClientTests::CommittedPreferencesNeverWriteAndStagedChecksKeepTheSave
 
 void UpdateClientTests::ReadyFilesAreRemovedUnlessTheInstallerRetainsTheExactReceipt() {
     QTemporaryDir directory; QVERIFY(directory.isValid()); Bundle bundle; Server server; QVERIFY(server.Start()); server.Publish(bundle);
+    const auto later = QDateTime::currentDateTime().addDays(9);
     for (const bool retain : {false, true}) {
         QSettings settings(directory.filePath(retain ? "retained.ini" : "unretained.ini"), QSettings::IniFormat);
         PreparedUpdate receipt;
@@ -118,12 +121,17 @@ void UpdateClientTests::ReadyFilesAreRemovedUnlessTheInstallerRetainsTheExactRec
             wrong = receipt; wrong.packagePath = directory.filePath("unverified.zip");
             QVERIFY(!client.RetainPreparedForInstaller(wrong, &error));
             if (retain) QVERIFY(client.RetainPreparedForInstaller(receipt, &error));
+            // 别的窗口这时启动：待安装的这份清不掉
+            QCOMPARE(RemoveUpdateLeftovers(directory.filePath(retain ? "retained" : "unretained"), {}, later), 0);
             QCOMPARE(Read(receipt.packagePath), bundle.package);
         }
         QCOMPARE(QFileInfo::exists(receipt.packagePath), retain);
         QCOMPARE(QFileInfo::exists(receipt.manifestPath), retain);
         QCOMPARE(QFileInfo::exists(receipt.signaturePath), retain);
     }
+    // 交给安装器用过的那份，以后启动时清掉
+    QCOMPARE(RemoveUpdateLeftovers(directory.filePath("retained"), {}, later), 1);
+    QVERIFY(QDir(directory.filePath("retained")).isEmpty());
 }
 
 void UpdateClientTests::InvalidReleaseAssetsNeverDownload_data() {
@@ -692,6 +700,40 @@ void UpdateClientTests::DestroyingClientFromCommittedChannelIdleStopsPreferences
     QVERIFY(UpdateClient::WritePreferences(settings, preferences)); settings.sync(); QCOMPARE(settings.status(), QSettings::NoError);
     QVERIFY(client->ApplyCommittedPreferences(preferences));
     QVERIFY(destroyedAtIdle); QVERIFY(!client); QCOMPARE(changes.count(), 0); QVERIFY(server.requests.empty());
+}
+
+void UpdateClientTests::UsedUpdateFilesAreRemovedByALaterStart() {
+    QTemporaryDir root; QVERIFY(root.isValid());
+    const auto has = [&](const char* path) { return QFileInfo::exists(root.filePath(QString::fromUtf8(path))); };
+    for (const char* path : {
+             // 装完的一份、下到一半的一份、更新器那份
+             "updates/download-abcDEF/package.zip", "updates/download-abcDEF/update-manifest.json", "updates/download-abcDEF/update-manifest.json.sig",
+             "updates/download-ghiJKL/package.zip.Qw3rTy", "audastra-installer-mnoPQR/audastra-updater.exe",
+             "audastra-installer-mnoPQR/vcruntime140_1.dll", "audastra-installer-mnoPQR/updater-result.json",
+             // 认不得的一律不动
+             "updates/download-stuVWX/package.zip", "updates/download-stuVWX/作者的图.w3x", "updates/别的/package.zip",
+             "audastra-installer-yzABCD/bin/audastra-updater.exe", "audastra-installer/audastra-updater.exe"}) {
+        const auto full = root.filePath(QString::fromUtf8(path));
+        QVERIFY(QDir().mkpath(QFileInfo(full).path()));
+        QFile file(full); QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write("x"), 1);
+    }
+    const auto clean = [&](int days) {
+        return RemoveUpdateLeftovers(root.filePath("updates"), root.path(), QDateTime::currentDateTime().addDays(days));
+    };
+    QCOMPARE(clean(0), 0); // 别的窗口可能正在用
+    QVERIFY(has("updates/download-abcDEF/package.zip"));
+    {
+        // 有程序正开着它：留到下次
+        QFile open(root.filePath("updates/download-ghiJKL/package.zip.Qw3rTy")); QVERIFY(open.open(QIODevice::ReadOnly));
+        QCOMPARE(clean(2), 1);
+        QVERIFY(!has("updates/download-abcDEF")); QVERIFY(has("updates/download-ghiJKL"));
+    }
+    QCOMPARE(clean(2), 1); QVERIFY(!has("updates/download-ghiJKL"));
+    QVERIFY(has("audastra-installer-mnoPQR/updater-result.json")); // 出错的记录多留些日子
+    QCOMPARE(clean(31), 1); QVERIFY(!has("audastra-installer-mnoPQR"));
+    for (const char* path : {"updates/download-stuVWX/package.zip", "updates/download-stuVWX/作者的图.w3x", "updates/别的/package.zip",
+             "audastra-installer-yzABCD/bin/audastra-updater.exe", "audastra-installer/audastra-updater.exe"}) QVERIFY2(has(path), path);
+    QCOMPARE(RemoveUpdateLeftovers({}, root.filePath("没有这个文件夹"), QDateTime::currentDateTime().addDays(99)), 0);
 }
 
 QTEST_GUILESS_MAIN(UpdateClientTests)
