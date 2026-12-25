@@ -199,7 +199,7 @@ stdio 是 UTF-8 **newline JSON-RPC**：每行一条完整 JSON，响应以换行
 - 行尾写“只读”或“不透明的原始字节”的字段不能用文本写回。
 - 值是字符串表引用（`TRIGSTR_`）时，行尾注释写出原文，颜色代码（`|cffRRGGBB…|r`）和换行都照原样；改写文字时沿用它们。新文字把原来的颜色代码全弄丢时，写入结果的 `notes` 会指出来。
 - 数值超出字段范围会被拒绝；作者明确要范围以外的值时带上 `allow_out_of_range=true`（`objects_set_fields` 同样有这个参数）。填负数会出问题的字段，`objects_get` 的 `negative_value` 写着游戏里的实际后果。
-- 隐藏技能图标：按钮位置填负数（惯用 X = 0、Y = -11），不用带 `allow_out_of_range`。技能是 `abpx/abpy`；能开关或自动施放的技能再填关闭状态 `aubx/auby`（开着的时候显示的是它），学习菜单是 `arpx/arpy`；单位和物品 `ubpx/ubpy`，科技 `gbpx/gbpy`。
+- 隐藏技能图标：按钮位置填 X = 0、Y = -11，两个字段一起写，不用带 `allow_out_of_range`；原来的 X 不是 0 时只写 Y 会被拒绝，因为一选中单位游戏就崩溃，别的负数和超出格子的位置也一样。技能是 `abpx/abpy`；能开关或自动施放的技能再填关闭状态 `aubx/auby`（开着的时候显示的是它），学习菜单是 `arpx/arpy`；单位和物品 `ubpx/ubpy`，科技 `gbpx/gbpy`。
 
 ### 字段候选保存
 

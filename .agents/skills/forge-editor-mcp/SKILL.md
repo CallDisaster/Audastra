@@ -45,7 +45,7 @@ description: 通过 Audastra/War3MapEditor64 的 MCP 查询、编辑并保存 Wa
 - 改写名字、提示、说明前先用 `objects_text` 或 `objects_get` 读出原文，沿用它的颜色代码（`|cffRRGGBB…|r`）、换行（`|n`）和排版。值是 `TRIGSTR_` 引用时，原文在行尾注释或 `display_value` 里，颜色代码照原样给出。新建的物体参照同一张地图里同类物体的写法。
 - 写入结果带 `notes` 时照着处理，例如新文字丢了原来的颜色代码。
 - 数值超出字段范围会被拒绝。作者明确要范围以外的值（如 -10 的生命回复）时带上 `allow_out_of_range=true`；召唤数量一类的字段填负数可能让游戏崩溃，`objects_get` 的 `negative_value` 写着实际后果，先告诉作者再写。
-- 作者要“隐藏技能图标 / 隐藏按钮”时，把按钮位置填成负数，惯用 X = 0、Y = -11，直接写、不用带 `allow_out_of_range`：技能 `abpx/abpy`；能开关或自动施放的技能（治疗、防御、心灵之火一类）再加关闭状态 `aubx/auby`，开着的时候显示的是这一个，只填前一个藏不掉；不想出现在英雄学习菜单里再加 `arpx/arpy`；单位和物品 `ubpx/ubpy`，科技 `gbpx/gbpy`。
+- 作者要“隐藏技能图标 / 隐藏按钮”时，把按钮位置填成 X = 0、Y = -11，两个字段一起写，不用带 `allow_out_of_range`；原来的 X 不是 0 时只写 Y 会被拒绝，因为一选中单位游戏就崩溃，别的负数和超出格子的位置也一样。技能是 `abpx/abpy`；能开关或自动施放的技能（治疗、防御、心灵之火一类）再加关闭状态 `aubx/auby`，开着的时候显示的是这一个，只填前一个藏不掉；不想出现在英雄学习菜单里再加 `arpx/arpy`；单位和物品 `ubpx/ubpy`，科技 `gbpx/gbpy`。
 - `objects_get` 的 `ydwe_tip` 是作者 YDWE / KKWE 目录里带的技能说明，仅供参考。
 
 编辑器入口的物编变更和原有界面编辑共享撤销/重做与修订；保存继续使用 `editor_save_map`。独立入口返回 `transaction_id`、`transaction_revision`，后续按实际 `preview_edit`、`validate_edit`、`save_map_edit_candidate` schema 使用同一事务，物编冻结快照和 WTG/WCT 在同一保存服务中发布。字段操作成功只表示已编辑，`saved=false` 不表示已写到地图。

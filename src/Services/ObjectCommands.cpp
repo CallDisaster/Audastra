@@ -241,8 +241,7 @@ Result<Value> Normalize(const ObjectCommandContext& context, const ObjectFieldDe
     if (numeric) {
         const auto limits = LimitsOf(field, range);
         if (!limits) return Fail<Value>("OBJECT_RANGE_UNSUPPORTED", field.fieldId + " 的范围元数据无法确认：" + field.minimum + " / " + field.maximum);
-        // 按钮位置填负数是藏图标的写法，不用另外放行。
-        if (!limits->Contains(*numeric) && !(range == FieldRange::Listed && *numeric < 0 && IsButtonPosition(field))) {
+        if (!limits->Contains(*numeric)) {
             std::string message = field.fieldId + " 的范围是 " + LimitsText(*limits) + "。";
             if (range == FieldRange::Listed) {
                 message += "作者确实要范围以外的值时，带上 allow_out_of_range=true。";
@@ -463,11 +462,41 @@ Result<std::vector<ObjectFieldRow>> PrepareFieldChanges(const ObjectCommandConte
     return ReadObjectFields(context, id);
 }
 
+// 这一批里真正改了的按钮位置字段。
+struct MovedButton {
+    ButtonKind kind;
+    const ObjectFieldDefinition* definition;
+    std::int32_t value;
+    bool beyondLimits;
+};
+
+// 按钮位置要看改完以后的 X 和 Y：在格子里、或者是藏图标的 X = 0、Y = -11，直接收；别的要作者明确说，超出格子的那一项自己带着放行。
+// 只改其中一个也照样看一对：X 还是 2 的时候把 Y 填成 -11，或者图标藏着的时候只改 X，都会让游戏崩溃。
+Status CheckButtonPositions(const std::vector<ObjectFieldRow>& before, const std::vector<MovedButton>& moved) {
+    for (const auto& half : moved) {
+        ButtonPosition position;
+        for (const auto& row : before)
+            if (row.definition && row.value) position.Read(half.kind, *row.definition, *row.value);
+        bool asked = false;
+        for (const auto& other : moved) if (other.kind == half.kind) {
+            position.Read(half.kind, *other.definition, Value{other.value});
+            asked = asked || other.beyondLimits;
+        }
+        if (position.Where() != ButtonPosition::Place::Crash) continue;
+        const auto limits = LimitsOf(*half.definition);
+        if (asked && (half.beyondLimits || (limits && limits->Contains(half.value)))) continue;
+        return FailStatus("OBJECT_VALUE_OUT_OF_RANGE", half.definition->fieldId + "：改完以后这个按钮位置是 " + position.Text() + "。" +
+            std::string(NegativeValueTip(*half.definition)) + "作者知道会这样还是要填时，带上 allow_out_of_range=true。");
+    }
+    return Status::Ok();
+}
+
 // 在工作文档上就地写入一批字段。context 读取修改前的状态，可以就是 after 本身（批量新建）。
 Status ApplyFieldChanges(const ObjectCommandContext& context, LniObjectDocument& after, const ObjectKey& subject,
     const std::vector<ObjectFieldRow>& fields, std::span<const ObjectFieldChange> changes) {
     const auto& id = subject.rawcode;
     std::vector<ModificationKey> seen;
+    std::vector<MovedButton> moved;
     std::optional<std::pair<std::uint32_t, std::uint32_t>> raisedLevels;
     if (!after.FindObject(subject)) {
         const auto added = after.AddOriginalObject(id);
@@ -484,7 +513,11 @@ Status ApplyFieldChanges(const ObjectCommandContext& context, LniObjectDocument&
         auto normalized = Normalize(context, *match.value->definition, change.value, FieldRange::Forced);
         // 地图里本来就在范围以外的值，原样交回来（整段文字改了其中一行）不算超出范围。
         const bool unchanged = normalized.Succeeded() && old != fields.end() && old->value == normalized.value;
-        if (!change.beyondLimits && !unchanged) normalized = Normalize(context, *match.value->definition, change.value, FieldRange::Listed);
+        const auto* number = normalized.Succeeded() ? std::get_if<std::int32_t>(&*normalized.value) : nullptr;
+        if (const auto button = ButtonOf(*match.value->definition); button && number) {
+            if (!unchanged) moved.push_back({*button, match.value->definition, *number, change.beyondLimits}); // X 和 Y 一起看，见后面
+        } else if (!change.beyondLimits && !unchanged)
+            normalized = Normalize(context, *match.value->definition, change.value, FieldRange::Listed);
         if (!normalized.Succeeded()) return CopyStatus(normalized);
         if (old != fields.end() && !old->editable)
             return FailStatus("OBJECT_FIELD_READ_ONLY", change.field + "：" + old->reason);
@@ -506,6 +539,7 @@ Status ApplyFieldChanges(const ObjectCommandContext& context, LniObjectDocument&
         if (!applied.Succeeded()) return CopyStatus(applied);
         if (old != fields.end() && old->appearance) after.MarkAppearanceFieldEdited(id, target);
     }
+    if (const auto placed = CheckButtonPositions(fields, moved); !placed.Succeeded()) return placed;
     if (raisedLevels) {
         std::vector<ObjectData::LevelFieldValue> known;
         for (const auto& row : fields)

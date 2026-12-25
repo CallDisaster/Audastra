@@ -178,19 +178,50 @@ void NumbersBeyondTheRange() {
     Require(Code(f.Invoke("objects_set_fields", request)) == "OBJECT_VALUE_OUT_OF_RANGE" && f.commits == 2, "one item does not open the others");
     request.insert("changes", QJsonArray{open});
     Require(f.Invoke("objects_set_fields", request).value("ok").toBool() && f.commits == 3, "the switch works inside the item as well");
-    // 藏图标的写法：两个写入口都直接收，写完说明这样填的意思，读字段时也有。
-    request = f.Request(ObjectType::Ability, true); request.insert("id", "A001");
-    request.insert("changes", QJsonArray{QJsonObject{{"field", "abpx"}, {"value", 0}}, QJsonObject{{"field", "abpy"}, {"value", -11}}});
-    const auto hidden = f.Invoke("objects_set_fields", request);
-    Require(hidden.value("ok").toBool() && f.commits == 4 && hidden.value("notes").toArray().size() == 1
-        && hidden.value("notes").toArray().first().toString().contains("-11")
-        && hidden.value("notes").toArray().first().toString().contains(QStringLiteral("关闭")), "a hidden button is written at once, with a word about the other one");
-    request = f.Request(ObjectType::Ability); request.insert("id", "A001"); request.insert("fields", QJsonArray{"abpy"});
-    const auto position = f.Invoke("objects_get", request).value("fields").toArray().first().toObject();
-    Require(position.value("value").toInt() == -11 && position.value("negative_value").toString().contains("-11"), "the field tells how to hide a button");
-    request = f.Request(ObjectType::Ability, true); request.insert("id", "A001");
-    request.insert("text", QStringLiteral("(auby) = -11\n(arpy) = -11"));
-    Require(f.Invoke("objects_apply_text", request).value("ok").toBool() && f.commits == 5, "the text form as well");
+}
+// 藏图标的写法：X 填 0、Y 填 -11，两个写入口都直接收。只写一半的说清楚缺什么；放行写进去的，写完再提醒会崩溃。
+void ButtonsAreHiddenByBothFields() {
+    Fixture f;
+    const auto set = [&f](const QJsonArray& changes) {
+        auto request = f.Request(ObjectType::Ability, true); request.insert("id", "A001"); request.insert("changes", changes);
+        return f.Invoke("objects_set_fields", request);
+    };
+    const auto text = [&f](const QString& lines) {
+        auto request = f.Request(ObjectType::Ability, true); request.insert("id", "A001"); request.insert("text", lines);
+        return f.Invoke("objects_apply_text", request);
+    };
+    const auto at = [](const char* name, int value) { return QJsonObject{{"field", name}, {"value", value}}; };
+    const auto problems = [](const QJsonObject& result) {
+        QStringList lines;
+        for (const auto& one : result.value("diagnostics").toArray()) lines.append(one.toObject().value("message").toString());
+        return lines;
+    };
+    const auto half = set({at("abpy", -11)});
+    Require(Code(half) == "OBJECT_VALUE_OUT_OF_RANGE" && f.commits == 0 && problems(half).join('\n').contains(QStringLiteral("X = 2、Y = -11"))
+        && problems(half).join('\n').contains(QStringLiteral("两个一起填")), "the row alone is refused and says what is missing");
+    const auto hidden = set({at("abpx", 0), at("abpy", -11)});
+    const auto notes = hidden.value("notes").toArray();
+    Require(hidden.value("ok").toBool() && f.commits == 1 && notes.size() == 1 && notes.first().toString().contains(QStringLiteral("关闭"))
+        && notes.first().toString().contains(QStringLiteral("X = 3、Y = 1")), "a hidden button is written at once, with a word about the other pair");
+    auto request = f.Request(ObjectType::Ability); request.insert("id", "A001"); request.insert("fields", QJsonArray{"abpx", "abpy"});
+    const auto fields = f.Invoke("objects_get", request).value("fields").toArray();
+    Require(fields.size() == 2, "both halves are read");
+    for (const auto& field : fields)
+        Require(field.toObject().value("negative_value").toString().contains(QStringLiteral("X 填 0、Y 填 -11")), "both fields tell how to hide a button");
+    const auto rest = text(QStringLiteral("(aubx) = 0\n(auby) = -11\n(arpx) = 0\n(arpy) = -11"));
+    Require(rest.value("ok").toBool() && f.commits == 2 && !rest.contains("notes"), "the text form as well; with everything hidden there is nothing left to say");
+    // 整段被拒时逐行复核：按钮位置的两行一起看，单独一行不成立不算它错。
+    const auto located = problems(text(QStringLiteral("(abpx) = 3\n(abpy) = 2\n(Hwe2:1) = 99")));
+    Require(located.size() == 1 && located.front().startsWith(QStringLiteral("第 3 行")) && located.front().contains(QStringLiteral("1 到 24")) && f.commits == 2,
+        "the pair is not blamed for another line");
+    const auto moved = problems(text(QStringLiteral("(Hwe2:1) = 3\n(abpx) = 3")));
+    Require(moved.size() == 1 && moved.front().startsWith(QStringLiteral("第 2 行")) && moved.front().contains(QStringLiteral("X = 3、Y = -11")) && f.commits == 2,
+        "moving a hidden button sideways is located by line");
+    auto open = at("abpx", 3); open.insert("allow_out_of_range", true);
+    const auto forced = set({open});
+    Require(forced.value("ok").toBool() && f.commits == 3 && forced.value("notes").toArray().size() == 1
+        && forced.value("notes").toArray().first().toString().contains(QStringLiteral("崩溃")), "a requested place that crashes the game is written with a reminder");
+    Require(!set({at("abpy", 0)}).contains("notes") && f.commits == 4, "back in the panel there is nothing to say");
 }
 // 说明存成字符串表引用时，原文连颜色代码和换行一起给出；改写后颜色全没了会提醒。
 void TextKeepsItsColourCodes() {
@@ -266,7 +297,7 @@ void QueriedScalarAddressesRemainWritable() {
 }
 }
 int main() {
-    try { SevenKindsAndSharedSchemas(); SetOptionsRevisionAndAtomicity(); CompactTextTools(); NumbersBeyondTheRange(); TextKeepsItsColourCodes(); PolicyAndDeletionCoverage(); QueriedScalarAddressesRemainWritable();
+    try { SevenKindsAndSharedSchemas(); SetOptionsRevisionAndAtomicity(); CompactTextTools(); NumbersBeyondTheRange(); ButtonsAreHiddenByBothFields(); TextKeepsItsColourCodes(); PolicyAndDeletionCoverage(); QueriedScalarAddressesRemainWritable();
         std::cout << "McpObjectTools tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "McpObjectTools test failure: " << error.what() << '\n'; return 1; }
 }

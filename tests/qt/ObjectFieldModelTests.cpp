@@ -380,7 +380,7 @@ void ObjectFieldModelTests::ShiftOpensNumbersWithoutTheListedRange() {
 // 召唤数量一类的字段：打开前后都写着填负数的后果，已经填了负数的行带警告图标。
 void ObjectFieldModelTests::NegativeCountsCarryTheirConsequence() {
     Fixture fixture; QVERIFY(fixture.valid);
-    auto document = Parse(ObjectType::Ability, "[A000]\n_parent=\"AHbz\"\nabpy=2\n"); QVERIFY(document);
+    auto document = Parse(ObjectType::Ability, "[A000]\n_parent=\"AHbz\"\nabpx=2\nabpy=2\n"); QVERIFY(document);
     const ObjectKey object{ObjectType::Ability, "A000"};
     QUndoStack undo; ObjectFieldModel model;
     model.SetUndoStack(&undo); model.SetContext(&fixture.catalog, &fixture.schema); model.SetDocument(document.get(), &object);
@@ -398,12 +398,30 @@ void ObjectFieldModelTests::NegativeCountsCarryTheirConsequence() {
     QVERIFY(model.SetLevelValues(count().row(), {{1, QStringLiteral("2")}, {2, QStringLiteral("-1")}}, QStringLiteral("x"), FieldRange::Forced).isEmpty());
     QVERIFY(count().data(Qt::DecorationRole).value<QIcon>().isNull());
     QCOMPARE(undo.count(), 2);
-    // 按钮位置填负数只是藏图标，不算风险：照样按住 Shift 才能填，填了不带警告图标。
-    const auto position = [&] { return model.index(FindRow(model, "abpy"), 3); };
-    QVERIFY(position().isValid());
-    QVERIFY(model.WriteText(position().row(), -11).contains(QStringLiteral("-11")));
-    QVERIFY(model.WriteText(position().row(), -11, FieldRange::Forced).isEmpty());
-    QVERIFY(position().data(Qt::DecorationRole).value<QIcon>().isNull() && !position().data(Qt::ToolTipRole).toString().contains(QStringLiteral("注意")));
+    // 按钮位置看 X 和 Y 合起来：藏图标的 X = 0、Y = -11 不带警告图标；别的超出格子的会让游戏崩溃，两行都带。
+    const auto half = [&](const char* id) { return model.index(FindRow(model, id), 3); };
+    const auto warned = [&] {
+        int rows = 0;
+        for (const auto* id : {"abpx", "abpy"}) {
+            const bool icon = !half(id).data(Qt::DecorationRole).value<QIcon>().isNull();
+            if (icon != half(id).data(Qt::ToolTipRole).toString().contains(QStringLiteral("崩溃"))) return -1;
+            rows += icon ? 1 : 0;
+        }
+        return rows;
+    };
+    const auto write = [&](const char* id, int value, FieldRange range) { return model.WriteText(half(id).row(), value, range); };
+    QCOMPARE(warned(), 0);
+    QVERIFY(write("abpy", -11, FieldRange::Listed).contains(QStringLiteral("X 填 0、Y 填 -11"))); // 照样按住 Shift 才能填
+    QVERIFY(write("abpy", -11, FieldRange::Forced).isEmpty());
+    QCOMPARE(warned(), 2); // X 还是 2
+    QVERIFY(write("abpx", 0, FieldRange::Listed).isEmpty());
+    QCOMPARE(warned(), 0);
+    QVERIFY(write("abpy", -1, FieldRange::Forced).isEmpty());
+    QCOMPARE(warned(), 2);
+    QVERIFY(write("abpy", 0, FieldRange::Listed).isEmpty());
+    QCOMPARE(warned(), 0);
+    QVERIFY(write("abpx", 5, FieldRange::Listed).contains(QStringLiteral("崩溃")) && write("abpx", 5, FieldRange::Forced).isEmpty());
+    QCOMPARE(warned(), 2);
     undo.clear();
 }
 

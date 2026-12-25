@@ -107,7 +107,8 @@ NameResolutionContext FormattedStrings(const ObjectCommandContext& context) {
     names.preserveStringFormatting = true;
     return names;
 }
-// 改完后要提醒的事：原来上了颜色的文字现在没有颜色了；数值填成负数，而游戏里试过会出问题。
+// 改完后要提醒的事：原来上了颜色的文字现在没有颜色了；数值填成负数，而游戏里试过会出问题；按钮位置会让游戏崩溃，
+// 或者图标藏起来了、技能开着时显示的那一个还在。
 QJsonArray EditNotes(const ObjectCommandPlan& plan, const ObjectCommandContext& context) {
     auto beforeContext = context; beforeContext.document = &plan.before;
     auto afterContext = context; afterContext.document = &plan.after;
@@ -116,13 +117,29 @@ QJsonArray EditNotes(const ObjectCommandPlan& plan, const ObjectCommandContext& 
     QJsonArray notes;
     if (!beforeRows.Succeeded() || !afterRows.Succeeded()) return notes;
     const auto names = FormattedStrings(context);
+    std::set<ButtonKind> placed; // 看过的按钮位置：X、Y 都改了也只说一次
+    const auto button = [&](ButtonKind kind) {
+        ButtonPosition position;
+        for (const auto& row : *afterRows.value) if (row.definition && row.value) position.Read(kind, *row.definition, *row.value);
+        return position;
+    };
     for (const auto& row : *afterRows.value) {
         const auto old = std::find_if(beforeRows.value->begin(), beforeRows.value->end(),
             [&](const ObjectFieldRow& candidate) { return candidate.key == row.key; });
         if (!row.definition || !row.value || (old != beforeRows.value->end() && old->value == row.value)) continue;
         auto label = QString::fromStdString(row.definition->displayName);
         if (row.key.level && *row.key.level > 0) label += QStringLiteral("（等级 %1）").arg(*row.key.level);
-        if (const auto* number = std::get_if<std::int32_t>(&*row.value)) {
+        if (const auto kind = ButtonOf(*row.definition)) {
+            if (!placed.insert(*kind).second) continue;
+            const auto position = button(*kind), closed = button(ButtonKind::Closed);
+            if (position.Where() == ButtonPosition::Place::Crash)
+                notes.append(QStringLiteral("%1：现在是 %2。%3").arg(label, QString::fromStdString(position.Text()),
+                    QString::fromStdString(std::string(NegativeValueTip(*row.definition)))));
+            else if (kind == ButtonKind::Ordinary && position.Where() == ButtonPosition::Place::Hidden
+                && (closed.x || closed.y) && closed.Where() != ButtonPosition::Place::Hidden)
+                notes.append(QStringLiteral("图标藏起来了，可是这个技能开着的时候显示的是“按钮位置 - 关闭”，那一对还是 %1。也要藏就把 aubx 填 0、auby 填 -11。")
+                    .arg(QString::fromStdString(closed.Text())));
+        } else if (const auto* number = std::get_if<std::int32_t>(&*row.value)) {
             const auto tip = NegativeValueTip(*row.definition);
             if (*number < 0 && !tip.empty())
                 notes.append(QStringLiteral("%1 = %2：%3").arg(label).arg(*number).arg(QString::fromUtf8(tip.data(), static_cast<qsizetype>(tip.size()))));
@@ -310,7 +327,7 @@ std::vector<ToolDefinition> ObjectToolDefinitions() {
             {"field", "value"})}});
     const auto beyond = QJsonObject{{"type", "boolean"}, {"default", false},
         {"description", "作者明确要范围以外的数值（如 -10 的生命回复）时为 true；数量一类的字段填负数可能让游戏崩溃，看 objects_get 的 negative_value。"
-            "按钮位置填负数（藏图标）不用带"}};
+            "藏图标的写法（按钮位置 X 填 0、Y 填 -11，两个一起写）不用带"}};
     set.insert("allow_out_of_range", beyond);
     add("objects_set_fields", "原子修改1..128个字段并进入共用事务/撤销栈。数值按类型/范围校验，布尔用true/false，列表用有序字符串数组，引用必须实际存在。返回前后值和新修订，不保存。"
         "只改作者要的字段；改写文字前先读原文，沿用它的颜色代码（|cffRRGGBB…|r）和换行（|n）。返回里有 notes 时照着处理。",
@@ -558,9 +575,20 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
         plan = PlanObjectFieldChanges(*context.value, id, changes);
         // 整批失败时逐行复核，把问题落到行号上；仍整批拒绝。
         if (!plan.Succeeded() && changes.size() > 1) {
+            const auto definition = [&](const ObjectFieldChange& change) {
+                const auto match = ResolveObjectField(*context.value, id, change.field, change.level, change.variation);
+                return match.Succeeded() ? match.value->definition : nullptr;
+            };
             std::vector<Diagnostic> located;
             for (const auto& row : *parsed.value) {
-                const auto single = PlanObjectFieldChanges(*context.value, id, std::span(&row.change, 1));
+                auto single = PlanObjectFieldChanges(*context.value, id, std::span(&row.change, 1));
+                // 按钮位置要 X、Y 一起看：单独一行不成立时，带上这一批里的另一半再看。
+                if (const auto* own = single.Succeeded() ? nullptr : definition(row.change); own && ButtonOf(*own)) {
+                    std::vector<ObjectFieldChange> both{row.change};
+                    for (const auto& other : changes)
+                        if (const auto* half = definition(other); half && half != own && ButtonOf(*half) == ButtonOf(*own)) both.push_back(other);
+                    if (both.size() > 1) single = PlanObjectFieldChanges(*context.value, id, both);
+                }
                 for (auto diagnostic : single.diagnostics) if (diagnostic.severity == DiagnosticSeverity::Error) {
                     diagnostic.message = "第 " + std::to_string(row.line) + " 行：" + diagnostic.message;
                     located.push_back(std::move(diagnostic));

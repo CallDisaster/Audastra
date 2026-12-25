@@ -194,7 +194,8 @@ inline QString OutOfRangeNote(const ObjectFieldDefinition& field, FieldRange ran
     const auto limits = LimitsOf(field);
     QString note = QObject::tr("范围是 %1，没有写入。按住 Shift 再打开这一项，可以填范围以外的值。")
         .arg(limits ? ToQString(LimitsText(*limits)) : QString{});
-    if (const auto tip = NegativeValueTip(field); value < 0 && !tip.empty()) note += QChar('\n') + ToQString(std::string(tip));
+    if (const auto tip = NegativeValueTip(field); (value < 0 || ButtonOf(field)) && !tip.empty())
+        note += QChar('\n') + ToQString(std::string(tip));
     return note;
 }
 

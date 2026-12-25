@@ -357,11 +357,18 @@ QVariant ObjectFieldModel::data(const QModelIndex& index, int role) const {
         if (field->overridden) return QBrush(QColor(0xd8, 0x6c, 0xd8)); // 与原版一致：修改过的字段为品红色
         return {};
     }
-    // 填了负数、而且游戏里试过会出问题的数值，前面放一个警告图标；说明在悬停提示里。
-    const auto risk = [field]() -> QString {
-        const auto tip = field->definition && !IsButtonPosition(*field->definition) ? NegativeValueTip(*field->definition) : std::string_view{};
+    // 填了负数、而且游戏里试过会出问题的数值，前面放一个警告图标；说明在悬停提示里。按钮位置看的是 X 和 Y 合起来会不会崩溃。
+    const auto risk = [this, field]() -> QString {
+        const auto tip = field->definition ? NegativeValueTip(*field->definition) : std::string_view{};
         const auto* number = std::get_if<std::int32_t>(&field->effective.value);
-        return !tip.empty() && number && *number < 0 ? ToQString(std::string(tip)) : QString{};
+        if (tip.empty() || !number) return {};
+        bool bad = *number < 0;
+        if (const auto button = ButtonOf(*field->definition)) {
+            ButtonPosition position;
+            for (const auto& row : rows_) if (row.definition) position.Read(*button, *row.definition, row.effective.value);
+            bad = position.Where() == ButtonPosition::Place::Crash;
+        }
+        return bad ? ToQString(std::string(tip)) : QString{};
     };
     if (role == Qt::DecorationRole && index.column() == 3 && !risk().isEmpty()) {
         static const QIcon warning = War3Map::UiKit::SvgIcon(QStringLiteral("lucide/triangle-alert"), QColor(0xe3, 0xb3, 0x41));

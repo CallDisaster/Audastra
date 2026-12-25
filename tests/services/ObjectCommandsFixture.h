@@ -83,8 +83,10 @@ struct ObjectCommandsFixture {
                 // 召唤数量：编号与游戏的相同，填负数有专门的提示。
                 metadata.push_back({{"ID", "Hwe2"}, {"field", "Data"}, {"slk", "AbilityData"}, {"type", "int"}, {"repeat", "4"},
                     {"data", "2"}, {"useSpecific", "A001"}, {"displayName", "召唤数量"}, {"minVal", "1"}, {"maxVal", "24"}});
+                // 按钮位置：普通和关闭状态有原来的值，学习菜单没有填。
                 for (const auto& [id, field, index, most] : {std::array{"abpx", "Buttonpos", "0", "3"}, std::array{"abpy", "Buttonpos", "1", "2"},
-                        std::array{"auby", "UnButtonpos", "1", "2"}, std::array{"arpy", "Researchbuttonpos", "1", "2"}})
+                        std::array{"aubx", "UnButtonpos", "0", "3"}, std::array{"auby", "UnButtonpos", "1", "2"},
+                        std::array{"arpx", "Researchbuttonpos", "0", "3"}, std::array{"arpy", "Researchbuttonpos", "1", "2"}})
                     metadata.push_back({{"ID", id}, {"field", field}, {"slk", "Profile"}, {"type", "int"}, {"index", index},
                         {"displayName", "按钮位置"}, {"minVal", "0"}, {"maxVal", most}});
             }
@@ -104,7 +106,8 @@ struct ObjectCommandsFixture {
             files[prefix + ".slk"] = ObjectTable(data);
             files[prefix + ".meta"] = ObjectTable(metadata);
             files[prefix + ".txt"] = "[" + std::string(kind.base) + "]\nName=\"原始对象\"\n"
-                + (modeled ? "file=Base\\Model.mdl\n" : "");
+                + (modeled ? "file=Base\\Model.mdl\n" : "")
+                + (kind.type == ObjectType::Ability ? "Buttonpos=2,1\nUnButtonpos=3,1\n" : "");
             catalogOptions.sources.push_back({kind.type, {prefix + ".slk"}, {prefix + ".txt"}});
             schemaOptions.sources.push_back({kind.type, prefix + ".meta"});
             auto parsed = LniObjectCodec(kind.type).Parse({});

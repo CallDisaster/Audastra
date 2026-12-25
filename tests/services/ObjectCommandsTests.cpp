@@ -157,6 +157,62 @@ void AtomicFieldTypesAndReferences() {
     Require(!ResolveObjectField(ability, "A001", "adat", 0).Succeeded(), "level zero never silently becomes first level");
     Require(!ResolveObjectField(ability, "A001", "dataa1", 2).Succeeded(), "source key level mismatch rejects");
 }
+// 按钮位置看改完以后的 X 和 Y：格子里的、藏图标的 X = 0、Y = -11 直接写，别的在游戏里会崩溃，要作者明确说。
+void ButtonPositionsAreJudgedInPairs() {
+    ObjectCommandsFixture fixture; // 对象原来是普通 (2, 1)、关闭 (3, 1)，学习菜单没有填
+    const auto ability = fixture.Context(ObjectType::Ability);
+    const auto at = [](const char* name, std::int32_t value, bool asked = false) { return ObjectFieldChange{name, {}, {}, value, asked}; };
+    const auto place = [](const ObjectCommandContext& context, const std::vector<ObjectFieldChange>& changes) {
+        return PlanObjectFieldChanges(context, "A001", changes);
+    };
+    const auto refused = [](const auto& plan, const std::string& position) {
+        if (plan.Succeeded() || plan.diagnostics.empty()) return false;
+        const auto& problem = plan.diagnostics.front();
+        return problem.code == "OBJECT_VALUE_OUT_OF_RANGE" && problem.message.find(position) != std::string::npos
+            && problem.message.find("X 填 0、Y 填 -11") != std::string::npos && problem.message.find("崩溃") != std::string::npos;
+    };
+    const std::vector<std::pair<std::int32_t, std::int32_t>> outside{
+        {1, -11}, {3, -11}, {0, -1}, {0, -2}, {0, -10}, {0, -12}, {-1, 0}, {-11, 0}, {4, 0}, {0, 3}};
+    for (const auto& [x, y] : {std::pair{"abpx", "abpy"}, std::pair{"aubx", "auby"}, std::pair{"arpx", "arpy"}}) {
+        const auto hidden = place(ability, {at(x, 0), at(y, -11)});
+        const auto* changed = hidden.Succeeded() ? hidden.value->after.FindObject({ObjectType::Ability, "A001"}) : nullptr;
+        Require(changed && changed->modifications.size() == 2 && changed->modifications[1].value == Value{std::int32_t{-11}},
+            "a button is hidden without asking twice");
+        for (const auto& [column, row] : outside) {
+            Require(refused(place(ability, {at(x, column), at(y, row)}), "X = " + std::to_string(column) + "、Y = " + std::to_string(row)),
+                "every other place outside the panel needs the request");
+            Require(place(ability, {at(x, column, true), at(y, row, true)}).Succeeded(), "and is written on request");
+        }
+        Require(place(ability, {at(x, 3), at(y, 2)}).Succeeded(), "the last cell of the panel is an ordinary place");
+    }
+    Require(refused(place(ability, {at("abpy", -11)}), "X = 2、Y = -11"), "only the row: the column left behind crashes the game");
+    Require(refused(place(ability, {at("arpy", -11)}), "X 没有填、Y = -11"), "an unknown column is not taken for zero");
+    // 图标藏着的时候只改 X 同样会崩溃，改回格子里就好。
+    const auto hidden = place(ability, {at("abpx", 0), at("abpy", -11)});
+    auto concealed = ability; concealed.document = &hidden.value->after;
+    Require(refused(place(concealed, {at("abpx", 1)}), "X = 1、Y = -11"), "an ordinary column breaks a hidden button");
+    Require(place(concealed, {at("abpy", 2)}).Succeeded() && place(concealed, {at("abpx", 1), at("abpy", 2)}).Succeeded(), "the button comes back");
+    // 放行只管带着它的那一项；带的是超出格子的那一项就够了。
+    Require(!place(ability, {at("abpx", -1, true), at("abpy", -1)}).Succeeded(), "one item does not open the other");
+    const auto broken = place(ability, {at("abpx", 1), at("abpy", -11, true)});
+    Require(broken.Succeeded(), "the item outside the panel carries the request");
+    // 地图里本来就是会崩溃的一对：原样交回来不拦，改成藏图标的也不用放行。
+    auto crashing = ability; crashing.document = &broken.value->after;
+    Require(place(crashing, {at("abpx", 1), at("abpy", -11), ObjectFieldChange{"Hwe2", 1, {}, std::int32_t{3}}}).Succeeded(), "the values already there are not a change");
+    Require(place(crashing, {at("abpx", 0)}).Succeeded() && refused(place(crashing, {at("abpx", 2)}), "X = 2、Y = -11"), "only the right column repairs it");
+    // 七类对象都算，普通、关闭、学习菜单各算各的；每对只认 X 和 Y 两个数值字段。
+    ObjectFieldDefinition column;
+    column.objectType = ObjectType::Upgrade; column.sourceField = "Buttonpos"; column.index = 0; column.nativeValueType = NativeValueType::Int32;
+    auto row = column; row.index = 1;
+    auto closed = row; closed.sourceField = "Unbuttonpos";
+    auto third = column; third.index = 2;
+    auto text = column; text.nativeValueType = NativeValueType::String;
+    Require(ButtonOf(column) == ButtonKind::Ordinary && ButtonOf(row) == ButtonKind::Ordinary && ButtonOf(closed) == ButtonKind::Closed
+        && !ButtonOf(third) && !ButtonOf(text), "each button has its own pair");
+    ButtonPosition position;
+    for (const auto* half : {&column, &row, &closed}) position.Read(ButtonKind::Ordinary, *half, Value{half == &closed ? 9 : half->index * -11});
+    Require(position.x == 0 && position.y == -11 && position.Where() == ButtonPosition::Place::Hidden, "the other pair is left alone");
+}
 // 字段表的上下限平时照常检查；作者明确要范围以外的值时放开到正负 10 亿，填负数会出问题的字段说明后果。
 void ValuesBeyondTheListedRange() {
     ObjectCommandsFixture fixture;
@@ -185,16 +241,8 @@ void ValuesBeyondTheListedRange() {
         "a negative number of summoned units says what the game does");
     Require(PlanObjectFieldChanges(ability, "A001", std::array{ObjectFieldChange{"Hwe2", 1, {}, std::int32_t{-1}, true}}).Succeeded(),
         "and can still be written on request");
-    for (const auto* position : {"abpx", "abpy", "auby", "arpy"}) {
-        const auto hidden = PlanObjectFieldChanges(ability, "A001", std::array{ObjectFieldChange{position, {}, {}, std::int32_t{-11}}});
-        const auto* changed = hidden.Succeeded() ? hidden.value->after.FindObject({ObjectType::Ability, "A001"}) : nullptr;
-        Require(changed && changed->modifications.size() == 1 && changed->modifications[0].value == Value{std::int32_t{-11}},
-            "a button is hidden by a negative position without asking twice");
-        const auto beyond = PlanObjectFieldChanges(ability, "A001", std::array{ObjectFieldChange{position, {}, {}, std::int32_t{4}}});
-        Require(!beyond.Succeeded() && beyond.diagnostics.front().code == "OBJECT_VALUE_OUT_OF_RANGE", "a position to the right or below still needs the request");
-    }
     const auto* field = fixture.schema.FindNative(ObjectType::Unit, "uhpm");
-    Require(field && !IsButtonPosition(*field) && NegativeValueTip(*field).empty(), "an ordinary number has no such meaning");
+    Require(field && !ButtonOf(*field) && NegativeValueTip(*field).empty(), "an ordinary number has no such meaning");
     Require(field && LimitsOf(*field) && LimitsText(*LimitsOf(*field)) == "1 到 1000" && LimitsOf(*field)->Contains(1) && !LimitsOf(*field)->Contains(0),
         "limits come from the field table");
     Require(LimitsText({0.5, {}}) == "不小于 0.5" && LimitsText({{}, 100.0}) == "不大于 100" && LimitsText({}).empty(), "one-sided limits read naturally");
@@ -254,7 +302,7 @@ void DeletionRemainsFailClosed() {
 }
 }
 int main() {
-    try { AllKindsReadCreateAndRoundtrip(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); ValuesBeyondTheListedRange(); CompactTextRoundtrip(); DeletionRemainsFailClosed();
+    try { AllKindsReadCreateAndRoundtrip(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); CompactTextRoundtrip(); DeletionRemainsFailClosed();
         std::cout << "ObjectCommands tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "ObjectCommands test failure: " << error.what() << '\n'; return 1; }
 }

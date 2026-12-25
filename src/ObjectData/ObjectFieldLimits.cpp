@@ -50,9 +50,12 @@ constexpr FieldTip kNegativeValues[]{
     {"Omi1", "填负数，施放后英雄会消失，不再回来。"},                // 镜像
     {"Efn1", "填负数不会崩溃，但范围里的树会全部变成树人。"},        // 自然之力
 };
-constexpr std::string_view kHiddenButton = "填负数（作者们常把 Y 填成 -11），图标就不出现在命令面板里。";
-constexpr std::string_view kHiddenAbility = "填负数（作者们常把 Y 填成 -11），图标就不出现在命令面板里。"
-    "能开关、能自动施放的技能，开着的时候显示的是“按钮位置 - 关闭”那一个，要一起填。";
+// 按钮位置。能开关的技能多一句，说的是另一对字段。
+constexpr std::string_view kToggledButton = "要藏图标，X 填 0、Y 填 -11，两个一起填。别的填法，X 超出 0 到 3 或者 Y 超出 0 到 2，"
+    "游戏一要显示这个按钮就会崩溃（比如选中单位时）。能开关、能自动施放的技能，开着的时候显示的是“按钮位置 - 关闭”，那一对也要填。";
+constexpr std::string_view kButton = kToggledButton.substr(0, kToggledButton.find("能开关"));
+constexpr std::int32_t kPanelColumns = 4;
+constexpr std::int32_t kPanelRows = 3;
 
 } // namespace
 
@@ -81,14 +84,37 @@ std::string LimitsText(const FieldLimits& limits) {
     return {};
 }
 
-bool IsButtonPosition(const ObjectFieldDefinition& field) {
+std::optional<ButtonKind> ButtonOf(const ObjectFieldDefinition& field) {
+    if (!Numeric(field) || (field.index != 0 && field.index != 1)) return std::nullopt;
     const auto name = Text::LowerAscii(field.sourceField);
-    return Numeric(field) && (name == "buttonpos" || name == "unbuttonpos" || name == "researchbuttonpos");
+    if (name == "buttonpos") return ButtonKind::Ordinary;
+    if (name == "unbuttonpos") return ButtonKind::Closed;
+    if (name == "researchbuttonpos") return ButtonKind::Learn;
+    return std::nullopt;
+}
+
+// 两个字段的来源名相同，X 是 0 号，Y 是 1 号。
+void ButtonPosition::Read(ButtonKind kind, const ObjectFieldDefinition& field, const Value& value) {
+    const auto* number = std::get_if<std::int32_t>(&value);
+    if (number && ButtonOf(field) == kind) (field.index == 0 ? x : y) = *number;
+}
+
+// 不知道的那一半不拦：没有填过的对象照游戏自己的来；可是要藏图标，两个都得看得到。
+ButtonPosition::Place ButtonPosition::Where() const {
+    if ((!x || (*x >= 0 && *x < kPanelColumns)) && (!y || (*y >= 0 && *y < kPanelRows))) return Place::Panel;
+    return x == 0 && y == -11 ? Place::Hidden : Place::Crash;
+}
+
+std::string ButtonPosition::Text() const {
+    const auto half = [](const char* name, const std::optional<std::int32_t>& value) {
+        return std::string(name) + (value ? " = " + std::to_string(*value) : " 没有填");
+    };
+    return half("X", x) + "、" + half("Y", y);
 }
 
 std::string_view NegativeValueTip(const ObjectFieldDefinition& field) {
-    if (IsButtonPosition(field))
-        return field.objectType == ObjectType::Ability && Text::LowerAscii(field.sourceField) == "buttonpos" ? kHiddenAbility : kHiddenButton;
+    if (const auto kind = ButtonOf(field))
+        return field.objectType == ObjectType::Ability && kind == ButtonKind::Ordinary ? kToggledButton : kButton;
     if (field.objectType != ObjectType::Ability) return {};
     for (const auto& tip : kNegativeValues) if (tip.field == field.fieldId) return tip.text;
     return {};
