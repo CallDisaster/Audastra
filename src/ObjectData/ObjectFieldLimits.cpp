@@ -99,10 +99,10 @@ void ButtonPosition::Read(ButtonKind kind, const ObjectFieldDefinition& field, c
     if (number && ButtonOf(field) == kind) (field.index == 0 ? x : y) = *number;
 }
 
-// 不知道的那一半不拦：没有填过的对象照游戏自己的来；可是要藏图标，两个都得看得到。
 ButtonPosition::Place ButtonPosition::Where() const {
-    if ((!x || (*x >= 0 && *x < kPanelColumns)) && (!y || (*y >= 0 && *y < kPanelRows))) return Place::Panel;
-    return x == 0 && y == -11 ? Place::Hidden : Place::Crash;
+    const auto column = x.value_or(0), row = y.value_or(0);
+    if (column >= 0 && column < kPanelColumns && row >= 0 && row < kPanelRows) return Place::Panel;
+    return column == 0 && row == -11 ? Place::Hidden : Place::Crash;
 }
 
 std::string ButtonPosition::Text() const {

@@ -188,7 +188,11 @@ void ButtonPositionsAreJudgedInPairs() {
         Require(place(ability, {at(x, 3), at(y, 2)}).Succeeded(), "the last cell of the panel is an ordinary place");
     }
     Require(refused(place(ability, {at("abpy", -11)}), "X = 2、Y = -11"), "only the row: the column left behind crashes the game");
-    Require(refused(place(ability, {at("arpy", -11)}), "X 没有填、Y = -11"), "an unknown column is not taken for zero");
+    // 学习菜单的位置原版和地图里都没有填：游戏读不到就按 0 算，所以只填 Y = -11 藏得住；另一半填错了照样崩溃。
+    const auto unset = place(ability, {at("arpy", -11)});
+    Require(unset.Succeeded() && place(ability, {at("arpy", 2)}).Succeeded(), "a half nobody wrote is zero for the game");
+    Require(refused(place(ability, {at("arpy", 3)}), "X 没有填、Y = 3") && refused(place(ability, {at("arpx", -11)}), "X = -11、Y 没有填"),
+        "it does not excuse the half that was written");
     // 图标藏着的时候只改 X 同样会崩溃，改回格子里就好。
     const auto hidden = place(ability, {at("abpx", 0), at("abpy", -11)});
     auto concealed = ability; concealed.document = &hidden.value->after;

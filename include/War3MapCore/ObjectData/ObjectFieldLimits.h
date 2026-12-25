@@ -32,6 +32,7 @@ enum class ButtonKind { Ordinary, Closed, Learn };
 
 // 一个按钮位置的 X 和 Y，要一起看：游戏（1.27a）放按钮时不查范围，照 X、Y 直接去读内存。格子里的正常显示；
 // X = 0、Y = -11 读到的正好让它什么都不放，作者们拿它藏图标；别的都没有这个保证，在游戏里试过的都是一选中单位就崩溃（崩溃记录里是 Game.dll 0001:0038BCE3）。
+// 原版和地图里都没有填的那一半为空，游戏读不到它就按 0 算：魔法书这类原版没写位置的技能，只填 Y = -11 也藏得住。
 struct ButtonPosition {
     enum class Place { Panel, Hidden, Crash };
     std::optional<std::int32_t> x;
