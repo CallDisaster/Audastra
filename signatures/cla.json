@@ -1,3 +1,12 @@
 {
-  "signedContributors": []
+  "signedContributors": [
+    {
+      "name": "RyanYao6",
+      "id": 98397469,
+      "comment_id": 8034846494,
+      "created_at": "2026-12-24T13:42:55Z",
+      "repoId": 1413356013,
+      "pullRequestNo": 1
+    }
+  ]
 }
