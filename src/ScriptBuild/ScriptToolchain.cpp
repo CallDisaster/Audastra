@@ -118,8 +118,11 @@ std::optional<std::string> ReadFile(const std::filesystem::path& path) {
     return std::move(buffer).str();
 }
 
+// 太长时只留末尾，从下一行的开头留起：按字节切会切在半个汉字上。
 std::string Tail(const std::string& text) {
-    return text.size() <= kLogLimit ? text : "...\n" + text.substr(text.size() - kLogLimit);
+    if (text.size() <= kLogLimit) return text;
+    const auto line = text.find('\n', text.size() - kLogLimit);
+    return "...\n" + text.substr(line == std::string::npos ? text.size() - kLogLimit : line + 1);
 }
 
 // 工具说的话要给人看：新版 pjass 用 GBK 写中文，jasshelper 抄出来的代码却是 UTF-8，所以一行一行认编码。

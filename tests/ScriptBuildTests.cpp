@@ -437,6 +437,7 @@ void TestRuntimePipeline(const std::filesystem::path& root, const std::filesyste
         "the first line says what is wrong: " + failed->message);
     Require(Text::IsUtf8(failed->message) && failed->message.find("call MadeUp(\"中文\")") != std::string::npos,
         "each line of a checker is read in its own encoding");
+    Require(failed->message.find("...\n进度：第 ") != std::string::npos && failed->message.size() < 20'000, "a long log is cut between two lines");
     options.inProcessOnly = true; options.workDir = root / "explicit-isolation";
     const auto isolated = CompileMapScript(unsupported, options, {});
     Require(HasCode(isolated.diagnostics, "SCRIPT_IN_PROCESS_BACKEND_REQUIRED")
@@ -2536,6 +2537,7 @@ void TestGenerate(const std::filesystem::path& root) {
 
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) if (std::string_view(argv[i]) == "--scriptonly") {
+        for (int row = 0; row < 1500; ++row) std::cout << "进度：第 " << row << " 段\n"; // 长过消息里留的那一截
         std::cout << "original fallback selection fixture; no script evaluated\nCalling checker.exe\nlogs\\currentmapscript.j: 2 compile errors.\n"
             // 第一处是 GBK 写的“函数 MadeUp 没有定义”，下一行抄的代码是 UTF-8。
             "Line 12:  \xBA\xAF\xCA\xFD MadeUp \xC3\xBB\xD3\xD0\xB6\xA8\xD2\xE5\n    12 | call MadeUp(\"中文\")\n"
