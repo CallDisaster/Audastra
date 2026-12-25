@@ -8,6 +8,7 @@
 #include <QStandardItemModel>
 #include <QFile>
 #include <QLabel>
+#include <QObject>
 #include <QString>
 #include <QStringList>
 
@@ -32,6 +33,39 @@ inline QStringList DiagnosticLines(const War3Map::QtProject::EditorProject& proj
         lines << (model->index(row, 2).data().toString() + " · " + model->index(row, 3).data().toString()).left(4096);
     }
     return lines;
+}
+
+// 消息框放得下的说明：每条只写第一行，按行数收住，768 高的屏幕上点开“显示详情”以后，“确定”也还在屏幕里。
+// 写不下的、编译器的整段日志和警告在 more 里，由“显示详情”显示：那里能滚动，也能选中复制。
+struct NoticeText { QString title, body, more; };
+inline NoticeText FitNotice(const QString& summary, const QStringList& details, const QStringList& warnings) {
+    constexpr qsizetype kRows = 20, kRowLetters = 34, kLineLetters = 200;
+    bool cut = false;
+    const auto head = [&cut](const QString& line) {
+        if (line.size() <= kLineLetters) return line;
+        cut = true;
+        return line.left(line.at(kLineLetters - 1).isHighSurrogate() ? kLineLetters - 1 : kLineLetters) + QStringLiteral("…");
+    };
+    NoticeText text{head(summary), {}, {}};
+    QStringList lines, more;
+    qsizetype rows = 0, left = 0;
+    for (const auto& detail : details) {
+        if (detail.contains(QLatin1Char('\n')) && !more.contains(detail)) more << detail;
+        const auto first = detail.section(QLatin1Char('\n'), 0, 0);
+        if (summary.contains(first)) continue; // 标题里有的不再写
+        const auto line = head(first);
+        if (lines.contains(line)) continue;
+        const auto needs = 1 + line.size() / kRowLetters;
+        if (left || rows + needs > kRows) { ++left; continue; }
+        rows += needs;
+        lines << line;
+    }
+    if (left) lines << QObject::tr("还有 %1 条，点“显示详情”看").arg(left);
+    if (left || cut) more = details;
+    if (!warnings.isEmpty()) more << QObject::tr("警告（%1 条）").arg(warnings.size()) + QLatin1Char('\n') + warnings.join(QLatin1Char('\n'));
+    text.body = lines.join(QLatin1Char('\n'));
+    text.more = more.join(QStringLiteral("\n\n"));
+    return text;
 }
 
 inline std::filesystem::path NormalizeUiDataRoot(const std::filesystem::path& candidate) {

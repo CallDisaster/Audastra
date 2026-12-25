@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "AppHelpers.h"
 #include "CampaignModule.h"
 #include "TriggerReplaceRealCase.h"
 #include "TestLua.h"
@@ -141,6 +142,7 @@
 #include <QHostAddress>
 #include <QToolButton>
 #include <QTest>
+#include <QTextEdit>
 #include <QTimer>
 #include <QThread>
 #include <QTreeWidget>
@@ -774,6 +776,7 @@ private slots:
     void GameFolderAloneOpensAndSavesTriggers();
     void UnreadTriggersStillSaveObjects();
     void YdweScriptIsAskedAboutOnce();
+    void SaveNoticeFitsSmallScreens();
 
 private:
     enum class AgentHttpProbeKind { Objects, Variables, Entities, PlacementCopy, EntityFilters, EntityPosition, Sounds, Imports };
@@ -10833,6 +10836,57 @@ void NativeWorkbenchTests::YdweScriptIsAskedAboutOnce() {
     QVERIFY(!window.SaveMapArchiveToPath(refused));
     QVERIFY(LastMapSaveDiagnostics(*window.project_->diagnosticsModel_).contains(QStringLiteral("SCRIPT_STOCK_FUNCTIONS_CONFIRM_REQUIRED")));
     QCOMPARE(asked.size(), qsizetype{2});
+
+    // 没存成时，窗口正文只写每条的第一行；编译器那种很长的日志点“显示详情”才看得到，窗口不会高过屏幕。
+    QString log = QStringLiteral("检查未通过：第 3 行少了 endif");
+    for (int line = 1; line <= 200; ++line) log += QStringLiteral("\n日志第 %1 行").arg(line);
+    bool added = false;
+    const auto* rows = window.project_->diagnosticsModel_;
+    const auto adding = connect(rows, &QAbstractItemModel::rowsInserted, &window, [&](const QModelIndex&, int row) {
+        if (added || rows->index(row, 0).data().toString() != QStringLiteral("错误")) return; // 跟在这次保存自己的报错后面
+        added = true;
+        window.project_->AddDiagnostic(QStringLiteral("错误"), QStringLiteral("脚本"), QStringLiteral("TEST_LONG_LOG"), log);
+        window.project_->AddDiagnostic(QStringLiteral("错误"), QStringLiteral("脚本"), QStringLiteral("TEST_LAST"), QStringLiteral("脚本没有通过检查"));
+    });
+    QVERIFY(!window.RunMapSave(game, false, true)); // 目标是个文件夹，写不出去
+    QObject::disconnect(adding); QVERIFY(added);
+    const auto notices = window.findChildren<QMessageBox*>(QStringLiteral("mapSaveResult")); QVERIFY(!notices.isEmpty());
+    auto* notice = notices.back(); // 上一次的已经关掉，还没销毁
+    QVERIFY2(notice->text().contains(QStringLiteral("TEST_LAST")), qPrintable(notice->text())); // 标题写最后一条，正文不再重复它
+    QVERIFY(!notice->informativeText().contains(QStringLiteral("TEST_LAST")));
+    QVERIFY2(notice->informativeText().contains(QStringLiteral("TEST_LONG_LOG · 检查未通过：第 3 行少了 endif")), qPrintable(notice->informativeText()));
+    QVERIFY2(!notice->informativeText().contains(QStringLiteral("日志第 1 行")) && notice->informativeText().count(QLatin1Char('\n')) < 13,
+        qPrintable(notice->informativeText()));
+    QVERIFY(notice->detailedText().contains(QStringLiteral("日志第 200 行")));
+    notice->close();
+}
+// 报错再多、每条再长，消息框也不高过 768 的屏幕：正文按行数收住，全文在“显示详情”里。
+void NativeWorkbenchTests::SaveNoticeFitsSmallScreens() {
+    QStringList details;
+    for (int row = 1; row <= 24; ++row) details << QStringLiteral("第 %1 条：").arg(row) + QString(300, QChar(0x5B57)) + QStringLiteral("\n日志 %1").arg(row);
+    const auto text = AppDetail::FitNotice(QStringLiteral("地图未保存：") + details.back().section(QLatin1Char('\n'), 0, 0), details, {QStringLiteral("警告甲")});
+    qsizetype rows = 0;
+    for (const auto& line : text.body.split(QLatin1Char('\n'))) rows += 1 + line.size() / 34;
+    QVERIFY2(rows <= 21 && text.title.size() <= 201, qPrintable(text.body));
+    QVERIFY2(text.body.endsWith(QStringLiteral("条，点“显示详情”看")), qPrintable(text.body));
+    for (const auto& detail : details) QVERIFY(text.more.contains(detail));
+    QVERIFY(text.more.endsWith(QStringLiteral("警告（1 条）\n警告甲")));
+    // 几条短的照原样写，不多出一个“显示详情”。
+    const auto brief = AppDetail::FitNotice(QStringLiteral("地图未保存：乙"), {QStringLiteral("目标：甲"), QStringLiteral("乙")}, {});
+    QVERIFY(brief.title == QStringLiteral("地图未保存：乙") && brief.body == QStringLiteral("目标：甲") && brief.more.isEmpty());
+
+    QMessageBox box(QMessageBox::Warning, QStringLiteral("地图保存结果"), text.title, QMessageBox::Ok);
+    box.setTextFormat(Qt::PlainText);
+    box.setInformativeText(text.body);
+    box.setDetailedText(text.more);
+    box.show();
+    for (auto* button : box.buttons()) if (box.buttonRole(button) == QMessageBox::ActionRole) button->click();
+    QCoreApplication::processEvents();
+    if (const auto shots = qEnvironmentVariable("WAR3_TEST_SCREENSHOT_DIR"); !shots.isEmpty())
+        QVERIFY(box.grab().save(QDir(shots).filePath(QStringLiteral("save-notice.png"))));
+    QVERIFY2(box.height() <= 690, qPrintable(QString::number(box.height()))); // 768 减去任务栏和标题栏
+    auto* log = box.findChild<QTextEdit*>();
+    QVERIFY(log && log->isVisible() && log->textInteractionFlags().testFlag(Qt::TextSelectableByMouse));
 }
 int main(int argc, char** argv) {
     const bool mainHostRequested = [&] {

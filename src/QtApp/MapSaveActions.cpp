@@ -54,13 +54,14 @@ QMessageBox* SaveNotice(QMainWindow& window, bool interactive, bool success, con
         previous->setProperty(War3Map::QtFeedback::ErrorDialogUploadFilter::kOptOutProperty, true);
         previous->close();
     }
+    const auto text = AppDetail::FitNotice(summary, details, warnings);
     auto* result = new QMessageBox(success ? QMessageBox::Information : QMessageBox::Warning,
-        QObject::tr("地图保存结果"), summary, QMessageBox::Ok, &window);
+        QObject::tr("地图保存结果"), text.title, QMessageBox::Ok, &window);
     result->setObjectName(QStringLiteral("mapSaveResult"));
     result->setAttribute(Qt::WA_DeleteOnClose);
     result->setTextFormat(Qt::PlainText);
-    result->setInformativeText(details.join(QLatin1Char('\n')));
-    if (!warnings.isEmpty()) result->setDetailedText(QObject::tr("警告（%1 条）\n").arg(warnings.size()) + warnings.join(QLatin1Char('\n')));
+    result->setInformativeText(text.body);
+    if (!text.more.isEmpty()) result->setDetailedText(text.more);
     result->setWindowModality(Qt::NonModal);
     result->show();
     return result;
