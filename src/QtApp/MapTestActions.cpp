@@ -40,6 +40,7 @@
 #include <QScopedValueRollback>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QStatusBar>
 #include <QThread>
 #include <QTimer>
 #include <QUuid>
@@ -548,7 +549,10 @@ void MainWindow::WatchMapTest(const War3Map::QtApp::MapTestFolder& folder, const
             project_->AddDiagnostics(result->diagnostics);
             if (interactive) for (const auto& diagnostic : result->diagnostics) {
                 if (diagnostic.code == "MAP_TEST_PROCESS_EXIT") {
-                    QMessageBox::warning(this, tr("地图测试已退出"), QString::fromStdString(diagnostic.message) + advice);
+                    // 多半是作者自己中途结束的：写在状态栏和诊断里就够了，不弹窗。
+                    if (diagnostic.severity == War3Map::DiagnosticSeverity::Error || !advice.isEmpty())
+                        QMessageBox::warning(this, tr("地图测试已退出"), QString::fromStdString(diagnostic.message) + advice);
+                    else statusBar()->showMessage(QString::fromStdString(diagnostic.message), 10000);
                     break;
                 }
             }

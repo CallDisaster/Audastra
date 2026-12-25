@@ -614,14 +614,21 @@ Status MapTestLaunchLease::Cleanup() {
     impl_->cleaned = true;
     const auto crash = impl_->Crash();
     if ((impl_->exitCode != 0 && !impl_->stopped) || crash) {
+        // 任务管理器和 taskkill 结束进程用代码 1，PowerShell 等用 -1；游戏自己没留下出错报告时，多半就是这样结束的。
+        const bool ended = !crash && impl_->launcherGameIdentity && (impl_->exitCode == 1 || impl_->exitCode == 0xFFFFFFFFu);
         std::string detail = "游戏测试进程已退出（代码=" + std::to_string(impl_->exitCode) + "）。";
+        if (ended) detail = "游戏被中途结束了（代码=" + std::to_string(static_cast<std::int32_t>(impl_->exitCode))
+            + "）。在任务管理器里结束游戏就会这样；不是你结束的话，多半是别的程序结束了它。游戏自己没有留下出错报告。";
         if (crash) detail = "游戏出错退出了：" + crash->Summary() + "（代码=" + std::to_string(impl_->exitCode) + "）。游戏自己的出错报告：" + IO::GenericPathUtf8(crash->file);
+        bool failed = !ended;
         for (const auto& receipt : impl_->receipts) {
             const auto problem = ReceiptProblem(receipt);
-            if (problem.empty() && impl_->receipts.size() > 1) continue; // 几个窗口时只说出了错的
+            failed = failed || !problem.empty();
+            if (problem.empty() && (ended || impl_->receipts.size() > 1)) continue; // 几个窗口时只说出了错的
             detail += problem + " 报告：" + IO::GenericPathUtf8(receipt);
         }
-        result.diagnostics.push_back({DiagnosticSeverity::Error, "Map.Test", "MAP_TEST_PROCESS_EXIT", std::move(detail), std::nullopt});
+        result.diagnostics.push_back({failed ? DiagnosticSeverity::Error : DiagnosticSeverity::Warning, "Map.Test",
+            "MAP_TEST_PROCESS_EXIT", std::move(detail), std::nullopt});
     }
     return result;
 #else

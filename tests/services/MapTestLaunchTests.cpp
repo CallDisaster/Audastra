@@ -408,6 +408,20 @@ int wmain(int argc, wchar_t** argv) {
             && evidence.value->mapSha256 == evidencePlan.testMapSha256 && evidence.value->processId == observed.value->launcherProcessId,
             "original launch identity, nonce, map, VM and final acknowledgement match");
         Success(observed.value->lease->Cleanup(), "evidence run cleanup");
+        // 任务管理器用代码 1、PowerShell 用 -1 结束进程：游戏自己没留下出错报告时说明是被中途结束的，不当成错误；别的代码仍是错误。
+        for (const auto& [code, level] : {std::pair{L"1", DiagnosticSeverity::Warning}, std::pair{L"-1", DiagnosticSeverity::Warning},
+                 std::pair{L"3", DiagnosticSeverity::Error}}) {
+            auto killed = evidencePlan;
+            killed.gameMapCopy = task(std::wstring_view(code) == L"1" ? "killed-1" : std::wstring_view(code) == L"-1" ? "killed-2" : "failed-3");
+            killed.arguments = {L"--exit-code", code, L"0"};
+            auto killedRun = Script::detail::LaunchVerifiedMapTestPlan(killed); Success(killedRun, "fixture ends with a given code");
+            WaitTerminal(killedRun.value->lease);
+            const auto killedCleanup = killedRun.value->lease->Cleanup();
+            Require(Code(killedCleanup, "MAP_TEST_PROCESS_EXIT") && killedCleanup.diagnostics.back().severity == level,
+                "a game ended from outside is not reported as an error");
+            Require((killedCleanup.diagnostics.back().message.find("中途结束") != std::string::npos) == (level == DiagnosticSeverity::Warning),
+                "the text says what the code means");
+        }
         // 宿主给的环境变量到达游戏进程，同名的继承值以宿主为准；编辑器自己的环境不变。
         Require(SetEnvironmentVariableW(L"WARVK_LIVELINK_PIPE", L"stale-editor-value"), "set inherited stale value");
         auto paired = evidencePlan;

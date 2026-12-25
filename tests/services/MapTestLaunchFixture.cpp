@@ -145,6 +145,7 @@ int wmain(int argc, wchar_t** argv) {
     const auto milliseconds = std::stoul(argv[3]);
     if (milliseconds > 10000) return 3;
     if (mode == L"--input-window") return InputFixture(marker, static_cast<DWORD>(milliseconds));
+    if (mode == L"--exit-code") return std::stoi(argv[2]);
     if (mode == L"--evidence") {
         Audastra::Runtime32::Japi::RuntimeTestWriter writer;
         writer.Loaded(); writer.Installed(0, std::string(64, 'b')); writer.Hello(7);
