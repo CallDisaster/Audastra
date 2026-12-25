@@ -1288,8 +1288,10 @@ void WorldModule::PublishTerrainStrokeResult(Result<MapData::TerrainStrokeResult
         return;
     }
     // 落笔事件结束后再询问，避免在鼠标释放处理中开模态窗口。
+    // 照回答改完以前这一笔都不算画完：保存、关闭、别人的修改都等它。
     const auto revision = project_.mapEdits_->Revision();
-    QTimer::singleShot(0, this, [this, terrainBefore, revision] { ResolveStrandedUnits(terrainBefore, revision); });
+    std::shared_ptr<QObject> asking = project_.BeginPendingTerrainCommit();
+    QTimer::singleShot(0, this, [this, terrainBefore, revision, asking] { ResolveStrandedUnits(terrainBefore, revision); });
 }
 
 void WorldModule::ResolveStrandedUnits(std::shared_ptr<const MapData::TerrainGridSnapshot> before, std::uint64_t revision) {

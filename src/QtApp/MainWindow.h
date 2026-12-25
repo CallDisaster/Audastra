@@ -352,6 +352,9 @@ private:
     void CreateNewMap();
     void SaveAsMap();
     void SaveMapInPlace();
+    enum class AfterTerrain { Save, Test };
+    [[nodiscard]] bool WaitForTerrain(AfterTerrain next); // 还有地形没画完时记下这一次，画完接着做
+    void ContinueAfterTerrain();
     void RefreshRuntimeCompatibility();
     bool ApplyRuntimeUpgrade(const std::function<void()>& save);
     void ConfigureRuntimeUpgradeNotice(QMessageBox* notice, std::function<void()> save);
@@ -610,6 +613,7 @@ private:
     std::string announcedTheme_;
     // 最近一次 RunMapSave 是否因作者在确认框里选了取消而没有写出；测试据此安静结束，不报保存失败。
     bool saveCancelledByUser_ = false;
+    std::optional<std::pair<AfterTerrain, std::uint64_t>> afterTerrain_; // 等地形画完接着做的事，和按下时是哪一次打开的图
     War3Map::QtProject::LegacyMapBackupCheck* legacyMapBackupCheck_ = nullptr;
     bool autoRecoveryEnabled_ = true;
     bool writingRecovery_ = false;

@@ -21,6 +21,7 @@
 #include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/IO/FileBytes.h"
 
+#include <QApplication>
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QFileDialog>
@@ -472,10 +473,28 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
     return true;
 }
 
+bool MainWindow::WaitForTerrain(AfterTerrain next) {
+    afterTerrain_.reset();
+    if (!project_->HasPendingTerrainCommit()) return false;
+    afterTerrain_.emplace(next, project_->editRevision_.Generation());
+    statusBar()->showMessage(next == AfterTerrain::Test ? tr("还有地形没画完，画完就接着测试。") : tr("还有地形没画完，画完就接着保存。"));
+    return true;
+}
+
+void MainWindow::ContinueAfterTerrain() {
+    if (!afterTerrain_ || project_->HasPendingTerrainCommit()) return; // 又画起来了：等下一次放开
+    const auto [next, generation] = *afterTerrain_;
+    if (generation != project_->editRevision_.Generation()) { afterTerrain_.reset(); statusBar()->clearMessage(); return; } // 已经换了图
+    // 有窗口在等作者回答，或者别的保存还没完：等它过去
+    if (QApplication::activeModalWidget() || project_->savingMap_) { QTimer::singleShot(100, this, &MainWindow::ContinueAfterTerrain); return; }
+    if (next == AfterTerrain::Test) TestMap(); else SaveMapInPlace();
+}
+
 void MainWindow::SaveMapInPlace() {
+    // 战役文件和地形无关，不用等
+    if (!HasHLuaProject() && CurrentModule() == "campaign" && campaignModule_->Session()) { (void)campaignModule_->Save(); return; }
+    if (WaitForTerrain(AfterTerrain::Save)) return;
     if(HasHLuaProject()){(void)SaveHLuaMap(false);return;}
-    if (CurrentModule() == "campaign" && campaignModule_->Session()) { (void)campaignModule_->Save(); return; }
-    if (!CheckPendingTerrainCommit(tr("保存地图"))) return;
     if (project_->archiveSession_ == nullptr) {
         // 从展开目录打开时没有地图归档，Ctrl+S 保存工程。
         if (!project_->projectRoot_.empty()) SaveEditorProject();

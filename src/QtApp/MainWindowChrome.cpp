@@ -136,6 +136,10 @@ void MainWindow::ConnectModules() {
     connect(objectsModule_, &War3Map::Modules::ObjectModule::GameRootRequested, this, &MainWindow::SelectGameRoot);
     connect(objectsModule_, &War3Map::Modules::ObjectModule::ContextChanged, this, &MainWindow::UpdateBreadcrumb);
     connect(project_.get(), &War3Map::QtProject::EditorProject::ImportsEdited, this, &MainWindow::ScheduleRecovery);
+    connect(project_.get(), &War3Map::QtProject::EditorProject::PendingTerrainCommitStateChanged, this, [this](bool pending) {
+        // 信号在提交收尾的中途发出，让那一步走完再接着做
+        if (!pending && afterTerrain_) QTimer::singleShot(0, this, &MainWindow::ContinueAfterTerrain);
+    });
     connect(project_.get(), &War3Map::QtProject::EditorProject::ImportsChanged, this, &MainWindow::UpdateLuaReloadPending);
     connect(project_.get(), &War3Map::QtProject::EditorProject::LuaSourceChanged, this, [this] {
           UpdateEditDirtyFlags();

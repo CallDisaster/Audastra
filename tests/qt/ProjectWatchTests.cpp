@@ -7,6 +7,7 @@
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 
 #include <QApplication>
+#include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -57,6 +58,7 @@ private slots:
     void WatchBudgetIsVisibleAndResetClearsObservation();
     void PendingTerrainCommitProtectsSaveCloseAndSwitch();
     void PendingTerrainCommitTokensDoNotChangeRevision();
+    void SavingAskedForWhileDrawingRunsAfterwards();
 };
 
 void ProjectWatchTests::PendingTerrainCommitTokensDoNotChangeRevision() {
@@ -98,7 +100,7 @@ void ProjectWatchTests::PendingTerrainCommitProtectsSaveCloseAndSwitch() {
     QVERIFY(!window.SaveEditorProjectToPath(target));
     QVERIFY(!window.SaveMapArchiveToPath(NativePath(fixture.filePath("pending.w3x"))));
     window.SaveMapInPlace();
-    QVERIFY(window.statusBar()->currentMessage().contains(QString::fromUtf8("地形操作正在核对并提交")));
+    QVERIFY(window.statusBar()->currentMessage().contains(QString::fromUtf8("画完就接着保存"))); QVERIFY(window.afterTerrain_);
     // 若入口回归，及时关闭多余对话框并明确失败，避免把本测试变成等待用户输入。
     bool openedDialog = false;
     QTimer dialogCloser;
@@ -130,6 +132,39 @@ void ProjectWatchTests::PendingTerrainCommitProtectsSaveCloseAndSwitch() {
     QVERIFY(window.ConfirmDiscardPendingEdits(QString::fromUtf8("关闭")));
     QVERIFY(window.OpenWorkspacePath(NativePath(other)));
     QCOMPARE(window.project_->projectRoot_, NativePath(other));
+    QTRY_VERIFY(!window.afterTerrain_); // 等着的那一次是给上一张图的，换了图就不存
+    QVERIFY(window.project_->projectFilePath_.empty());
+}
+
+// 还没画完就按 Ctrl+S：记下来，画完、窗口也回答完以后存一次。
+void ProjectWatchTests::SavingAskedForWhileDrawingRunsAfterwards() {
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    const auto root = fixture.filePath("workspace"); QVERIFY(Write(root + "/table/unit.ini", kUnit));
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    QVERIFY(window.OpenWorkspacePath(NativePath(root)));
+    const auto target = fixture.filePath("drawing.forge"); QVERIFY(window.SaveEditorProjectToPath(NativePath(target)));
+    auto* document = window.project_->objectDocuments_[0].get(); QVERIFY(document && document->Objects().size() == 1);
+    const auto& object = document->Objects().front();
+    QVERIFY(document->SetModification(object.key, object.modifications.front().key, std::int32_t{888}).Succeeded());
+    window.objectsModule_->MarkCurrentObjectDocumentDirty();
+    const auto before = Read(target);
+    auto pending = window.project_->BeginPendingTerrainCommit();
+    window.SaveMapInPlace(); window.SaveMapInPlace();
+    QTest::qWait(150); QCOMPARE(Read(target), before);
+    QDialog question; question.setModal(true); question.show();
+    pending.reset();
+    QTest::qWait(250); QCOMPARE(Read(target), before); QVERIFY(window.afterTerrain_); // 有窗口在等回答
+    question.close();
+    QTRY_VERIFY(!window.afterTerrain_); QTRY_VERIFY(Read(target) != before);
+    QVERIFY(!window.project_->editRevision_.IsDirty(War3Map::EditSaveTarget::Project));
+    const auto saved = Read(target);
+    pending = window.project_->BeginPendingTerrainCommit(); pending.reset(); // 没再按过：不会自己存
+    QTest::qWait(150); QCOMPARE(Read(target), saved); QVERIFY(!window.afterTerrain_);
+    // 测试地图也一样：画完接着走测试的入口（这里没有打开地图，走到那一步为止）。
+    pending = window.project_->BeginPendingTerrainCommit(); window.TestMap();
+    QVERIFY(window.statusBar()->currentMessage().contains(QString::fromUtf8("画完就接着测试")));
+    pending.reset();
+    QTRY_VERIFY(window.statusBar()->currentMessage().contains(QString::fromUtf8("请先打开一张地图"))); QVERIFY(!window.afterTerrain_);
 }
 
 void ProjectWatchTests::DirectoryEventsDoNotDiscardEdits() {
