@@ -4,7 +4,8 @@
 
 class QLineEdit;
 class QListWidget;
-class QTextBrowser;
+
+namespace War3Map::UiKit { class MarkdownPage; }
 
 // 使用帮助：按“## 标题”把帮助文档分节，左侧目录 + 搜索，右侧显示本节。
 // 编辑器界面不放说明文字，用法和限制都写在这份帮助里。
@@ -22,6 +23,6 @@ private:
 
     QLineEdit* search_ = nullptr;
     QListWidget* topics_ = nullptr;
-    QTextBrowser* page_ = nullptr;
+    War3Map::UiKit::MarkdownPage* page_ = nullptr;
     QStringList sections_;
 };

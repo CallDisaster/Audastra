@@ -8,6 +8,7 @@
 #include "Widgets/DraftInput.h"
 #include "Widgets/PlainToolTip.h"
 #include "Widgets/LoadingCard.h"
+#include "Widgets/MarkdownPage.h"
 #include "Widgets/CommandPalette.h"
 #include "Widgets/NotificationStack.h"
 #include "Widgets/ChangesPanel.h"
@@ -23,7 +24,9 @@
 #include <QApplication>
 #include <QFileInfo>
 #include <QStandardPaths>
+#include <QScrollBar>
 #include <QTableWidget>
+#include <QTemporaryDir>
 #include <QWindow>
 #include <QFontDatabase>
 #include <QFontMetricsF>
@@ -50,6 +53,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QTextDocument>
 #include <QTextBlock>
 #include <QTextCursor>
@@ -167,6 +171,8 @@ private slots:
     void markdownReportsCodeBlocksAndKeepsGapsAroundTables();
     void fontsUseBrowserLikeSmoothing();
     void markdownLargeDocumentBatchesLayoutUpdates();
+    void markdownPageFollowsTheThemeAndReadsNoFiles();
+    void helpAndReleaseNotesLeaveNoMarks();
 };
 
 void UiKitTests::backgroundTasksCrossThreadAndIndicator() {
@@ -1321,6 +1327,93 @@ void UiKitTests::fontsUseBrowserLikeSmoothing() {
     RenderMarkdown(document, QStringLiteral("正文 `code`"), theme, false);
     QVERIFY(smooth(document.defaultFont()));
     QGuiApplication::setFont(before);
+}
+
+void UiKitTests::markdownPageFollowsTheThemeAndReadsNoFiles() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    // 本机图片存在也不能被正文里的图片语法读取。
+    const QUrl local = QUrl::fromLocalFile(directory.filePath(QStringLiteral("local.png")));
+    QImage pixel(4, 4, QImage::Format_ARGB32);
+    pixel.fill(Qt::red);
+    QVERIFY(pixel.save(local.toLocalFile()));
+    QString source = QStringLiteral("## 标题\n\n![图](%1)\n\n```text\n第一行代码\n```\n\n[网页](https://example.invalid)\n\n").arg(local.toString());
+    for (int i = 0; i < 60; ++i) source += QStringLiteral("第 %1 段正文。\n\n").arg(i);
+    const auto& dark = ThemeManager::Theme(QStringLiteral("ember"));
+    const auto& light = ThemeManager::Theme(QStringLiteral("paper"));
+    ThemeManager theme;
+    theme.ApplyTheme(QStringLiteral("ember"));
+    const auto restore = qScopeGuard([&theme] { theme.ApplyTheme(QStringLiteral("graphite")); }); // 后面的用例沿用前面留下的主题
+    MarkdownPage page;
+    page.resize(420, 300);
+    page.show();
+    page.ShowMarkdown(source);
+    const auto find = [&page](const QString& text) {
+        for (QTextBlock block = page.document()->begin(); block.isValid(); block = block.next())
+            if (block.text() == text) return block;
+        return QTextBlock();
+    };
+    const auto colour = [&](const QString& text) {
+        const auto block = find(text);
+        return block.isValid() && !block.begin().atEnd() ? block.begin().fragment().charFormat().foreground().color() : QColor();
+    };
+    QVERIFY(find(QStringLiteral("[图片：图]")).isValid());
+    QVERIFY(page.document()->resource(QTextDocument::ImageResource, local).value<QImage>().isNull());
+    QCOMPARE(colour(QStringLiteral("网页")), ToQColor(dark.colors.accent));
+    // 代码文字左边的内边距里要看得到底板的颜色。
+    const QRectF code = page.document()->documentLayout()->blockBoundingRect(find(QStringLiteral("第一行代码")));
+    const QImage shot = page.viewport()->grab().toImage();
+    const QPoint inside = (QPointF(code.left() - kCodeBlockPaddingX / 2.0, code.center().y()) * shot.devicePixelRatio()).toPoint();
+    QCOMPARE(shot.pixelColor(inside).name(), ToQColor(dark.colors.raised).name());
+    page.verticalScrollBar()->setValue(page.verticalScrollBar()->maximum() / 2);
+    const int place = page.verticalScrollBar()->value();
+    QVERIFY(place > 0);
+    theme.ApplyTheme(QStringLiteral("paper"));
+    QTRY_COMPARE(colour(QStringLiteral("第 3 段正文。")), ToQColor(light.colors.textBody));
+    QCOMPARE(page.verticalScrollBar()->value(), place);
+    // 不能点的网址和正文同色；换一篇回到开头。
+    page.setTextInteractionFlags(Qt::TextSelectableByMouse);
+    page.ShowMarkdown(source);
+    QCOMPARE(colour(QStringLiteral("网页")), ToQColor(light.colors.textBody));
+    QCOMPARE(page.verticalScrollBar()->value(), 0);
+    page.ShowMarkdown({});
+    QVERIFY(page.document()->isEmpty());
+}
+
+// 帮助和发布说明排版后不能剩下 Markdown 记号：反引号没配对、加粗没闭合、表格缺分隔行都会露出来。
+void UiKitTests::helpAndReleaseNotesLeaveNoMarks() {
+    const QString help = QFINDTESTDATA("../../assets/help/help.zh-CN.md");
+    QVERIFY(!help.isEmpty());
+    QStringList files{help};
+    const QDir releases(QFileInfo(help).absolutePath() + QStringLiteral("/../../docs/releases"));
+    for (const auto& entry : releases.entryInfoList({QStringLiteral("*.md")}, QDir::Files)) files << entry.absoluteFilePath();
+    QVERIFY(files.size() > 1);
+    const auto shots = qEnvironmentVariable("WAR3_TEST_SCREENSHOT_DIR");
+    const QRegularExpression marks(QStringLiteral("\\*\\*|`|^#+ |\\|-{2,}|\\]\\("), QRegularExpression::MultilineOption);
+    QStringList left;
+    for (const auto& path : files) {
+        QFile file(path);
+        QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(path));
+        const auto text = QString::fromUtf8(file.readAll());
+        if (!shots.isEmpty()) {
+            MarkdownPage page;
+            page.setPalette(ThemeManager::PaletteFor(ThemeManager::Theme(QStringLiteral("ember"))));
+            page.setFont(UiFont(LoadFonts(QString())));
+            page.document()->setDocumentMargin(14);
+            page.resize(760, 900);
+            page.show();
+            page.ShowMarkdown(text);
+            QVERIFY(page.grab().save(QDir(shots).filePath(QStringLiteral("page-") + QFileInfo(path).completeBaseName() + QStringLiteral(".png"))));
+        }
+        QTextDocument document;
+        const auto blocks = RenderMarkdown(document, text, MarkdownTheme{}, false);
+        for (QTextBlock block = document.begin(); block.isValid(); block = block.next()) {
+            const bool code = std::any_of(blocks.begin(), blocks.end(),
+                [&block](const MarkdownCodeBlock& item) { return block.position() >= item.first && block.position() <= item.last; });
+            if (!code && marks.match(block.text()).hasMatch()) left << QFileInfo(path).fileName() + QStringLiteral("：") + block.text().left(80);
+        }
+    }
+    QVERIFY2(left.isEmpty(), qPrintable(left.join(u'\n')));
 }
 
 void UiKitTests::markdownLargeDocumentBatchesLayoutUpdates() {

@@ -71,12 +71,6 @@ void Capture(QWidget& widget, const QString& name) {
     QVERIFY2(metadataFile.flush(), "Cannot flush the capture metadata");
     qInfo().noquote() << "Update Qt original-fixture capture:" << path << "metadata:" << metadataFile.fileName();
 }
-bool HasAnchor(const QTextDocument& document) {
-    for (auto block = document.begin(); block != document.end(); block = block.next())
-        for (auto fragment = block.begin(); !fragment.atEnd(); ++fragment)
-            if (fragment.fragment().charFormat().isAnchor()) return true;
-    return false;
-}
 bool HasImage(const QTextDocument& document) {
     for (auto block = document.begin(); block != document.end(); block = block.next())
         for (auto fragment = block.begin(); !fragment.atEnd(); ++fragment)
@@ -163,11 +157,11 @@ void UpdateDialogTests::AvailableVersionIsPlainTextAndSkipPersistsWithoutDownloa
     QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Available, 3000);
     auto* primary = dialog.findChild<QPushButton*>("primaryButton"); auto* skip = dialog.findChild<QPushButton*>("updateSkipButton");
     QVERIFY(primary->isVisible() && primary->isEnabled()); QCOMPARE(primary->text(), QStringLiteral("更新")); QVERIFY(skip->isVisible());
-    // 原始 HTML 只按文字显示，不生成可点击的链接。
+    // 原始 HTML 只按文字显示，里面的网址点了也不会打开。
     const auto* shown = dialog.findChild<QTextEdit*>("updateReleaseNotes");
     QVERIFY(shown->toPlainText().contains(QStringLiteral("<a href=\"https://example.invalid\">")));
     QVERIFY(shown->toPlainText().contains(QStringLiteral("第二行发布内容")));
-    QVERIFY(!HasAnchor(*shown->document()));
+    QCOMPARE(shown->textInteractionFlags() & Qt::LinksAccessibleByMouse, Qt::TextInteractionFlags{});
     QCOMPARE(dialog.findChild<QLabel*>("updateStatus")->textFormat(), Qt::PlainText); QCOMPARE(server.requests.size(), 1);
     Capture(dialog, QStringLiteral("update-available-graphite"));
     QTest::mouseClick(skip, Qt::LeftButton); QCOMPARE(client.Status().state, UpdateState::Skipped);
@@ -190,13 +184,16 @@ void UpdateDialogTests::ReleaseNotesRenderMarkdownWithoutLoadingResources() {
     QVERIFY2(!text.contains(QStringLiteral("##")) && !text.contains(QStringLiteral("**")) && !text.contains(QStringLiteral("|---")), qPrintable(text));
     QVERIFY(text.contains(QStringLiteral("下载这个")) && text.contains(QStringLiteral("项目")));
     QVERIFY(HasTable(*shown->document()));
-    // 表头格只有表头文字一段且加粗，不留导入时的空段落。
+    // 表头和内容各在自己的格子里，表头不比正文细。
     QTextTable* table = nullptr;
-    for (auto block = shown->document()->begin(); block.isValid() && !table; block = block.next()) table = QTextCursor(block).currentTable();
-    const auto header = shown->document()->findBlock(table->cellAt(0, 0).firstPosition());
-    QCOMPARE(header.text(), QStringLiteral("文件"));
-    QCOMPARE(QTextCursor(header).charFormat().fontWeight(), int(QFont::Bold));
-    QVERIFY(!HasImage(*shown->document()) && text.contains(QStringLiteral("[图片]")));
+    QTextBlock header;
+    for (auto block = shown->document()->begin(); block.isValid() && !table; block = block.next())
+        if (block.text() == QStringLiteral("文件")) { header = block; table = QTextCursor(block).currentTable(); }
+    QVERIFY(table && table->rows() == 2 && table->columns() == 2);
+    QCOMPARE(shown->document()->findBlock(table->cellAt(0, 0).firstPosition()), header);
+    QCOMPARE(shown->document()->findBlock(table->cellAt(1, 0).firstPosition()).text(), QStringLiteral("a.zip"));
+    QVERIFY(header.begin().fragment().charFormat().fontWeight() >= QFont::DemiBold);
+    QVERIFY(!HasImage(*shown->document()) && text.contains(QStringLiteral("[图片：图]")));
     QCOMPARE(shown->textInteractionFlags() & Qt::LinksAccessibleByMouse, Qt::TextInteractionFlags{});
     const auto resource = shown->document()->resource(QTextDocument::ImageResource, QUrl::fromLocalFile(image));
     QVERIFY(resource.value<QImage>().isNull());

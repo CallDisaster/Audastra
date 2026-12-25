@@ -1,7 +1,10 @@
 #include "Markdown/MarkdownRenderer.h"
 
+#include "Fonts/FontLoader.h"
 #include "Markdown/TexRenderer.h"
+#include "Theme/ThemeManager.h"
 
+#include <QAbstractTextDocumentLayout>
 #include <QHash>
 #include <QFontMetricsF>
 #include <QRegularExpression>
@@ -17,6 +20,7 @@
 #include <QTextDocument>
 #include <QUrl>
 #include <QVariant>
+#include <QWidget>
 
 #include <algorithm>
 #include <array>
@@ -992,6 +996,31 @@ QString Convert(const QString& markdown, Context& ctx) {
 
 } // namespace
 
+MarkdownTheme MarkdownThemeFor(const QWidget& widget, int pixelSize) {
+    const auto& tokens = ThemeManager::ThemeForWidget(&widget);
+    const auto& c = tokens.colors;
+    MarkdownTheme theme;
+    theme.text = ToQColor(c.textBody);
+    theme.headingText = ToQColor(c.text);
+    theme.inlineCodeAccent = ToQColor(c.inlineCodeAccent);
+    theme.muted = ToQColor(c.muted);
+    theme.link = ToQColor(c.accent);
+    theme.codeText = ToQColor(c.text);
+    theme.codeBackground = ToQColor(c.raised);
+    theme.inlineCodeBackground = ToQColor(c.raised);
+    const QColor line = ToQColor(c.line), ink = ToQColor(c.text);
+    theme.border = QColor::fromRgbF(line.redF() * 0.75f + ink.redF() * 0.25f, line.greenF() * 0.75f + ink.greenF() * 0.25f,
+        line.blueF() * 0.75f + ink.blueF() * 0.25f);
+    theme.rowLine = line;
+    theme.quoteBar = line;
+    theme.dark = tokens.dark;
+    theme.textFamily = widget.font().family();
+    theme.codeFamily = MonoFont().family();
+    theme.pixelSize = pixelSize;
+    theme.devicePixelRatio = widget.devicePixelRatioF();
+    return theme;
+}
+
 QString MarkdownToHtml(const QString& markdown, const MarkdownTheme& theme, bool math, const MathImageFactory& mathImage) {
     Context ctx{theme, math, mathImage, {}, {}};
     return Convert(markdown, ctx);
@@ -1091,6 +1120,26 @@ std::vector<MarkdownCodeBlock> RenderMarkdown(QTextDocument& document, const QSt
     cursor.endEditBlock();
     if (!images.empty()) document.markContentsDirty(0, document.characterCount());
     return codeBlocks;
+}
+
+QRectF CodeBlockCard(const QTextDocument& document, const MarkdownCodeBlock& block) {
+    const auto* layout = document.documentLayout();
+    const QRectF first = layout->blockBoundingRect(document.findBlock(block.first));
+    const QRectF last = layout->blockBoundingRect(document.findBlock(block.last));
+    return {QPointF(std::max<qreal>(0, first.left() - kCodeBlockPaddingX), first.top() - kCodeBlockPaddingTop),
+        QPointF(document.textWidth() - document.documentMargin(), last.bottom() + kCodeBlockPaddingBottom)};
+}
+
+void PaintCodeBlockCards(QPainter& painter, const QTextDocument& document, const std::vector<MarkdownCodeBlock>& blocks,
+    const MarkdownTheme& theme, const QRectF& visible) {
+    constexpr qreal kRadius = 10;
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(theme.rowLine, 1));
+    painter.setBrush(theme.codeBackground);
+    for (const auto& block : blocks) {
+        const QRectF card = CodeBlockCard(document, block);
+        if (card.intersects(visible)) painter.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), kRadius, kRadius);
+    }
 }
 
 } // namespace War3Map::UiKit

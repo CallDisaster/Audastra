@@ -35,6 +35,7 @@ qt_add_library(War3MapQtUiKit STATIC
     Widgets/ChangesPanel.cpp
     Widgets/ChangesPanel.h
     Widgets/DraftInput.cpp Widgets/DraftInput.h
+    Widgets/MarkdownPage.cpp Widgets/MarkdownPage.h
     Widgets/ElidedLabel.cpp
     Widgets/ElidedLabel.h
     Widgets/Motion.cpp

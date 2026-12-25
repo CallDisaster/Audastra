@@ -150,7 +150,6 @@ void AddFields(QTreeWidgetItem* parent, const QJsonValue& value, int depth, int&
 }
 
 constexpr int kBodyPixelSize = 15;
-constexpr qreal kCodeCardRadius = 10;
 constexpr int kCodeCopySize = 26;
 
 class MessageText final : public QTextBrowser {
@@ -268,17 +267,10 @@ protected:
         UpdateHeight();
     }
 
-    // 富文本单元格只能铺直角底色，代码块的圆角底板先画在文字下面。
     void paintEvent(QPaintEvent* event) override {
         if (!codeBlocks_.empty()) {
             QPainter painter(viewport());
-            painter.setRenderHint(QPainter::Antialiasing);
-            painter.setPen(QPen(codeLine_, 1));
-            painter.setBrush(codeFill_);
-            for (const auto& block : codeBlocks_) {
-                const QRectF card = CodeCard(block);
-                if (card.intersects(QRectF(event->rect()))) painter.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), kCodeCardRadius, kCodeCardRadius);
-            }
+            UiKit::PaintCodeBlockCards(painter, *document(), codeBlocks_, theme_, QRectF(event->rect()));
         }
         QTextBrowser::paintEvent(event);
     }
@@ -306,35 +298,11 @@ private:
     }
 
     void Render(bool math) {
-        UiKit::MarkdownTheme theme;
-        const auto* tokens = &UiKit::ThemeManager::ThemeForWidget(this);
-        theme.text = UiKit::ToQColor(tokens->colors.textBody);
-        theme.headingText = UiKit::ToQColor(tokens->colors.text);
-        theme.inlineCodeAccent = UiKit::ToQColor(tokens->colors.inlineCodeAccent);
-        // 颜色全部取主题令牌：独立浮动窗口里的控件调色板可能还是系统默认（浅色），
-        // 按调色板取 AlternateBase 会让代码块和表头变成白底、浅色字看不见。
-        const auto& c = tokens->colors;
-        theme.muted = UiKit::ToQColor(c.muted);
-        theme.link = UiKit::ToQColor(c.accent);
-        theme.codeText = UiKit::ToQColor(c.text);
-        theme.codeBackground = UiKit::ToQColor(c.raised);
-        theme.inlineCodeBackground = UiKit::ToQColor(c.raised);
-        const QColor line = UiKit::ToQColor(c.line), ink = UiKit::ToQColor(c.text);
-        theme.border = QColor::fromRgbF(line.redF() * 0.75f + ink.redF() * 0.25f, line.greenF() * 0.75f + ink.greenF() * 0.25f,
-            line.blueF() * 0.75f + ink.blueF() * 0.25f);
-        theme.rowLine = line;
-        theme.quoteBar = line;
-        codeFill_ = theme.codeBackground;
-        codeLine_ = line;
-        theme.dark = tokens->dark;
-        theme.textFamily = font().family();
-        theme.codeFamily = UiKit::MonoFont(13).family();
-        theme.pixelSize = kBodyPixelSize;
-        theme.devicePixelRatio = devicePixelRatioF();
+        theme_ = UiKit::MarkdownThemeFor(*this, kBodyPixelSize);
         // 整篇重排期间阻止 documentSizeChanged 重入 UpdateHeight，待批量样式完成后统一测一次高度。
         const bool previousAdjusting = adjusting_;
         adjusting_ = true;
-        codeBlocks_ = UiKit::RenderMarkdown(*document(), source_, theme, math);
+        codeBlocks_ = UiKit::RenderMarkdown(*document(), source_, theme_, math);
         settled_ = math;
         renderedCurrent_ = true;
         adjusting_ = previousAdjusting;
@@ -351,22 +319,12 @@ private:
         adjusting_ = false;
     }
 
-    // 代码块在正文里占满一行宽；上下边由首尾两段文字的位置加内边距得到。
-    [[nodiscard]] QRectF CodeCard(const UiKit::MarkdownCodeBlock& block) const {
-        const auto* layout = document()->documentLayout();
-        const QRectF first = layout->blockBoundingRect(document()->findBlock(block.first));
-        const QRectF last = layout->blockBoundingRect(document()->findBlock(block.last));
-        const qreal left = std::max<qreal>(0, first.left() - UiKit::kCodeBlockPaddingX);
-        return {QPointF(left, first.top() - UiKit::kCodeBlockPaddingTop),
-            QPointF(document()->textWidth(), last.bottom() + UiKit::kCodeBlockPaddingBottom)};
-    }
-
     void PlaceCopyButtons() {
         while (copyButtons_.size() < codeBlocks_.size()) AddCopyButton();
         for (std::size_t i = 0; i < copyButtons_.size(); ++i) {
             QToolButton* button = copyButtons_[i];
             if (i >= codeBlocks_.size()) { button->hide(); continue; }
-            const QRectF card = CodeCard(codeBlocks_[i]);
+            const QRectF card = UiKit::CodeBlockCard(*document(), codeBlocks_[i]);
             button->move(static_cast<int>(card.right()) - kCodeCopySize - 6, static_cast<int>(card.top()) + 5);
             button->show();
         }
@@ -399,7 +357,7 @@ private:
     QTimer renderTimer_;
     std::vector<UiKit::MarkdownCodeBlock> codeBlocks_;
     std::vector<QToolButton*> copyButtons_;
-    QColor codeFill_, codeLine_;
+    UiKit::MarkdownTheme theme_;
 };
 
 class MessageRow final : public QWidget {

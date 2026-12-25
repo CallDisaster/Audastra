@@ -9,10 +9,10 @@
 class QLabel;
 class QCheckBox;
 class QComboBox;
-class QTextEdit;
 class QProgressBar;
 class QPushButton;
 
+namespace War3Map::UiKit { class MarkdownPage; }
 namespace War3Map::QtUpdate {
 
 // 主题、字体和焦点反馈继承现有原生Qt工作台；不访问网络之外的地图或窗口状态。
@@ -43,7 +43,7 @@ private:
     QLabel* current_ = nullptr;
     QLabel* available_ = nullptr;
     QLabel* message_ = nullptr;
-    QTextEdit* notes_ = nullptr;
+    UiKit::MarkdownPage* notes_ = nullptr;
     QString shownNotes_;
     QProgressBar* progress_ = nullptr;
     QLabel* progressText_ = nullptr;
