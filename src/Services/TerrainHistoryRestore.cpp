@@ -24,15 +24,7 @@ Output Failure(const char* code, const char* message) {
 // 能力/预算不足仍可保留raw工程。来源、保存站或typed重放失败必须硬拒绝，
 // 不能把篡改后的历史当作一次成功的raw恢复。原始原因始终保留。
 Output HistoryFailure(std::vector<Diagnostic> diagnostics) {
-    const auto budget = [](const auto& item) {
-        return item.code == "TERRAIN_REPLAY_BUDGET" || item.code == "TERRAIN_JOURNAL_BUDGET" || item.code == "TERRAIN_HISTORY_BUDGET"
-            || item.code == "TERRAIN_PATHING_RESOURCE_BUDGET" || item.code == "TERRAIN_NATIVE_OBJECT_BUDGET"
-            || item.code == "TERRAIN_SAVE_PLAN_BUDGET" || item.code == "TERRAIN_FINAL_INPUT_BUDGET"
-            || item.code == "EXACT_MEMBER_LIMIT" || item.code == "FILE_READ_BUDGET_EXCEEDED"
-            || item.code == "VERIFIED_FILE_BUDGET_EXCEEDED";
-    };
-    if (!diagnostics.empty() && std::all_of(diagnostics.begin(), diagnostics.end(), budget))
-        return {{}, std::move(diagnostics)};
+    if (TerrainReplayDetail::OnlyOutOfBudget(diagnostics)) return {{}, std::move(diagnostics)};
     auto result = Failure("TERRAIN_HISTORY_REPLAY_FAILED", "历史恢复未取得完整的真实重放、保存站或资源身份；未安装任何前缀。");
     for (auto& item : diagnostics) result.diagnostics.push_back(std::move(item));
     return result;
@@ -281,7 +273,6 @@ Result<TerrainReplayCandidate> TerrainPathingSave::RestoreHistoryJournal(const M
         planLimits.maximumBytes = std::min({planLimits.maximumBytes,
             (accounting.limits.maximumWork - accounting.work) / 8,
             (accounting.limits.maximumCandidateBytes - accounting.historyBytes) / 4,
-            accounting.limits.maximumResourceBytes - accounting.resourceBytes,
             accounting.limits.maximumResourceBytes - accounting.ownedResources});
         if (planLimits.maximumBytes <= finalOverlay.value->MetadataBytes())
             return Failure("TERRAIN_REPLAY_BUDGET", "实际保存站计划没有剩余预算。");
@@ -307,11 +298,8 @@ Result<TerrainReplayCandidate> TerrainPathingSave::RestoreHistoryJournal(const M
         accounting.work += plan.value->cumulativeBytes_ * 8;
         if (plan.value->pathingResources_) {
             const auto& owner = *plan.value->pathingResources_;
-            if (owner.CaptureBudgetBytes() > accounting.limits.maximumResourceBytes - accounting.resourceBytes
-                || owner.OwnedCapacityBytes() > accounting.limits.maximumResourceBytes - accounting.ownedResources)
+            if (!accounting.Retain(owner.CaptureBudgetBytes(), owner.OwnedCapacityBytes()))
                 return Failure("TERRAIN_REPLAY_BUDGET", "保存站真实规则owner超过前后缀累计资源预算。");
-            accounting.resourceBytes += owner.CaptureBudgetBytes();
-            accounting.ownedResources += owner.OwnedCapacityBytes();
             // owner持有自己的来源身份与解析正文，不借用此block的overlay/span。
             // 保存站专用native依赖也须活到最后的实际winner复核，不能只复核笔刷owner。
             stationResources = plan.value->pathingResources_;

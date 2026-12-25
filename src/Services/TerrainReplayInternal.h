@@ -1,7 +1,11 @@
 #pragma once
 
+#include "War3MapCore/MapData/TerrainSavePlan.h"
+#include "War3MapCore/MapData/TerrainWorkBudget.h"
 #include "War3MapCore/Services/TerrainPathingSave.h"
 #include "War3MapCore/Services/TerrainSessionResources.h"
+
+#include <algorithm>
 
 // 仅Services实现使用。回调由同一来源工厂封闭构造，不暴露给协议或工程数据。
 namespace War3Map::Services::TerrainReplayDetail {
@@ -27,8 +31,30 @@ struct ResourceSource {
 
 struct Accounting {
     TerrainReplayLimits limits;
-    std::size_t resourceBytes = 0, ownedResources = 0, work = 0, historyBytes = 0;
+    std::size_t ownedResources = 0, work = 0, historyBytes = 0;
+    // 读一次规则的额度和落笔时一样：带着摆放一起解析，比保存计划的额度大得多。给小了，落得下的笔划重开时就恢复不了。
+    [[nodiscard]] std::size_t CaptureBytes() const noexcept {
+        return std::min(MapData::TerrainParsePeakBytes(MapData::TerrainSavePlanLimits{}.maximumBytes), limits.maximumResourceBytes - ownedResources);
+    }
+    // 解析用的内存读完就放，和已经留下的合起来不超过总额就行；留到最后核对的才逐笔相加。
+    [[nodiscard]] bool Retain(std::size_t capture, std::size_t owned) noexcept {
+        const auto left = limits.maximumResourceBytes - ownedResources;
+        if (capture > left || owned > left) return false;
+        ownedResources += owned; return true;
+    }
 };
+
+// 重放停下来，只是因为哪一层的额度用完：草稿还能完整打开，只是没有撤销。混着别的错误，就是历史和地图对不上，不能放过。
+// 每一层都有自己的额度，错误码统一以 _BUDGET 或 _BUDGET_EXCEEDED 结尾；逐个列名字总会漏，漏了工程就打不开。
+[[nodiscard]] inline bool OnlyOutOfBudget(std::span<const Diagnostic> diagnostics) {
+    bool found = false;
+    for (const auto& item : diagnostics) {
+        if (item.severity != DiagnosticSeverity::Error) continue;
+        found = item.code.ends_with("_BUDGET") || item.code.ends_with("_BUDGET_EXCEEDED") || item.code == "EXACT_MEMBER_LIMIT";
+        if (!found) return false;
+    }
+    return found;
+}
 
 struct DraftPreparation {
     TerrainReplayLimits remaining;

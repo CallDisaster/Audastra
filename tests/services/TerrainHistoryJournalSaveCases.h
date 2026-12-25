@@ -114,6 +114,50 @@ void TerrainHistoryRetainsOrdinaryEditsAcrossThreeSaves() {
         "cold redo reaches the third physical save with exact draft bytes");
 }
 
+// 表外的悬崖类型换成表里的、存过图以后，工程重开照样能撤销到换之前，也能重做回来。
+void RepairedCliffTypesReopenWithTheirHistory() {
+    constexpr std::size_t center = 4 * 9 + 4;
+    for (const std::size_t current : {0u, 1u}) {
+        Fixture f; f.original.vertices[center].cliffAndLayerRaw = 0xe2; // 表里只有0号
+        f.Member("war3map.w3e") = Take(SerializeMapTerrain(f.original));
+        f.members.push_back({"TerrainArt/CliffTypes.slk", Slk({"cliffID"}, {{"Cl01"}})}); f.Open();
+        TerrainBrush repair; repair.kind = TerrainBrushKind::CliffTexture; repair.radius = 0; repair.cliffTexture = 0; repair.variation = 0;
+        Take(f.edits->EditTerrain(repair, std::span(&f.point, 1), false));
+        const auto lease = Take(f.edits->PrepareTerrainHistoryForSave());
+        f.SaveExpected("repaired-cliff-type.w3x", Take(SerializeMapTerrain(*f.edits->Terrain())), f.Member("war3map.wpm"), nullptr, true);
+        Check(f.edits->CommitTerrainHistorySave(lease));
+        if (!current) Require(f.edits->Undo(), "the saved repair can be undone");
+        auto raw = HistoryRawDraft(f);
+        const auto journal = Take(DecodeTerrainStrokeJournal(Take(EncodeTerrainStrokeJournal(
+            Take(TerrainPathingSave::CaptureJournal(*f.archive, *f.edits))))));
+        const auto restored = Take(TerrainPathingSave::RestoreJournal(*f.archive, MapDocument::FromArchive(*f.archive),
+            Take(f.archive->ReadMember("war3map.w3e")), Take(f.archive->ReadMember("war3map.wpm")), journal, *raw, f.gameRoot));
+        const auto slot = [&] { return restored.session->Terrain()->vertices[center].CliffTextureIndex(); };
+        Require(restored.currentIndex == current && restored.savedIndex == 1 && restored.receipts.size() == 1
+            && restored.session->MatchesTerrainJournalDraft(*raw) && slot() == (current ? 0 : 14), "a repaired map reopens where it was left");
+        Check(restored.session->Replay(restored.receipts[0], !current));
+        Require(slot() == (current ? 14 : 0), "and the repair can still be undone and repeated");
+    }
+}
+
+// 恢复到一半停下来：只是哪一层的额度用完，工程照样打开，只是不能撤销；混着别的错误就不行。
+void OnlyExhaustedBudgetsKeepTheDraft() {
+    const auto errors = [](std::initializer_list<const char*> codes) {
+        std::vector<Diagnostic> all;
+        for (const auto* code : codes) for (auto& item : Status::Failure("Terrain.History", code, "stopped").diagnostics) all.push_back(std::move(item));
+        return all;
+    };
+    const auto only = [&](std::initializer_list<const char*> codes) { return Services::TerrainReplayDetail::OnlyOutOfBudget(errors(codes)); };
+    for (const auto* code : {"MAP_WRITE_BUDGET", "TERRAIN_SESSION_RESOURCE_BUDGET", "TERRAIN_REPLAY_BUDGET", "FILE_READ_BUDGET_EXCEEDED", "EXACT_MEMBER_LIMIT"})
+        Require(only({code}), code);
+    Require(!only({}) && !only({"TERRAIN_JOURNAL_RESOURCE_DRIFT"}) && !only({"TERRAIN_REPLAY_BUDGET", "TERRAIN_HISTORY_SOURCE_MISMATCH"})
+        && !only({"TERRAIN_HISTORY_SOURCE_MISMATCH", "TERRAIN_REPLAY_BUDGET"}), "anything else is no question of size");
+    auto told = errors({"TERRAIN_REPLAY_BUDGET", "NOTE"}); told.back().severity = DiagnosticSeverity::Warning;
+    Require(Services::TerrainReplayDetail::OnlyOutOfBudget(told), "remarks do not count");
+    told.front().severity = DiagnosticSeverity::Warning;
+    Require(!Services::TerrainReplayDetail::OnlyOutOfBudget(told), "remarks alone explain nothing");
+}
+
 void TerrainHistorySavedStationRejectsEpochSourceAndRawTampering() {
     Fixture f; HistorySaveStation(f); Require(f.edits->Undo(), "make a before-station cold draft");
     const auto activeTerrain = Take(SerializeMapTerrain(*f.edits->Terrain()));
@@ -145,6 +189,24 @@ void TerrainHistorySavedStationRejectsEpochSourceAndRawTampering() {
     const auto bounded = restore(journal, small);
     Require(!bounded.Succeeded() && !bounded.value && HasCode(bounded, "TERRAIN_REPLAY_BUDGET"),
         "history structural validation obeys a tightened allocation budget and never returns a partial prefix");
+    // 三种额度各从小到大试一遍：不管先在哪一层用完，都只是没有撤销，不能当成历史被改过，那样工程就打不开了。
+    using Limits = Services::TerrainReplayLimits;
+    for (const auto field : {&Limits::maximumCandidateBytes, &Limits::maximumWork, &Limits::maximumResourceBytes}) {
+        std::size_t refused = 0;
+        for (std::size_t amount = 1024;; amount *= 2) {
+            Limits tight; const auto full = tight.*field;
+            tight.*field = (std::min)(amount, full);
+            const auto tried = restore(journal, tight);
+            if (tried.Succeeded()) break;
+            std::string codes;
+            for (const auto& diagnostic : tried.diagnostics) codes += diagnostic.code + " ";
+            Require(amount < full, "the usual budget is enough");
+            if (HasCode(tried, "TERRAIN_HISTORY_REPLAY_FAILED") || HasCode(tried, "TERRAIN_HISTORY_STATION_MISMATCH"))
+                throw std::runtime_error("running out of budget " + std::to_string(amount) + " looks like a damaged history: " + codes);
+            ++refused;
+        }
+        Require(refused > 0, "small budgets do run out");
+    }
     auto altered = *raw->Snapshot().Doodads(); altered.doodads.front().position[0] += 128;
     Check(raw->EditDoodads(altered));
     Require(HasCode(restore(journal), "TERRAIN_JOURNAL_OUTPUT_MISMATCH"), "complete raw endpoint remains an independent final comparison");

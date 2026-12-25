@@ -7,6 +7,7 @@
 #include "War3MapCore/Services/MapSaveService.h"
 #include "War3MapCore/Services/TerrainEditService.h"
 #include "War3MapCore/Services/TerrainPathingSave.h"
+#include "../../src/Services/TerrainReplayInternal.h"
 
 #include <Windows.h>
 #include <algorithm>
@@ -2714,6 +2715,8 @@ int main(int argc, char** argv) {
     try {
         if (argc > 1) {
             if (argc != 2 || std::string_view(argv[1]) != "--history") return 2;
+            OnlyExhaustedBudgetsKeepTheDraft();
+            RepairedCliffTypesReopenWithTheirHistory();
             TerrainHistorySavedStationRestoresBothSidesAndFormalSaving();
             TerrainHistoryRetainsOrdinaryEditsAcrossThreeSaves();
             TerrainHistorySavedStationRejectsEpochSourceAndRawTampering();

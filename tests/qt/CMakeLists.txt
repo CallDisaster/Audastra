@@ -694,7 +694,7 @@ target_link_libraries(war3-map-object-field-tests PRIVATE War3MapEditor::QtProje
 qt_add_executable(war3-map-editor-project-tests EditorProjectTests.cpp TerrainCliffPaletteAppendProjectCases.h
     TerrainStraightRampProjectCases.h TerrainConnectedRampProjectCases.h TerrainDualStagePathingProjectCases.h
     TerrainSavedHistoryProjectCases.h TerrainInnerCornerRampProjectCases.h TerrainWetInnerCornerRampProjectCases.h
-    TerrainResizeProjectCases.h ../support/TerrainResizeFixture.h ../TerrainInnerCornerRampFixtures.h ../TerrainWetInnerCornerRampFixtures.h ../TerrainBlockFixtures.h
+    TerrainResizeProjectCases.h TerrainManyDoodadsProjectCases.h ../support/TerrainResizeFixture.h ../TerrainInnerCornerRampFixtures.h ../TerrainWetInnerCornerRampFixtures.h ../TerrainBlockFixtures.h
     ../TerrainStraightRampFixtures.h ../TerrainConnectedRampFixtures.h)
 qt_add_executable(war3-map-lua-scripts-tests LuaScriptsTests.cpp)
 target_link_libraries(war3-map-lua-scripts-tests PRIVATE War3MapEditor::QtModuleTriggers War3MapEditor::QtModuleAssets War3MapEditor::QtProject War3MapEditor::QtUiKit Qt6::Test)

@@ -977,6 +977,8 @@ private slots:
     void SavedTerrainHistoryColdOpenBeforeFirstResizeRoundtrip_data();
     void SavedTerrainHistoryColdOpenBeforeFirstResizeRoundtrip();
     void SavedTerrainHistoryOrdinaryBakeDropsUnreplayableEpoch();
+    void TerrainHistoryWithManyDoodadsReopens_data();
+    void TerrainHistoryWithManyDoodadsReopens();
     void IndependentProjectsDoNotShareEdits();
     void MapOnlyLibraryKeepsGlobalSettings();
     void TriggerReloadReadsCurrentMapSource();
@@ -1164,6 +1166,7 @@ private:
 #include "TerrainWetInnerCornerRampProjectCases.h"
 #include "TerrainResizeProjectCases.h"
 #include "TerrainPreResizeHistoryProjectCases.h"
+#include "TerrainManyDoodadsProjectCases.h"
 
 void EditorProjectTests::UnlistedTerrainReadPreservesNamedInventory() {
     QTemporaryDir root; QVERIFY(root.isValid());

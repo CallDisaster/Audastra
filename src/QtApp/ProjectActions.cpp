@@ -32,8 +32,9 @@
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
 
-#include <QDateTime>
+#include <QApplication>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -118,7 +119,15 @@ bool MainWindow::OpenEditorProjectPath(const std::filesystem::path& path) {
         statusBar()->showMessage(tr("工程没有打开：%1").arg(reason), 15000);
         return false;
     };
-    auto prepared = War3Map::QtProject::PrepareProjectOpen(path, project_->war3GameRoot_);
+    auto prepared = [&] {
+        // 读工程在界面线程上做：地形的撤销记录要一笔笔重放，画过几十笔的要等上几秒，先让人看到在忙什么。
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        const auto restoreCursor = qScopeGuard([] { QApplication::restoreOverrideCursor(); });
+        statusBar()->showMessage(tr("正在读取工程，恢复撤销记录…"));
+        statusBar()->repaint();
+        const auto clearMessage = qScopeGuard([this] { statusBar()->clearMessage(); });
+        return War3Map::QtProject::PrepareProjectOpen(path, project_->war3GameRoot_);
+    }();
     if (!prepared.Succeeded()) {
         for (const auto& diagnostic : prepared.diagnostics)
             AddDiagnostic(tr("错误"), tr("工程"), ProjectText(diagnostic.code), ProjectText(diagnostic.message));

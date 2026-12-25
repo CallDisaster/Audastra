@@ -58,8 +58,10 @@ Result<ResizeFinalSessionMembers> CaptureResizeFinalMembers(const MapData::MapDa
     for (const auto kind : {MapDataKind::Settings, MapDataKind::Doodads}) {
         const auto size = edits.SnapshotByteSize(kind);
         if (!size.Succeeded() || !size.value) return {{}, size.diagnostics};
-        // 完整摆放parser、W3I上下文与最终常驻wire一并预收，不能先解析再看预算。
-        if (!reserve(*size.value, 32)) return fail("扩裁完整设置/摆放视图超过保存预算。");
+        // 完整解析（按每字节 32 倍估）读完就放，和探测、往返核对一样单独算；留到最后的只有原字节。
+        // 混在计划额度里算，两兆的摆放表就占满了，扩裁过的大图从此存不了。
+        if (*size.value > MapData::TerrainParsePeakBytes(maximumBytes) / 32 || !reserve(*size.value, 1))
+            return fail("扩裁完整设置/摆放视图超过保存预算。");
         auto document = edits.Snapshot(kind, *size.value);
         if (!document.Succeeded() || !document.value) return {{}, std::move(document.diagnostics)};
         const auto& member = document.value->Member(kind);
@@ -242,13 +244,15 @@ Result<TerrainSessionResources> ResourceSource::CaptureCurrent(const MemberReade
 Status VerifyOwners(const ResourceSource& source, std::span<const MapData::TerrainPathingResources> owners,
     std::span<const std::shared_ptr<const TerrainSessionResources>> sessions) {
     constexpr auto maximumBytes = MapData::TerrainSavePlanLimits{}.maximumBytes;
+    // 扩裁以后的那些还带着当时的整份结构，核对额度要和捕获时一样。
+    constexpr auto sessionBytes = MapData::TerrainParsePeakBytes(maximumBytes);
     std::vector<std::size_t> plain;
     for (std::size_t i = 0; i < owners.size(); ++i) {
         if (!sessions[i]) {
             if (std::any_of(plain.begin(), plain.end(), [&](const auto at) { return owners[i].SameSourceInputs(owners[at]); })) continue;
             plain.push_back(i);
         }
-        const auto checked = sessions[i] ? sessions[i]->Verify(owners[i], maximumBytes) : source.verify(owners[i], maximumBytes);
+        const auto checked = sessions[i] ? sessions[i]->Verify(owners[i], sessionBytes) : source.verify(owners[i], maximumBytes);
         if (!checked.Succeeded()) return checked;
     }
     return Status::Ok();
@@ -324,8 +328,6 @@ Result<std::vector<MapData::TerrainPathingResources>> Replay(const ResourceSourc
     std::vector<MapData::TerrainPathingResources> owners;
     std::vector<MapData::TerrainResizeResources> capturedResizeOwners;
     std::vector<std::shared_ptr<const TerrainSessionResources>> capturedSessionOwners;
-    auto& resourceBytes = accounting.resourceBytes;
-    auto& ownedResources = accounting.ownedResources;
     auto& work = accounting.work;
     auto& historyBytes = accounting.historyBytes;
     const auto reserve = [](std::size_t& used, std::size_t limit, std::size_t count, std::size_t element = 1) {
@@ -349,9 +351,7 @@ Result<std::vector<MapData::TerrainPathingResources>> Replay(const ResourceSourc
             auto view = source.current(candidate, maximumBytes);
             if (!view.Succeeded() || !view.value) return {std::move(view.diagnostics)};
             const auto bytes = view.value->OwnedCapacityBytes();
-            if (!reserve(resourceBytes, limits.maximumResourceBytes, bytes)
-                || !reserve(ownedResources, limits.maximumResourceBytes, bytes)
-                || !reserve(work, limits.maximumWork, bytes, 2))
+            if (!accounting.Retain(bytes, bytes) || !reserve(work, limits.maximumWork, bytes, 2))
                 return Status::Failure("Terrain.Replay", "TERRAIN_REPLAY_BUDGET", "当前typed结构桥的累计驻留或来源核对超过重放预算。");
             currentSource = std::make_shared<const TerrainSessionResources>(std::move(*view.value));
             return Status::Ok();
@@ -425,15 +425,13 @@ Result<std::vector<MapData::TerrainPathingResources>> Replay(const ResourceSourc
                 return fail("TERRAIN_RESIZE_SOURCE_REQUIRED", "重放缺少实际地图尺寸来源工厂。");
             MapData::TerrainResizeLimits resizeLimits;
             resizeLimits.maximumCandidateBytes = std::min({resizeLimits.maximumCandidateBytes,
-                limits.maximumCandidateBytes - historyBytes, limits.maximumResourceBytes - resourceBytes,
-                limits.maximumResourceBytes - ownedResources});
+                limits.maximumCandidateBytes - historyBytes, limits.maximumResourceBytes - accounting.ownedResources});
             resizeLimits.maximumWork = std::min(resizeLimits.maximumWork, limits.maximumWork - work);
             auto resources = source.resize(candidate, resizeLimits);
             if (!resources.Succeeded() || !resources.value) return {{}, std::move(resources.diagnostics)};
             if (journal && resources.value->DependencyFingerprint() != journal->strokes[strokeIndex].rulesSha256)
                 return fail("TERRAIN_JOURNAL_RESOURCE_DRIFT", "扩裁实际profile、空间成员、SHD或规则来源已变化，未安装任何前缀。");
-            if (!reserve(resourceBytes, limits.maximumResourceBytes, resources.value->CaptureBudgetBytes())
-                || !reserve(ownedResources, limits.maximumResourceBytes, resources.value->OwnedCapacityBytes()))
+            if (!accounting.Retain(resources.value->CaptureBudgetBytes(), resources.value->OwnedCapacityBytes()))
                 return fail("TERRAIN_REPLAY_BUDGET", "扩裁来源owner累计捕获或保留量超过重放预算。");
             auto plan = candidate.PrepareTerrainResizeEdit(*resources.value, *stroke.resize, resizeLimits);
             if (!plan.Succeeded() || !plan.value) return {{}, std::move(plan.diagnostics)};
@@ -464,8 +462,7 @@ Result<std::vector<MapData::TerrainPathingResources>> Replay(const ResourceSourc
                 || !reserve(peakBytes, limits.maximumCandidateBytes - historyBytes, vertices, 256)
                 || !reserve(peakBytes, limits.maximumCandidateBytes - historyBytes, *wire.value, 32))
                 return fail("TERRAIN_REPLAY_BUDGET", "贴图表候选、当前DOO或累计扫描超过重放预算。");
-            const auto remaining = std::min(MapData::TerrainSavePlanLimits{}.maximumBytes,
-                std::min(limits.maximumResourceBytes - resourceBytes, limits.maximumResourceBytes - ownedResources));
+            const auto remaining = accounting.CaptureBytes();
             if (!remaining || *wire.value > remaining)
                 return fail("TERRAIN_REPLAY_BUDGET", "贴图表实际资源捕获额度不足。");
             auto prospective = *candidate.Terrain();
@@ -489,8 +486,7 @@ Result<std::vector<MapData::TerrainPathingResources>> Replay(const ResourceSourc
             const auto digestBytes = resources.value->WaterBrushDependencyBudgetBytes();
             if (!digestBytes || digestBytes > limits.maximumCandidateBytes - historyBytes - peakBytes
                 || !reserve(work, limits.maximumWork, digestBytes, 6)
-                || !reserve(resourceBytes, limits.maximumResourceBytes, resources.value->CaptureBudgetBytes())
-                || !reserve(ownedResources, limits.maximumResourceBytes, resources.value->OwnedCapacityBytes()))
+                || !accounting.Retain(resources.value->CaptureBudgetBytes(), resources.value->OwnedCapacityBytes()))
                 return fail("TERRAIN_REPLAY_BUDGET", "贴图表完整依赖摘要或实际owner超过累计重放预算。");
             const auto digest = resources.value->WaterBrushDependencyFingerprint();
             if (!digest.Succeeded() || !digest.value) return {{}, digest.diagnostics};
@@ -512,8 +508,7 @@ Result<std::vector<MapData::TerrainPathingResources>> Replay(const ResourceSourc
             ++strokeIndex; continue;
         }
         if (stroke.bounds) {
-            const auto remaining = std::min(MapData::TerrainSavePlanLimits{}.maximumBytes,
-                std::min(limits.maximumResourceBytes - resourceBytes, limits.maximumResourceBytes - ownedResources));
+            const auto remaining = accounting.CaptureBytes();
             if (!remaining || historyBytes == limits.maximumCandidateBytes || work == limits.maximumWork)
                 return fail("TERRAIN_REPLAY_BUDGET", "范围重放的累计资源、工作或候选预算已用尽。");
             const auto wire = candidate.SnapshotByteSize(MapDataKind::Doodads);
@@ -545,8 +540,7 @@ Result<std::vector<MapData::TerrainPathingResources>> Replay(const ResourceSourc
                 if (!digest.Succeeded() || !digest.value || *digest.value != journal->strokes[strokeIndex].rulesSha256)
                     return fail("TERRAIN_JOURNAL_RESOURCE_DRIFT", "范围实际来源、规则或缺失项已变化，未安装任何前缀。");
             }
-            if (!reserve(resourceBytes, limits.maximumResourceBytes, resources.value->CaptureBudgetBytes())
-                || !reserve(ownedResources, limits.maximumResourceBytes, resources.value->OwnedCapacityBytes()))
+            if (!accounting.Retain(resources.value->CaptureBudgetBytes(), resources.value->OwnedCapacityBytes()))
                 return fail("TERRAIN_REPLAY_BUDGET", "范围实际规则的累计捕获或保留量超过重放预算。");
             auto plan = PrepareTerrainBoundsEdit(candidate, document, binding, *resources.value, *stroke.bounds,
                 limits.maximumCandidateBytes - historyBytes, MapData::TerrainStepWork(limits.maximumWork - work));
@@ -574,8 +568,7 @@ Result<std::vector<MapData::TerrainPathingResources>> Replay(const ResourceSourc
         if (stroke.waterBrush || nativeCliff || cornerRamp || straightRamp || blockPaste || heightfield) {
             const bool enforceWaterLimits = stroke.waterBrush ? stroke.waterBrush->enforceWaterLimits
                 : cornerRamp || straightRamp || blockPaste || heightfield ? true : journal ? *journal->strokes[strokeIndex].cliffEnforceWaterLimits : true;
-            const auto remaining = std::min(MapData::TerrainSavePlanLimits{}.maximumBytes,
-                std::min(limits.maximumResourceBytes - resourceBytes, limits.maximumResourceBytes - ownedResources));
+            const auto remaining = accounting.CaptureBytes();
             if (!remaining || historyBytes == limits.maximumCandidateBytes || work == limits.maximumWork)
                 return fail("TERRAIN_REPLAY_BUDGET", "整个序列的资源、工作或候选预算已用尽。");
             const auto wire = candidate.SnapshotByteSize(MapDataKind::Doodads);
@@ -606,8 +599,7 @@ Result<std::vector<MapData::TerrainPathingResources>> Replay(const ResourceSourc
                 if (!digest.Succeeded() || !digest.value || *digest.value != journal->strokes[strokeIndex].rulesSha256)
                     return fail("TERRAIN_JOURNAL_RESOURCE_DRIFT", "水刷实际依赖、winner或缺失项已变化，未安装记录中的任何前缀。");
             }
-            if (!reserve(resourceBytes, limits.maximumResourceBytes, resources.value->CaptureBudgetBytes())
-                || !reserve(ownedResources, limits.maximumResourceBytes, resources.value->OwnedCapacityBytes()))
+            if (!accounting.Retain(resources.value->CaptureBudgetBytes(), resources.value->OwnedCapacityBytes()))
                 return fail("TERRAIN_REPLAY_BUDGET", "逐笔实际资源的累计捕获或保留量超过重放预算。");
             MapData::TerrainWaterBrushLimits waterLimits;
             waterLimits.maximumCandidateBytes = std::min(waterLimits.maximumCandidateBytes, limits.maximumCandidateBytes - historyBytes);
