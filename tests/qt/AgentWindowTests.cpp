@@ -5,6 +5,7 @@
 #include "AgentLayoutDiagnostics.h"
 #include "ShimmerLabel.h"
 #include "ComposerWidgets.h"
+#include "PromptAttachments.h"
 #include "Fonts/FontLoader.h"
 #include "Theme/ThemeManager.h"
 #include "Widgets/ElidedLabel.h"
@@ -18,6 +19,8 @@
 #include <QFileInfo>
 #include <QDir>
 #include <QDebug>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFontInfo>
 #include <QHeaderView>
 #include <QJsonArray>
@@ -25,10 +28,12 @@
 #include <QLabel>
 #include <QLayout>
 #include <QMenu>
+#include <QMimeData>
 #include <QPlainTextEdit>
 #include <QListWidget>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalSpy>
 #include <QStyle>
@@ -106,6 +111,13 @@ private slots:
     void onlyEnabledModelsCanBeSubmitted();
     void chineseCompositionRemainsEditable();
     void enterSendsShiftEnterBreaksCtrlEnterQueues();
+    void waitingMessagesCanBeSentEditedAndRemoved();
+    void steeredAndQueuedMessagesAppearWhereTheyBelong();
+    void slashCommandsWaitWhenTheyMust();
+    void tooLongMessageStaysInTheBox();
+    void theHintOnScreenFollowsTheRound();
+    void droppedFilesBecomeAttachments();
+    void attachmentRowsTellHowMuchWasRead();
     void runActivityLineShowsStatusElapsedAndTokens();
     void toolLifecycleDetailsAndNavigation();
     void followChangesJumpsToLastLocatableItem();
@@ -223,44 +235,415 @@ void AgentWindowTests::enterSendsShiftEnterBreaksCtrlEnterQueues() {
     AgentWindow window;
     window.SetSettings(TestSettings());
     auto* prompt = window.findChild<QPlainTextEdit*>(QStringLiteral("agentPrompt"));
-    auto* queue = window.findChild<QLabel*>(QStringLiteral("agentQueueNotice"));
-    QVERIFY(prompt && queue);
+    auto* send = window.findChild<QPushButton*>(QStringLiteral("agentSend"));
+    auto* stop = window.findChild<QPushButton*>(QStringLiteral("agentStop"));
+    auto* later = window.findChild<QPushButton*>(QStringLiteral("agentQueue"));
+    QVERIFY(prompt && send && stop && later);
     QSignalSpy submitted(&window, &AgentWindow::PromptSubmitted);
+    QSignalSpy steered(&window, &AgentWindow::SteerRequested);
+    QSignalSpy queued(&window, &AgentWindow::QueueRequested);
     prompt->insertPlainText(QStringLiteral("第一行"));
     QTest::keyClick(prompt, Qt::Key_Return, Qt::ShiftModifier);
     prompt->insertPlainText(QStringLiteral("第二行  "));
     QCOMPARE(submitted.count(), 0);
+    QVERIFY(later->isHidden() && stop->isHidden());
     QTest::keyClick(prompt, Qt::Key_Return);
     QCOMPARE(submitted.count(), 1);
     QCOMPARE(submitted.at(0).at(0).toString(), QStringLiteral("第一行\n第二行"));
     QVERIFY(prompt->toPlainText().isEmpty());
-    // 运行中：Enter 不发送也不清空；Ctrl+Enter 排队并清空输入。
-    QVERIFY(prompt->isEnabled());
+    // 运行中：没写字时给停止，写了字就换成“引导”和“排队”。
+    QVERIFY(prompt->isEnabled() && !stop->isHidden() && send->isHidden() && later->isHidden());
+    prompt->insertPlainText(QStringLiteral("改成南门"));
+    QVERIFY(stop->isHidden() && !send->isHidden() && send->isEnabled() && !later->isHidden() && later->isEnabled());
+    QCOMPARE(send->accessibleName(), QStringLiteral("引导"));
+    QTest::keyClick(prompt, Qt::Key_Return);
+    QCOMPARE(steered.count(), 1);
+    QCOMPARE(steered.at(0).at(0).toString(), QStringLiteral("改成南门"));
+    QCOMPARE(steered.at(0).at(1).toString(), QStringLiteral("local-test"));
+    QCOMPARE(steered.at(0).at(2).toString(), QStringLiteral("enabled-model"));
+    QVERIFY(prompt->toPlainText().isEmpty() && !stop->isHidden() && later->isHidden());
+    prompt->insertPlainText(QStringLiteral("用深红"));
+    send->click();
+    QCOMPARE(steered.count(), 2);
     prompt->insertPlainText(QStringLiteral("排队一"));
+    QTest::keyClick(prompt, Qt::Key_Enter, Qt::ControlModifier | Qt::KeypadModifier);
+    prompt->insertPlainText(QStringLiteral("排队二"));
+    later->click();
+    QCOMPARE(queued.count(), 2);
+    QCOMPARE(queued.at(1).at(0).toString(), QStringLiteral("排队二"));
+    QVERIFY(prompt->toPlainText().isEmpty());
+    QCOMPARE(submitted.count(), 1);
+    // 空着时 Ctrl+Enter 就是发送。
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), true}});
+    prompt->insertPlainText(QStringLiteral("下一件"));
+    QCOMPARE(send->accessibleName(), QStringLiteral("发送任务"));
+    QTest::keyClick(prompt, Qt::Key_Return, Qt::ControlModifier);
+    QCOMPARE(submitted.count(), 2);
+    QCOMPARE(steered.count(), 2);
+    QCOMPARE(queued.count(), 2);
+}
+
+// 等着发的消息列在输入框上面：引导中的只能看，排队的可以改成引导、取回来改、移除。
+void AgentWindowTests::waitingMessagesCanBeSentEditedAndRemoved() {
+    AgentWindow window;
+    window.SetSettings(TestSettings());
+    window.SetPresentationMode(AgentWindow::PresentationMode::Sidebar);
+    window.resize(420, 840);
+    window.show();
+    auto* prompt = window.findChild<QPlainTextEdit*>(QStringLiteral("agentPrompt"));
+    auto* area = window.findChild<QScrollArea*>(QStringLiteral("agentWaiting"));
+    QVERIFY(prompt && area && area->isHidden());
+    QSignalSpy sent(&window, &AgentWindow::WaitingPromptSendRequested);
+    QSignalSpy removed(&window, &AgentWindow::WaitingPromptRemoved);
+    const auto item = [](const char* id, const QString& text, bool steering = false) {
+        return QJsonObject{{QStringLiteral("id"), QString::fromLatin1(id)}, {QStringLiteral("text"), text}, {QStringLiteral("steering"), steering}};
+    };
+    const auto show = [&window](const QJsonArray& items, bool paused = false) {
+        window.AppendEvent({{QStringLiteral("type"), QStringLiteral("prompt_queue")}, {QStringLiteral("items"), items}, {QStringLiteral("paused"), paused}});
+    };
+    const auto row = [area](const char* id) -> QFrame* {
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        for (auto* one : area->findChildren<QFrame*>(QStringLiteral("agentWaitingRow")))
+            if (one->property("promptId").toString() == QLatin1String(id)) return one;
+        return nullptr;
+    };
+    const auto state = [&row](const char* id) {
+        const auto* label = row(id) ? row(id)->findChild<QLabel*>(QStringLiteral("agentWaitingState")) : nullptr;
+        return label ? label->text() : QString();
+    };
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
+    const auto withFile = ComposePrompt(QStringLiteral("照这个写"), {QStringLiteral("D:/样例/剧情.txt")});
+    show({item("s", QStringLiteral("改成南门"), true), item("a", QStringLiteral("第二件\n  分两行")), item("b", withFile)});
+    QVERIFY(row("s") && row("a") && row("b") && area->isVisible());
+    QCOMPARE(row("a")->findChild<QLabel*>(QStringLiteral("agentWaitingText"))->text(), QStringLiteral("第二件 分两行"));
+    QCOMPARE(row("b")->findChild<QLabel*>(QStringLiteral("agentWaitingText"))->text(), QStringLiteral("照这个写"));
+    QVERIFY(row("b")->toolTip().contains(QStringLiteral("剧情.txt")));
+    QVERIFY(row("b")->findChild<QLabel*>(QStringLiteral("agentWaitingFiles")) && !row("a")->findChild<QLabel*>(QStringLiteral("agentWaitingFiles")));
+    QCOMPARE(state("s"), QStringLiteral("引导中"));
+    QVERIFY(state("a").isEmpty());
+    QVERIFY(row("s")->findChildren<QAbstractButton*>().isEmpty());
+    auto* now = row("a")->findChild<QPushButton*>(QStringLiteral("agentWaitingSend"));
+    QVERIFY(now && now->text() == QStringLiteral("引导"));
+    now->click();
+    QCOMPARE(sent.count(), 1);
+    QCOMPARE(sent.at(0).at(0).toString(), QStringLiteral("a"));
+    QCOMPARE(sent.at(0).at(2).toString(), QStringLiteral("enabled-model"));
+    // 取回来改：正文放回输入框，已经写了的接在后面，附件跟着回来，等着的那条拿掉。
+    prompt->setPlainText(QStringLiteral("刚写的"));
+    row("b")->findChild<QToolButton*>(QStringLiteral("agentWaitingEdit"))->click();
+    QCOMPARE(prompt->toPlainText(), QStringLiteral("照这个写\n刚写的"));
+    const auto chips = window.findChildren<QFrame*>(QStringLiteral("agentAttachmentChip"));
+    QCOMPARE(chips.size(), 1);
+    QVERIFY(chips.front()->property("path").toString().endsWith(QStringLiteral("剧情.txt")));
+    QCOMPARE(removed.count(), 1);
+    QCOMPARE(removed.at(0).at(0).toString(), QStringLiteral("b"));
+    row("a")->findChild<QToolButton*>(QStringLiteral("agentWaitingRemove"))->click();
+    QCOMPARE(removed.at(1).at(0).toString(), QStringLiteral("a"));
+    prompt->clear();
+
+    // 停下以后：写着“已暂停”，按钮变成“发送”；输入框空着时 Ctrl+Enter 发最前面那条。
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), false}, {QStringLiteral("cancelled"), true}});
+    show({item("a", QStringLiteral("第二件")), item("b", withFile)}, true);
+    QCOMPARE(state("a"), QStringLiteral("已暂停"));
+    QCOMPARE(row("a")->findChild<QPushButton*>(QStringLiteral("agentWaitingSend"))->text(), QStringLiteral("发送"));
+    QTest::keyClick(prompt, Qt::Key_Return, Qt::ControlModifier);
+    QCOMPARE(sent.count(), 2);
+    QCOMPARE(sent.at(1).at(0).toString(), QStringLiteral("a"));
+
+    // 多了就在里面滚动，不把输入框顶上去；每行的按钮都露得出来。
+    QJsonArray many;
+    for (int i = 0; i < 9; ++i) many.append(item(qPrintable(QStringLiteral("n%1").arg(i)), QStringLiteral("很长很长的一句话，用来看窄侧栏里会不会把按钮挤出去 %1").arg(i)));
+    show(many, true);
+    QCoreApplication::processEvents();
+    QCOMPARE(area->height(), 126);
+    QTRY_VERIFY_WITH_TIMEOUT(area->verticalScrollBar()->maximum() > 0, 1000);
+    for (const auto* one : area->findChildren<QFrame*>(QStringLiteral("agentWaitingRow"))) {
+        const auto* last = one->findChild<QToolButton*>(QStringLiteral("agentWaitingRemove"));
+        QVERIFY(one->width() <= area->viewport()->width() && last->geometry().right() <= one->width());
+    }
+    show({item("a", QStringLiteral("第二件"))});
+    QCOMPARE(area->height(), 28);
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("conversation_reset")}});
+    QVERIFY(area->isHidden());
+
+    // 给人看的图：各主题的窄侧栏和整页，运行中与停住以后。
+    const auto shots = qEnvironmentVariable("WAR3_TEST_SCREENSHOT_DIR");
+    if (shots.isEmpty()) return;
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    QFile story(directory.filePath(QStringLiteral("剧情.txt"))); QVERIFY(story.open(QIODevice::WriteOnly) && story.write("x") == 1); story.close();
+    for (const auto& id : War3Map::UiKit::ThemeManager::ThemeIds()) {
+        War3Map::UiKit::ThemeManager theme;
+        theme.ApplyTheme(id);
+        for (const int width : {360, 480, 1280}) {
+            AgentWindow view;
+            view.SetSettings(TestSettings());
+            view.SetPresentationMode(width > 1000 ? AgentWindow::PresentationMode::Page : AgentWindow::PresentationMode::Sidebar);
+            view.resize(width, 640);
+            view.show();
+            auto* box = view.findChild<QPlainTextEdit*>(QStringLiteral("agentPrompt"));
+            const auto shoot = [&](const QString& name) {
+                QTest::qWait(120);
+                return view.grab().save(QDir(shots).filePath(QStringLiteral("%1-%2-%3.png").arg(name, id).arg(width)));
+            };
+            const auto list = [&view](const QJsonArray& items, bool paused) {
+                view.AppendEvent({{QStringLiteral("type"), QStringLiteral("prompt_queue")}, {QStringLiteral("items"), items}, {QStringLiteral("paused"), paused}});
+            };
+            box->setPlainText(QStringLiteral("把北门涂红，再把门口的灯换成蓝色"));
+            QTest::keyClick(box, Qt::Key_Return);
+            view.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
+            view.AppendEvent({{QStringLiteral("type"), QStringLiteral("assistant_message")}, {QStringLiteral("text"), QStringLiteral("先看看北门用的是哪个装饰物。")}});
+            QVERIFY(shoot(QStringLiteral("a-busy")));
+            list({item("s", QStringLiteral("改成南门，北门不要动"), true), item("a", QStringLiteral("做完以后把第二波怪的数量减到 8 个，顺便检查一下刷新点")),
+                item("b", ComposePrompt(QStringLiteral("照这个写对白"), {story.fileName()}))}, false);
+            QVERIFY(shoot(QStringLiteral("b-waiting")));
+            box->setPlainText(QStringLiteral("灯先别换"));
+            QVERIFY(shoot(QStringLiteral("c-typed")));
+            box->clear();
+            view.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), false}, {QStringLiteral("cancelled"), true}});
+            list(many, true);
+            QVERIFY(shoot(QStringLiteral("d-paused")));
+        }
+    }
+}
+
+// 排队的轮到时、引导的助手看到时，才写进会话；自己发的那条不会写两遍。
+void AgentWindowTests::steeredAndQueuedMessagesAppearWhereTheyBelong() {
+    AgentWindow window;
+    window.SetSettings(TestSettings());
+    auto* prompt = window.findChild<QPlainTextEdit*>(QStringLiteral("agentPrompt"));
+    auto* conversation = window.findChild<AgentConversationView*>(QStringLiteral("agentConversation"));
+    QVERIFY(prompt && conversation);
+    QSignalSpy submitted(&window, &AgentWindow::PromptSubmitted);
+    const auto said = [&window](const QString& text, const QString& mark = {}, const QJsonValue& value = true) {
+        QJsonObject event{{QStringLiteral("type"), QStringLiteral("user_message")}, {QStringLiteral("text"), text}};
+        if (!mark.isEmpty()) event.insert(mark, value);
+        window.AppendEvent(event);
+    };
+    const auto count = [conversation](const QString& text) { return conversation->toPlainText().count(text); };
+    const auto retry = [&window]() -> QPushButton* {
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        return window.findChild<QPushButton*>(QStringLiteral("agentRetryLink"));
+    };
+    prompt->setPlainText(QStringLiteral("把北门涂红"));
+    QTest::keyClick(prompt, Qt::Key_Return);
+    said(QStringLiteral("把北门涂红")); // 控制器照例报告开始的那句
+    QCOMPARE(count(QStringLiteral("把北门涂红")), 1);
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("assistant_message")}, {QStringLiteral("text"), QStringLiteral("先看看门在哪里")}});
+    said(QStringLiteral("改成南门"), QStringLiteral("prompt_id"), QStringLiteral("p1"));
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("assistant_message")}, {QStringLiteral("text"), QStringLiteral("改涂南门")}});
+    const auto text = conversation->toPlainText();
+    QCOMPARE(count(QStringLiteral("改成南门")), 1);
+    QVERIFY(text.indexOf(QStringLiteral("先看看门")) < text.indexOf(QStringLiteral("改成南门")) && text.indexOf(QStringLiteral("改成南门")) < text.indexOf(QStringLiteral("改涂南门")));
+    // 出错时重试以最后说的为准，不把已经改掉的要求再发一遍。
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("text"), QStringLiteral("模型请求失败")}});
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), false}});
+    QVERIFY(retry());
+    retry()->click();
+    QCOMPARE(submitted.count(), 2);
+    QCOMPARE(submitted.at(1).at(0).toString(), QStringLiteral("改成南门"));
+    // 一句都没得到回复时，重试发控制器合好的那一条。
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("text"), QStringLiteral("模型请求失败")}});
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), false}, {QStringLiteral("unanswered"), QStringLiteral("改成南门\n\n用深红")}});
+    QVERIFY(retry());
+    retry()->click();
+    QCOMPARE(submitted.at(2).at(0).toString(), QStringLiteral("改成南门\n\n用深红"));
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), true}});
+    // 排队的轮到它：显示一次，附件只写名字。
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
+    said(ComposePrompt(QStringLiteral("照这个写"), {QStringLiteral("D:/样例/剧情.txt")}), QStringLiteral("queued"));
+    QCOMPARE(count(QStringLiteral("照这个写")), 1);
+    QVERIFY(conversation->toPlainText().contains(QStringLiteral("附件：剧情.txt")) && !conversation->toPlainText().contains(QStringLiteral("attachment_read")));
+    said(QStringLiteral("[来自 Agent「甲」] 帮忙看看"), QStringLiteral("relayed"));
+    QCOMPARE(count(QStringLiteral("帮忙看看")), 1);
+    // 再打开这个会话：插的话仍算作者说的，只有别的助手转来的才标成“Agent 消息”。
+    const auto saved = [](const QString& what, const QString& mark, const QJsonValue& value) {
+        return QJsonObject{{QStringLiteral("type"), QStringLiteral("user_message")}, {QStringLiteral("text"), what}, {mark, value}};
+    };
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), true}});
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("conversation_reset")}});
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("history_restored")}, {QStringLiteral("ui_events"), QJsonArray{
+        saved(QStringLiteral("改成南门"), QStringLiteral("prompt_id"), QStringLiteral("p1")),
+        saved(QStringLiteral("[来自 Agent「甲」] 帮忙看看"), QStringLiteral("relayed"), true)}}});
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QStringList speakers;
+    for (const auto* label : conversation->findChildren<QLabel*>(QStringLiteral("agentMessageAnnotation"))) speakers.append(label->text());
+    QCOMPARE(speakers, (QStringList{QStringLiteral("你（历史）"), QStringLiteral("Agent 消息（历史）")}));
+}
+
+void AgentWindowTests::slashCommandsWaitWhenTheyMust() {
+    AgentWindow window;
+    window.SetSettings(TestSettings());
+    auto* prompt = window.findChild<QPlainTextEdit*>(QStringLiteral("agentPrompt"));
+    auto* status = window.findChild<QLabel*>(QStringLiteral("agentStatus"));
+    QVERIFY(prompt && status);
+    QSignalSpy steered(&window, &AgentWindow::SteerRequested);
+    QSignalSpy queued(&window, &AgentWindow::QueueRequested);
+    QSignalSpy compacted(&window, &AgentWindow::CompactRequested);
+    QSignalSpy fresh(&window, &AgentWindow::NewConversationRequested);
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
+    for (const auto modifiers : {Qt::NoModifier, Qt::ControlModifier}) {
+        prompt->setPlainText(QStringLiteral("/compact"));
+        QTest::keyClick(prompt, Qt::Key_Return, modifiers);
+        QCOMPARE(prompt->toPlainText(), QStringLiteral("/compact")); // 不当成话发给助手，也不清空
+        QVERIFY(status->text().contains(QStringLiteral("/compact")));
+    }
+    prompt->setPlainText(QStringLiteral("/new"));
+    QTest::keyClick(prompt, Qt::Key_Return);
+    QCOMPARE(fresh.count(), 1);
+    QVERIFY(prompt->toPlainText().isEmpty());
+    prompt->setPlainText(QStringLiteral("/new 开头的一句话")); // 不是命令
+    QTest::keyClick(prompt, Qt::Key_Return);
+    QCOMPARE(steered.count(), 1);
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), true}});
+    prompt->setPlainText(QStringLiteral("/compact"));
+    QTest::keyClick(prompt, Qt::Key_Return);
+    QCOMPARE(compacted.count(), 1);
+    QCOMPARE(queued.count(), 0);
+}
+
+// 屏幕上的灰字和现在的状态一致：忙时是“补充要求”，做完或停下就换回来。
+void AgentWindowTests::theHintOnScreenFollowsTheRound() {
+    AgentWindow window;
+    window.SetSettings(TestSettings());
+    window.resize(480, 640);
+    auto* prompt = window.findChild<QPlainTextEdit*>(QStringLiteral("agentPrompt"));
+    QVERIFY(prompt);
+    struct Painted final : QObject {
+        QPlainTextEdit* box = nullptr;
+        QString hint;
+        bool eventFilter(QObject* watched, QEvent* event) override {
+            if (event->type() == QEvent::Paint) hint = box->placeholderText();
+            return QObject::eventFilter(watched, event);
+        }
+    } painted;
+    painted.box = prompt;
+    prompt->viewport()->installEventFilter(&painted);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    const QString idle = prompt->placeholderText();
+    QTRY_COMPARE(painted.hint, idle);
+    for (const bool stopped : {false, true}) {
+        window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
+        QVERIFY(prompt->placeholderText() != idle);
+        QTRY_COMPARE(painted.hint, prompt->placeholderText());
+        window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), !stopped}, {QStringLiteral("cancelled"), stopped}});
+        QCOMPARE(prompt->placeholderText(), idle);
+        QTRY_COMPARE(painted.hint, idle);
+    }
+}
+
+void AgentWindowTests::tooLongMessageStaysInTheBox() {
+    AgentWindow window;
+    window.SetSettings(TestSettings());
+    auto* prompt = window.findChild<QPlainTextEdit*>(QStringLiteral("agentPrompt"));
+    auto* status = window.findChild<QLabel*>(QStringLiteral("agentStatus"));
+    QVERIFY(prompt && status);
+    QSignalSpy submitted(&window, &AgentWindow::PromptSubmitted);
+    QSignalSpy steered(&window, &AgentWindow::SteerRequested);
+    const QString text(kMaximumPromptChars + 1, QLatin1Char('x'));
+    prompt->setPlainText(text);
+    QTest::keyClick(prompt, Qt::Key_Return);
+    QCOMPARE(submitted.count(), 0);
+    QCOMPARE(prompt->toPlainText().size(), text.size());
+    QVERIFY(status->text().contains(QString::number(kMaximumPromptChars)) && status->text().contains(QStringLiteral("txt")));
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
+    QTest::keyClick(prompt, Qt::Key_Return);
+    QCOMPARE(steered.count(), 0);
+    QCOMPARE(prompt->toPlainText().size(), text.size());
+    prompt->setPlainText(text.chopped(1));
+    QTest::keyClick(prompt, Qt::Key_Return);
+    QCOMPARE(steered.count(), 1);
+    QVERIFY(prompt->toPlainText().isEmpty());
+}
+
+void AgentWindowTests::droppedFilesBecomeAttachments() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const auto write = [&directory](const QString& name, const QByteArray& bytes) {
+        QFile file(directory.filePath(name));
+        return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() ? file.fileName() : QString();
+    };
+    const auto story = write(QStringLiteral("剧情.txt"), QByteArray("第一章")), picture = write(QStringLiteral("图.png"), QByteArray("\x89PNG\0\0", 6)),
+        map = write(QStringLiteral("图.w3x"), QByteArray("HM3W"));
+    QVERIFY(!story.isEmpty() && !picture.isEmpty() && !map.isEmpty());
+    AgentWindow window;
+    window.SetSettings(TestSettings());
+    window.resize(900, 800);
+    window.show();
+    auto* prompt = window.findChild<QPlainTextEdit*>(QStringLiteral("agentPrompt"));
+    auto* status = window.findChild<QLabel*>(QStringLiteral("agentStatus"));
+    QVERIFY(prompt && status);
+    // 返回这个部件要不要接。
+    const auto drop = [](QWidget& target, const QStringList& paths) {
+        QMimeData data;
+        QList<QUrl> urls;
+        for (const auto& path : paths) urls.append(QUrl::fromLocalFile(path));
+        data.setUrls(urls);
+        const QPoint at = target.rect().center();
+        QDragEnterEvent enter(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+        enter.ignore();
+        QCoreApplication::sendEvent(&target, &enter);
+        if (!enter.isAccepted()) return false;
+        QDropEvent event(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&target, &event);
+        return event.isAccepted();
+    };
+    const auto chips = [&window] {
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        return window.findChildren<QFrame*>(QStringLiteral("agentAttachmentChip"));
+    };
+    QVERIFY(drop(window, {story, picture}));
+    QCOMPARE(chips().size(), 2);
+    // 读不了内容的当场写明，助手只会知道它在哪里。
+    QVERIFY(!chips().at(0)->findChild<QLabel*>(QStringLiteral("agentAttachmentUnreadable")));
+    QVERIFY(chips().at(1)->findChild<QLabel*>(QStringLiteral("agentAttachmentUnreadable")));
+    // 地图留给主窗口打开；拖到输入框里写成路径。
+    QVERIFY(!drop(window, {map}));
+    QCOMPARE(chips().size(), 2);
+    (void)drop(*prompt->viewport(), {map});
+    QCOMPARE(chips().size(), 2);
+    QCOMPARE(prompt->toPlainText(), QDir::toNativeSeparators(map));
+    prompt->clear();
+    (void)drop(*prompt->viewport(), {story}); // 已经附过，不重复
+    QCOMPARE(chips().size(), 2);
+    QVERIFY(prompt->toPlainText().isEmpty());
+    QStringList more;
+    for (int i = 0; i < 8; ++i) more.append(write(QStringLiteral("第 %1 份.txt").arg(i), QByteArray("x")));
+    (void)drop(*prompt->viewport(), more);
+    QCOMPARE(chips().size(), 8);
+    QVERIFY(status->text().contains(QStringLiteral("最多附 8 个")));
+    QSignalSpy submitted(&window, &AgentWindow::PromptSubmitted);
+    prompt->setPlainText(QStringLiteral("照着写"));
     QTest::keyClick(prompt, Qt::Key_Return);
     QCOMPARE(submitted.count(), 1);
-    QCOMPARE(prompt->toPlainText(), QStringLiteral("排队一"));
-    QTest::keyClick(prompt, Qt::Key_Return, Qt::ControlModifier);
-    prompt->insertPlainText(QStringLiteral("排队二"));
-    QTest::keyClick(prompt, Qt::Key_Enter, Qt::ControlModifier | Qt::KeypadModifier);
-    QCOMPARE(submitted.count(), 1);
-    QVERIFY(prompt->toPlainText().isEmpty());
-    QVERIFY(queue->isVisible() || !window.isVisible());
-    QVERIFY(queue->text().contains(QStringLiteral("2 条")));
-    // 本轮正常结束：依次发送第一条。
-    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), true}});
-    QTRY_COMPARE(submitted.count(), 2);
-    QCOMPARE(submitted.at(1).at(0).toString(), QStringLiteral("排队一"));
-    QVERIFY(queue->text().contains(QStringLiteral("1 条")));
-    // 本轮失败：暂停，不自动发送；空输入 Ctrl+Enter 继续下一条。
-    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), false},
-        {QStringLiteral("error"), QStringLiteral("模型请求失败")}});
-    QTest::qWait(20);
-    QCOMPARE(submitted.count(), 2);
-    QVERIFY(queue->text().contains(QStringLiteral("暂停")));
-    QTest::keyClick(prompt, Qt::Key_Return, Qt::ControlModifier);
-    QCOMPARE(submitted.count(), 3);
-    QCOMPARE(submitted.at(2).at(0).toString(), QStringLiteral("排队二"));
+    const auto parts = SplitPrompt(submitted.at(0).at(0).toString());
+    QCOMPARE(parts.text, QStringLiteral("照着写"));
+    QCOMPARE(parts.files.size(), 8);
+    QCOMPARE(parts.files.front(), QDir::toNativeSeparators(story));
+    QVERIFY(chips().isEmpty());
+}
+
+// 没读全的附件在工具行上看得出来。
+void AgentWindowTests::attachmentRowsTellHowMuchWasRead() {
+    AgentWindow window;
+    window.SetSettings(TestSettings());
+    const auto read = [&window](const QString& id, const QJsonObject& result) {
+        const QString text = QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact));
+        window.AppendEvent({{QStringLiteral("type"), QStringLiteral("tool_start")}, {QStringLiteral("id"), id}, {QStringLiteral("tool_name"), QStringLiteral("attachment_read")},
+            {QStringLiteral("details"), QJsonObject{{QStringLiteral("arguments"), QJsonObject{{QStringLiteral("path"), QStringLiteral("剧情.txt")}}}}}});
+        window.AppendEvent({{QStringLiteral("type"), QStringLiteral("tool_end")}, {QStringLiteral("id"), id}, {QStringLiteral("tool_name"), QStringLiteral("attachment_read")},
+            {QStringLiteral("success"), !result.contains(QStringLiteral("isError"))},
+            {QStringLiteral("details"), QJsonObject{{QStringLiteral("result"), QJsonObject{{QStringLiteral("content"), QJsonArray{QJsonObject{
+                {QStringLiteral("type"), QStringLiteral("text")}, {QStringLiteral("text"), text}}}}}}}}});
+        const auto rows = window.findChildren<QLabel*>(QStringLiteral("agentToolTarget"));
+        return rows.isEmpty() ? QString() : rows.back()->text();
+    };
+    const QString path = QStringLiteral("D:\\样例\\剧情.txt");
+    QCOMPARE(read(QStringLiteral("r1"), {{QStringLiteral("ok"), true}, {QStringLiteral("path"), path}, {QStringLiteral("total_chars"), 320}, {QStringLiteral("offset"), 0},
+        {QStringLiteral("text"), QStringLiteral("正文")}}), QStringLiteral("剧情.txt · 320 字"));
+    QCOMPARE(read(QStringLiteral("r2"), {{QStringLiteral("ok"), true}, {QStringLiteral("path"), path}, {QStringLiteral("total_chars"), 45210}, {QStringLiteral("offset"), 16000},
+        {QStringLiteral("next_offset"), 32000}, {QStringLiteral("text"), QStringLiteral("正文")}}), QStringLiteral("剧情.txt · 第 16001 到 32000 字，共 45210 字"));
+    QCOMPARE(read(QStringLiteral("r3"), {{QStringLiteral("isError"), true}, {QStringLiteral("code"), QStringLiteral("ATTACHMENT_GONE")},
+        {QStringLiteral("message"), QStringLiteral("“剧情.txt”不在原来的位置了，请作者重新附上。")}}), QStringLiteral("“剧情.txt”不在原来的位置了，请作者重新附上。"));
 }
 
 void AgentWindowTests::runActivityLineShowsStatusElapsedAndTokens() {
@@ -620,7 +1003,7 @@ void AgentWindowTests::presentationRequestsPreserveConversationAndParent() {
     QVERIFY(window.isHidden());
     QVERIFY(!window.testAttribute(Qt::WA_DeleteOnClose));
     QCOMPARE(stops.count(), 0);
-    QVERIFY(prompt->isEnabled()); // 运行中输入框保持可用，Ctrl+Enter 排队；Enter 不发送
+    QVERIFY(prompt->isEnabled()); // 运行中输入框保持可用：Enter 引导，Ctrl+Enter 排队
     QCOMPARE(window.findChild<AgentConversationView*>(QStringLiteral("agentConversation")), conversation);
     window.SetBusy(false);
 }

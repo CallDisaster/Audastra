@@ -1,6 +1,7 @@
 add_library(War3MapQtAgentCore STATIC
     AgentTypes.cpp
     PromptAttachments.cpp PromptAttachments.h
+    PromptQueue.cpp PromptQueue.h
     TokenMeter.cpp TokenMeter.h
     ProjectMemoryService.cpp ProjectMemoryService.h
     ExternalMcpManager.cpp ExternalMcpManager.h

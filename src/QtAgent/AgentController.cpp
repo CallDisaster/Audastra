@@ -2,6 +2,7 @@
 #include "AgentSessionStore.h"
 #include "CredentialStore.h"
 #include "ProjectMemoryService.h"
+#include "PromptAttachments.h"
 #include "ProviderCatalog.h"
 #include "TokenMeter.h"
 
@@ -40,7 +41,6 @@ namespace {
 
 constexpr qsizetype kLineBudget = 8 * 1024 * 1024;
 constexpr qint64 kLogBudget = 64 * 1024 * 1024;
-constexpr qsizetype kPromptBudget = 65536;
 // 运行结束后等待辅助进程回报转交消息去向的宽限期：未送达的回报在读到这一行时立即发出，正常只需几毫秒。
 constexpr int kRelayGraceMs = 3000;
 
@@ -192,11 +192,12 @@ public:
         QString id, name, title, taskMap, binding, sessionMap;
     };
 
-    // 一条转交消息：从注入到确认去向（模型采纳、辅助进程回报未送达或进程退出）。
+    // 运行中交来的一条消息（其他 Agent 的转交、作者的引导）：从注入到确认去向（模型采纳、辅助进程回报未送达或进程退出）。
     struct RelaySteer {
         QString id, text, binding, bindingMap, runId;
         QJsonObject origin;
         bool stopped = false;
+        [[nodiscard]] QString PromptId() const { return origin.value(QStringLiteral("prompt_id")).toString(); } // 只有作者的引导有
     };
 
     explicit Impl(AgentController* owner) : q(owner), asyncTarget(std::make_shared<AsyncTarget>()), credentials(std::make_unique<CredentialStore>()), historyDirectory(AgentController::DefaultHistoryDirectory()) {
@@ -469,14 +470,14 @@ public:
             for (const auto& value : session.transcriptLog) {
                 const auto ev = value.toObject();
                 if (ev.value(QStringLiteral("type")).toString() != QStringLiteral("user_message")) continue;
-                const auto text = ev.value(QStringLiteral("text")).toString().simplified();
+                const auto text = SplitPrompt(ev.value(QStringLiteral("text")).toString()).text.simplified();
                 if (!text.isEmpty()) { session.title = text.left(30); break; }
             }
             if (session.title == QStringLiteral("新会话")) {
                 for (const auto& value : candidateHistory) {
                     const auto message = value.toObject();
                     if (message.value(QStringLiteral("role")).toString() != QStringLiteral("user") || IsHiddenAgentMessage(message)) continue;
-                    const auto text = AgentMessageText(message).simplified();
+                    const auto text = SplitPrompt(AgentMessageText(message)).text.simplified();
                     if (!text.isEmpty()) { session.title = text.left(30); break; }
                 }
             }
@@ -529,23 +530,32 @@ public:
 
     // 失败或取消、且本轮没有执行过任何工具时，把本轮提问及其后的残留从模型上下文中去掉：
     // 否则下一轮会把用户已放弃的指令连同新提问一起发给带写工具的模型。提问原文仍在 transcript_log。
-    void DropUnansweredPrompt() {
+    // 返回去掉的那些话合成的一条，重试时发它：提问和中途插的话都在里面。
+    QString DropUnansweredPrompt() {
+        PromptParts dropped;
         // 本轮派发过工具（即使结果还没写进检查点）就保留整轮，让模型知道地图已被改过。
-        if (!dispatchedIds.isEmpty()) return;
+        if (!dispatchedIds.isEmpty()) return {};
         for (qsizetype i = candidateHistory.size() - 1; i >= 0; --i) {
             const auto message = candidateHistory.at(i).toObject();
             const auto role = message.value(QStringLiteral("role")).toString();
-            if (role == QStringLiteral("toolResult")) return;
+            if (role == QStringLiteral("toolResult")) break;
             // 已有完整的文字回复：这一轮问答已成立，不删。
             if (role == QStringLiteral("assistant") && !IsHiddenAgentMessage(message)
-                && !AgentMessageText(message).trimmed().isEmpty()) return;
+                && !AgentMessageText(message).trimmed().isEmpty()) break;
             if (role != QStringLiteral("user") || IsHiddenAgentMessage(message)) continue;
-            if (AgentMessageText(message) != taskPrompt) return;
+            // 作者中途插的话没等到回复，和提问一样去掉，再往前看。
+            const bool steered = steeredIds.contains(message.value(QStringLiteral("forge_relay_id")).toString());
+            if (!steered && AgentMessageText(message) != taskPrompt) break;
             QJsonArray kept;
             for (qsizetype j = 0; j < i; ++j) kept.append(candidateHistory.at(j));
-            if (IsCompleteAgentTranscript(kept)) { candidateHistory = std::move(kept); pendingState = true; }
-            return;
+            if (!IsCompleteAgentTranscript(kept)) break;
+            candidateHistory = std::move(kept); pendingState = true;
+            const auto said = SplitPrompt(AgentMessageText(message));
+            dropped.text = dropped.text.isEmpty() ? said.text : said.text + QStringLiteral("\n\n") + dropped.text;
+            dropped.files = said.files + dropped.files;
+            if (!steered) break;
         }
+        return ComposePrompt(dropped.text, dropped.files);
     }
 
     void Complete(bool success, bool cancelled, const QString& text) {
@@ -553,7 +563,7 @@ public:
         completing = true;
         startupTimer->stop(); stopTimer->stop();
         FlushStreamingTranscriptBuffers();
-        if (!success && !compactingTask) DropUnansweredPrompt();
+        const QString unanswered = !success && !compactingTask ? DropUnansweredPrompt() : QString();
         if (!recordingFailed) {
             if (!SaveHistory() && success) {
                 Publish({{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("text"),
@@ -571,6 +581,7 @@ public:
                 {QStringLiteral("success"), success && !recordingFailed},
                 {QStringLiteral("cancelled"), cancelled},
                 {QStringLiteral("step_limit_reached"), stepLimitReached},
+                {QStringLiteral("unanswered"), unanswered},
                 {QStringLiteral("text"), text}});
         }
         // 转交消息去向：未发出的模型没看到；本轮消息里带 forge_relay_id 的已采纳；其余等辅助进程回报，
@@ -594,7 +605,7 @@ public:
         toolExecuting = false;
         completing = false;
         emit q->BusyChanged(false);
-        RefreshConversations();
+        RefreshConversations(std::exchange(restoreAfterRun, false));
         // 运行中确认未送达的消息要等空闲后才能补投：现在再通知一次宿主。
         if (!droppedSteers.isEmpty()) ScheduleRelayNotify();
     }
@@ -647,7 +658,11 @@ public:
     // 只结算已结束运行的消息，进行中的运行另行跟踪。
     void SettleStaleSteers() {
         const qsizetype before = unsettledSteers.size();
-        unsettledSteers.removeIf([this](const RelaySteer& steer) { return !(busy && steer.runId == runId); });
+        for (auto& steer : std::exchange(unsettledSteers, {})) {
+            if (busy && steer.runId == runId) unsettledSteers.append(std::move(steer));
+            // 作者的引导送达时一定有回报；没有就当没送到，交回去由作者决定。
+            else if (!steer.PromptId().isEmpty()) { returnedSteers.insert(steer.id); MarkDropped(std::move(steer), lastRunStopped); }
+        }
         if (unsettledSteers.size() != before) ScheduleRelayNotify();
     }
 
@@ -806,7 +821,7 @@ public:
         if (busy) { Publish({{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("text"), QStringLiteral("当前任务仍在运行，请先停止或等待结束。")}}); return; }
         if (RefuseWhileToolInFlight()) return;
         if (!settings.aiEnabled) { Failure(QStringLiteral("内置 AI 已关闭，请先在设置中启用。")); return; }
-        if (prompt.trimmed().isEmpty() || prompt.size() > kPromptBudget) { Failure(QStringLiteral("任务说明为空或超过 65536 字符。")); return; }
+        if (prompt.trimmed().isEmpty() || prompt.size() > kMaximumPromptChars) { Failure(QStringLiteral("任务说明为空或超过 %1 字。").arg(kMaximumPromptChars)); return; }
         const ProviderSettings* provider = nullptr;
         const ModelSettings* model = nullptr;
         if (!FindEnabledModel(providerId, modelId, provider, model)) { Failure(QStringLiteral("所选提供商或模型未启用。")); return; }
@@ -832,7 +847,7 @@ public:
         compactingTask = false; stepLimitReached = false;
         discardState = false; stopRequested = false; recordingFailed = false;
         pendingToolCalls.clear(); ++activeToolToken; toolExecuting = false;
-        dispatchedIds.clear(); toolDurations.clear(); loggedBytes = 0; pendingSteers.clear();
+        dispatchedIds.clear(); toolDurations.clear(); loggedBytes = 0; pendingSteers.clear(); steeredIds.clear();
         activeThinkingBuffer.clear(); activeAssistantBuffer.clear();
 
         // 初始化持久完整事件流（旧 v2 会话无 transcript_log 时从 messages 无损提取初值），并立即记录本轮用户原始提问。
@@ -1008,7 +1023,19 @@ public:
         }
     }
 
-    // 把来自其他 Agent 的消息注入本轮：worker 在下一回合请求前作为用户消息交给模型。
+    // 运行中交来的消息写进会话记录并告诉界面：其他 Agent 的在注入时，作者的在模型看到时（写在它真正的位置上）。
+    void RecordSteer(const QString& text, const QString& promptId) {
+        FlushStreamingTranscriptBuffers();
+        QJsonObject event{{QStringLiteral("type"), QStringLiteral("user_message")}, {QStringLiteral("text"), text}};
+        if (promptId.isEmpty()) event.insert(QStringLiteral("relayed"), true);
+        auto recorded = Redacted(event, secret).toObject();
+        recorded.insert(QStringLiteral("historical"), true);
+        activeTranscriptLog.append(recorded);
+        if (!promptId.isEmpty()) event.insert(QStringLiteral("prompt_id"), promptId);
+        Publish(event);
+    }
+
+    // 把一条消息注入本轮：worker 在下一回合请求前作为用户消息交给模型。
     bool Steer(const QString& text, QString* error, const QJsonObject& origin) {
         const auto fail = [error](const QString& message) {
             if (error) *error = message;
@@ -1016,19 +1043,15 @@ public:
         };
         if (!busy || completing || stopRequested) return fail(QStringLiteral("目标会话当前没有正在进行的运行。"));
         if (compactingTask) return fail(QStringLiteral("目标会话正在压缩上下文，稍后再发送。"));
-        if (text.trimmed().isEmpty() || text.size() > kPromptBudget) return fail(QStringLiteral("消息为空或超过 65536 字符。"));
+        if (text.trimmed().isEmpty() || text.size() > kMaximumPromptChars) return fail(QStringLiteral("消息为空或超过 %1 字。").arg(kMaximumPromptChars));
         RelaySteer steer{QUuid::createUuid().toString(QUuid::WithoutBraces), text, taskBinding, TaskSessionMap(), runId, origin};
         const QJsonObject input = SteerInput(steer);
+        const bool authored = !steer.PromptId().isEmpty();
         if (QJsonDocument(input).toJson(QJsonDocument::Compact).size() > kLineBudget) return fail(QStringLiteral("消息超过 IPC 预算。"));
         if (!taskSent) pendingSteers.append(std::move(steer));
         else if (!Send(input)) return fail(QStringLiteral("无法把消息送达目标运行。"));
         else unsettledSteers.append(std::move(steer));
-        FlushStreamingTranscriptBuffers();
-        activeTranscriptLog.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("user_message")},
-            {QStringLiteral("text"), Redacted(text, secret).toString()},
-            {QStringLiteral("historical"), true}, {QStringLiteral("relayed"), true}});
-        Publish({{QStringLiteral("type"), QStringLiteral("user_message")}, {QStringLiteral("text"), text},
-            {QStringLiteral("relayed"), true}});
+        if (!authored) RecordSteer(text, {});
         return true;
     }
 
@@ -1076,6 +1099,19 @@ public:
             }
             startupTimer->stop(); ready = true; SendStart(); return;
         }
+        if (type == QStringLiteral("steer_delivered")) {
+            const QString id = event.value(QStringLiteral("id")).toString();
+            for (qsizetype i = 0; i < unsettledSteers.size(); ++i) {
+                if (unsettledSteers.at(i).id != id) continue;
+                auto steer = unsettledSteers.takeAt(i);
+                if (const auto promptId = steer.PromptId(); promptId.isEmpty()) ScheduleRelayNotify();
+                // 这一轮已经被强行结束，回复不会来了。
+                else if (!busy || steer.runId != runId) MarkDropped(std::move(steer), lastRunStopped);
+                else { steeredIds.insert(id); RecordSteer(steer.text, promptId); }
+                return;
+            }
+            return;
+        }
         if (type == QStringLiteral("steer_dropped")) {
             // 模型没有看到这条转交消息：连同来源交回宿主补投，补投不了时由宿主记录并告知发送方。
             const QString id = event.value(QStringLiteral("id")).toString();
@@ -1084,6 +1120,7 @@ public:
                 MarkDropped(unsettledSteers.takeAt(i), busy ? stopRequested : lastRunStopped);
                 return;
             }
+            if (returnedSteers.remove(id)) return; // 早就交还给作者了
             // 来源已不可考（例如宽限期后才回报）：记进会话并提示，不当作已处理。
             const QJsonObject note{{QStringLiteral("type"), QStringLiteral("error")},
                 {QStringLiteral("text"), QStringLiteral("一条来自其他 Agent 的消息到达时本轮已结束，模型没有收到；需要时请重新发送。")},
@@ -1217,7 +1254,9 @@ public:
         }
         Publish({{QStringLiteral("type"), QStringLiteral("tool_update")}, {QStringLiteral("id"), id},
             {QStringLiteral("tool_name"), name}, {QStringLiteral("details"), QJsonObject{{QStringLiteral("result"), result}}}});
-        if (!Send({{QStringLiteral("type"), QStringLiteral("tool_result")}, {QStringLiteral("id"), id}, {QStringLiteral("result"), result}})) return;
+        // 已经按了停止或换了地图：停止命令紧跟在后面，先说一声，免得它抢着再发一次请求、把等着的插话也带走。
+        if (!Send({{QStringLiteral("type"), QStringLiteral("tool_result")}, {QStringLiteral("id"), id}, {QStringLiteral("result"), result},
+                {QStringLiteral("stopping"), stopRequested}})) return;
         if (busy && taskSent && !pendingToolCalls.empty())
             QTimer::singleShot(0, q, [this] { PumpToolQueue(); });
         else if (stopRequested) SendStop();
@@ -1507,6 +1546,8 @@ public:
     std::optional<AgentSession> currentSession;
     QHash<QString, QString> selectedSessions;
     QSet<QString> toolIds, dispatchedIds;
+    QSet<QString> steeredIds;     // 本轮里模型已经看到的作者引导
+    QSet<QString> returnedSteers; // 等不到回报、已经交还的作者引导
     QHash<QString, QString> toolTitles;
     QHash<QString, qint64> toolDurations;
     QFile eventLog;
@@ -1514,6 +1555,7 @@ public:
     bool ready = false, busy = false, taskSent = false, stopRequested = false, toolExecuting = false,
         pendingState = false, discardState = false, recordingFailed = false, completing = false,
         compactingTask = false, stepLimitReached = false;
+    bool restoreAfterRun = false; // 运行中换了地图：停下来以后窗口换到新地图的会话
 };
 
 QString AgentController::DefaultHistoryDirectory() {
@@ -1574,6 +1616,7 @@ void AgentController::SetActiveMap(QString title, QString identity, QString conv
     if (changed) { impl_->currentSession.reset(); impl_->memoryBinding.clear(); impl_->history = {}; }
     impl_->mapTitle = std::move(title); impl_->mapIdentity = std::move(identity);
     impl_->sessionMap = std::move(conversationIdentity);
+    if (changed && impl_->busy) impl_->restoreAfterRun = true;
     if (changed || runtimeChanged) impl_->RefreshConversations(true);
 }
 
@@ -1692,7 +1735,7 @@ QString AgentController::CurrentFeedbackConversationSnippet(qsizetype maxUtf8Byt
             const auto ev = (--it)->toObject();
             const QString type = ev.value(QStringLiteral("type")).toString();
             if (type != QStringLiteral("user_message") && type != QStringLiteral("assistant_message")) continue;
-            QString body = ev.value(QStringLiteral("text")).toString();
+            QString body = PromptForDisplay(ev.value(QStringLiteral("text")).toString());
             if (body.isEmpty()) continue;
             const QString prefix = type == QStringLiteral("user_message") ? QStringLiteral("用户：") : QStringLiteral("助手：");
             const auto prefixBytes = prefix.toUtf8().size();
@@ -1710,7 +1753,7 @@ QString AgentController::CurrentFeedbackConversationSnippet(qsizetype maxUtf8Byt
         if (IsHiddenAgentMessage(message)) continue;
         const auto role = message.value(QStringLiteral("role")).toString();
         if (role != QStringLiteral("user") && role != QStringLiteral("assistant")) continue;
-        QString body = AgentMessageText(message);
+        QString body = PromptForDisplay(AgentMessageText(message));
         if (body.isEmpty()) continue;
         const QString prefix = role == QStringLiteral("user") ? QStringLiteral("用户：") : QStringLiteral("助手：");
         const auto prefixBytes = prefix.toUtf8().size();

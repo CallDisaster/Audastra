@@ -38,7 +38,7 @@ public:
     void AppendEvent(const QJsonObject& event);
     void SetBusy(bool busy);
     // 宿主把窗口改绑到另一个会话的 Agent 时调用（随后重放该会话）：采用它的运行状态，
-    // 原会话的重试与排队不带过去（排队消息保留但暂停发送）。
+    // 原会话的重试不带过去，等着发的消息由宿主按会话保管。
     void SetForegroundSession(bool busy);
     // 仅清除呈现；运行时会话与地图状态由 Controller 管理。
     void ClearConversation();
@@ -47,6 +47,12 @@ public:
 
 signals:
     void PromptSubmitted(QString text, QString providerId, QString modelId);
+    // 助手忙着的时候：引导交给正在跑的这一轮，排队的等它结束再发。宿主保管，用 prompt_queue 事件报告还有哪些。
+    void SteerRequested(QString text, QString providerId, QString modelId);
+    void QueueRequested(QString text, QString providerId, QString modelId);
+    // 等着的某一条：忙时改成引导，空着就马上发。
+    void WaitingPromptSendRequested(QString id, QString providerId, QString modelId);
+    void WaitingPromptRemoved(QString id);
     void CompactRequested(QString providerId, QString modelId);
     void EditMemoryRequested(QString scope);
     void ExternalMcpReconnectRequested(QString serverId);
@@ -76,6 +82,8 @@ protected:
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
     void changeEvent(QEvent* event) override;
 
 private:

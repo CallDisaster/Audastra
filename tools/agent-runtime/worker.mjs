@@ -632,7 +632,7 @@ function createSummarizer({ runner, model, systemPrompt, toolDecls, sessionId, o
 const MAX_LENGTH_CONTINUATIONS = 3;
 const MAX_OVERFLOW_RECOVERIES = 3;
 
-// control（可选）：宿主转交消息的通道。{ steer, pending, closed }——Agent 建好前到达的消息先放 pending，
+// control（可选）：宿主转交消息的通道。{ steer, pending, closed, stopping }——stopping 表示停止命令随后就到；Agent 建好前到达的消息先放 pending，
 // 建好后由 steer 直接注入；本轮收尾时置 closed，之后到达的消息由调用方报告未送达。
 export async function runHarness(input, emit, invokeTool, signal, control = undefined) {
   const key = input.provider?.apiKey ?? '';
@@ -726,6 +726,14 @@ export async function runHarness(input, emit, invokeTool, signal, control = unde
   let incompleteReason = '';
   let stepLimitReached = false;
 
+  // 宿主在运行中交来的消息（作者的引导、其他 Agent 的转交）：作为普通用户消息注入，下一回合请求前交给模型。
+  // forge_relay_id 用来确认模型实际收到：带着它的请求发出时报告已送达；到了步数上限或被停止、没能发出去的，
+  // 收尾时报告未送达，也不留在会话里（宿主会另外再发）。
+  const relayUnsent = new Set();
+  const relayDropped = new Set();
+  const relayInContext = [];
+  const savedTranscript = () => sanitizeTranscriptForSave(agent.state.messages.filter(message => !relayDropped.has(message?.forge_relay_id)), editorName);
+
   const agent = new Agent({
     sessionId: input.sessionId || undefined,
     initialState: {
@@ -738,7 +746,11 @@ export async function runHarness(input, emit, invokeTool, signal, control = unde
     },
     streamFn: runner.stream,
     toolExecution: 'sequential',
+    steeringMode: 'all', // 作者连着插的几句话一次都看到，不是一回合看一句
     prepareRequest: async ({ context }, loopSignal) => {
+      // 宿主交回工具结果时说了随后就停：等停止命令到，不抢在它前面再发一次请求。
+      if (control?.stopping && signal && !signal.aborted)
+        await new Promise(done => signal.addEventListener('abort', done, { once: true }));
       if (signal?.aborted || loopSignal?.aborted) {
         // 停止后不再发出新请求；中止当前运行，由运行时记为 aborted 而不是错误。
         agent.abort();
@@ -748,9 +760,14 @@ export async function runHarness(input, emit, invokeTool, signal, control = unde
         stepLimitReached = true;
         throw new Error(`单次自动运行已达 ${maxSteps} 步上限，已完成进度与会话均已保存；可直接点击继续接着执行。`);
       }
+      for (const id of relayInContext.splice(0)) {
+        relayUnsent.delete(id);
+        safeEmit({ type: 'steer_delivered', id });
+      }
       return { context };
     },
     prepareNextTurnWithContext: async (turn, turnSignal) => {
+      if (control?.stopping) return undefined;
       // 每轮工具返回后检查上下文压力，超过阈值自动运行三级压缩。
       const compacted = await compactWithWarmCache({
         ...compactionOptions,
@@ -843,19 +860,19 @@ export async function runHarness(input, emit, invokeTool, signal, control = unde
   const abort = () => agent.abort();
   signal?.addEventListener('abort', abort, { once: true });
 
-  // 宿主转交的其他 Agent 消息：作为普通用户消息注入，下一回合请求前交给模型；
-  // forge_relay_id 用来确认模型实际收到，收尾时仍未采纳的逐条报告未送达。
-  const relayUnconsumed = new Set();
   const injectRelay = (id, text) => {
-    relayUnconsumed.add(id);
+    relayUnsent.add(id);
     agent.steer({ role: 'user', timestamp: Date.now(), forge_relay_id: id, content: [{ type: 'text', text }] });
   };
   const closeRelay = () => {
     if (!control || control.closed) return;
     control.closed = true;
     control.steer = null;
-    for (const id of relayUnconsumed) safeEmit({ type: 'steer_dropped', id });
-    relayUnconsumed.clear();
+    for (const id of relayUnsent) {
+      relayDropped.add(id);
+      safeEmit({ type: 'steer_dropped', id });
+    }
+    relayUnsent.clear();
   };
   if (control) {
     for (const queued of control.pending.splice(0)) injectRelay(queued.id, queued.text);
@@ -865,7 +882,7 @@ export async function runHarness(input, emit, invokeTool, signal, control = unde
   let lastError;
   agent.subscribe(event => {
     if (event.type === 'message_end' && event.message?.role === 'user' && event.message.forge_relay_id) {
-      relayUnconsumed.delete(event.message.forge_relay_id);
+      relayInContext.push(event.message.forge_relay_id);
     } else if (event.type === 'message_update') {
       const sub = event.assistantMessageEvent;
       if (sub?.type === 'text_delta' && sub.delta) {
@@ -967,7 +984,7 @@ export async function runHarness(input, emit, invokeTool, signal, control = unde
 
     // 与上面的队列检查之间没有 await：此后到达的转交消息一律报告未送达，不会被静默排进已结束的 Agent。
     closeRelay();
-    const savedMessages = sanitizeTranscriptForSave(agent.state.messages, editorName);
+    const savedMessages = savedTranscript();
     safeEmit({ type: 'session_state', messages: savedMessages });
     safeEmit({
       type: 'run_end',
@@ -978,7 +995,7 @@ export async function runHarness(input, emit, invokeTool, signal, control = unde
   } finally {
     closeRelay();
     if (lastError || incompleteReason) {
-      const savedMessages = sanitizeTranscriptForSave(agent.state.messages, editorName);
+      const savedMessages = savedTranscript();
       safeEmit({
         type: 'session_state',
         messages: savedMessages,
@@ -1083,7 +1100,10 @@ async function runStdio() {
     if (line.length > 8 * 1024 * 1024) { emit({ type: 'error', text: 'IPC 请求超过8MiB。' }); continue; }
     let input;
     try { input = JSON.parse(line); } catch { emit({ type: 'error', text: 'IPC JSON格式错误。' }); continue; }
-    if (input.type === 'tool_result') { pending.get(input.id)?.resolve(input.result); pending.delete(input.id); }
+    if (input.type === 'tool_result') {
+      if (input.stopping && relay) relay.stopping = true;
+      pending.get(input.id)?.resolve(input.result); pending.delete(input.id);
+    }
     else if (input.type === 'stop') aborter?.abort();
     else if (input.type === 'steer') {
       const id = typeof input.id === 'string' ? input.id : '';

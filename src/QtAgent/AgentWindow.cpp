@@ -3,6 +3,7 @@
 #include "AgentConversationView.h"
 #include "AgentSessionStore.h"
 #include "ComposerWidgets.h"
+#include "PromptAttachments.h"
 #include "ShimmerLabel.h"
 #include "TokenMeter.h"
 #include "Fonts/FontLoader.h"
@@ -21,7 +22,8 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
-#include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QFileDialog>
@@ -42,6 +44,7 @@
 #include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QResizeEvent>
@@ -73,7 +76,6 @@ namespace {
 constexpr qsizetype kMaximumHistoryMessages = 20;
 constexpr qsizetype kHistoryUiEventChunk = 40;
 constexpr qsizetype kMaximumHistoryCharacters = 512 * 1024;
-constexpr qsizetype kMaximumAttachments = 8;
 // 整页模式下左侧会话栏出现所需的最小窗口宽度；更窄时会话改用标题栏浮层。
 constexpr int kLeftRailMinimumWidth = 900;
 
@@ -94,6 +96,18 @@ constexpr std::array<PermissionLevel, 4> kPermissionLevels{{
     {"full", "lucide/shield-alert", "完全访问", "另外允许运行外部程序，例如脚本编译器", true, true, true},
 }};
 
+// 拖进来或粘贴的文件里能当附件的：本机文件。地图不算，拖地图是要打开它。
+QStringList DroppedFiles(const QMimeData* data) {
+    QStringList files;
+    for (const auto& url : data->urls()) {
+        const QFileInfo file(url.toLocalFile());
+        const auto suffix = file.suffix().toLower();
+        if (!url.isLocalFile() || !file.isFile() || suffix == QStringLiteral("w3x") || suffix == QStringLiteral("w3m") || suffix == QStringLiteral("w3n")) return {};
+        files.append(file.absoluteFilePath());
+    }
+    return files;
+}
+
 std::size_t PermissionIndex(const AgentSettings& settings) {
     if (settings.allowCommands) return 3;
     if (settings.allowSave) return 2;
@@ -107,14 +121,26 @@ public:
     std::function<void()> submit;
     std::function<void()> queue;
     std::function<void()> resized;
+    std::function<void(const QStringList&)> attach;
 
 protected:
+    // 拖进来、粘贴进来的文件当附件；文件夹和地图写成路径。
+    void insertFromMimeData(const QMimeData* source) override {
+        if (const auto files = DroppedFiles(source); !files.isEmpty()) {
+            if (attach) attach(files);
+            return;
+        }
+        QStringList paths;
+        for (const auto& url : source->urls()) if (url.isLocalFile()) paths.append(QDir::toNativeSeparators(url.toLocalFile()));
+        if (paths.isEmpty()) QPlainTextEdit::insertFromMimeData(source);
+        else insertPlainText(paths.join(QLatin1Char('\n')));
+    }
     void inputMethodEvent(QInputMethodEvent* event) override {
         composing_ = !event->preeditString().isEmpty();
         QPlainTextEdit::inputMethodEvent(event);
     }
     void keyPressEvent(QKeyEvent* event) override {
-        // Enter 发送、Shift+Enter 换行、Ctrl+Enter 排队（空闲时直接发送）；输入法组字时交给输入法。
+        // Enter 发送（运行中是引导）、Shift+Enter 换行、Ctrl+Enter 排队（空闲时直接发送）；输入法组字时交给输入法。
         const bool enter = event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter;
         const auto modifiers = event->modifiers() & ~Qt::KeypadModifier;
         if (enter && composing_) { event->accept(); return; } // 组字中的 Enter 归输入法，不换行也不发送。
@@ -355,17 +381,18 @@ struct AgentWindow::Private {
     QWidget* attachmentRow = nullptr;
     QHBoxLayout* attachmentLayout = nullptr;
     QStringList attachments;
-    // 运行中按 Ctrl+Enter 排队的消息：本轮正常结束后依次发送；失败或停止时暂停等待作者继续。
-    struct QueuedPrompt { QString request, shown; };
-    QList<QueuedPrompt> queued;
-    // 前台会话切换后保留的排队消息不自动发送：它们是写给原会话的，由作者点“发送下一条”或清空。
-    bool queueHeld = false;
+    // 助手忙着时写下的消息：引导的交给正在跑的这一轮，排队的等它结束。由宿主按会话保管（prompt_queue 事件），这里只显示。
+    struct Waiting { QString id, text; bool steering = false; };
+    QList<Waiting> waiting;
+    bool waitingPaused = false;
+    QScrollArea* waitingArea = nullptr;
+    QVBoxLayout* waitingRows = nullptr;
     // 最近一次发出的任务；本轮失败后“重试”按发送按钮的同一路径重发。压缩会话不算任务。
-    QueuedPrompt lastPrompt;
+    QString lastPrompt;
     bool lastRunIsPrompt = false;
     // 上一轮是被停止的（无论谁停的）：不给“重试”。
     bool lastRunCancelled = false;
-    QLabel* queueNotice = nullptr;
+    QLabel* stepNotice = nullptr;
     PromptEdit* prompt = nullptr;
     QToolButton* attach = nullptr;
     QComboBox* models = nullptr;
@@ -388,6 +415,7 @@ struct AgentWindow::Private {
     QMenu* permissionMenu = nullptr;
     std::array<PermissionOption*, 4> permissionOptions{};
     QPushButton* send = nullptr;
+    QPushButton* later = nullptr;
     QPushButton* stop = nullptr;
     QLabel* usage = nullptr;
     // 本轮实际改动计数（changes 事件），只进活动行的悬停提示；完整改动在会话的改动行里。
@@ -440,12 +468,18 @@ struct AgentWindow::Private {
     void RemoveAttachment(const QString& path);
     void Submit();
     void Queue();
-    bool TakePrompt(QueuedPrompt& out);
-    void Dispatch(const QueuedPrompt& prompt);
+    bool RunCommand(const QString& command);
+    [[nodiscard]] QString TakePrompt();
+    void Dispatch(const QString& request);
+    void ShowAuthorMessage(const QString& request);
     void Retry();
     void RequestCompact();
-    void UpdateQueue(bool paused = false);
-    void ContinueQueue(bool resumable);
+    void UpdateStepNotice();
+    void UpdateWaiting();
+    void AddWaitingRow(const Waiting& item);
+    void SendWaiting(const QString& id);
+    void EditWaiting(const Waiting& item);
+    [[nodiscard]] std::pair<QString, QString> SelectedModel() const;
     void SetStatus(const QString& text, bool failed = false);
     void BeginAssistant();
     void Flush();
@@ -847,21 +881,33 @@ void AgentWindow::Private::BuildComposer(QVBoxLayout* centerLayout) {
     prompt->submit = [this] { Submit(); };
     prompt->queue = [this] { Queue(); };
     prompt->resized = [this] { UpdatePromptHeight(); };
+    prompt->attach = [this](const QStringList& files) { for (const auto& file : files) AddAttachment(file); };
     QObject::connect(prompt, &QPlainTextEdit::textChanged, q, [this] { UpdateAvailability(); UpdatePromptHeight(); });
-    queueNotice = new QLabel(composer);
-    queueNotice->setObjectName(QStringLiteral("agentQueueNotice"));
-    queueNotice->setTextFormat(Qt::RichText);
-    queueNotice->hide();
-    QObject::connect(queueNotice, &QLabel::linkActivated, q, [this](const QString& link) {
-        if (link == QStringLiteral("clear")) { queued.clear(); queueHeld = false; stepLimitPaused = false; UpdateQueue(); }
-        else if (link == QStringLiteral("next") && !busy && !queued.isEmpty()) Dispatch(queued.takeFirst());
-        else if (link == QStringLiteral("continue-run") && !busy) {
-            stepLimitPaused = false;
-            UpdateQueue();
-            Dispatch({QStringLiteral("请继续完成上一步未执行完的剩余地图任务。"), QStringLiteral("继续执行剩余步骤")});
-        }
+    stepNotice = new QLabel(QStringLiteral("已达到单次自动步数上限　<a href=\"continue-run\">继续执行剩余步骤</a>　<a href=\"clear\">关闭提示</a>"), composer);
+    stepNotice->setObjectName(QStringLiteral("agentStepNotice"));
+    stepNotice->setTextFormat(Qt::RichText);
+    stepNotice->hide();
+    QObject::connect(stepNotice, &QLabel::linkActivated, q, [this](const QString& link) {
+        stepLimitPaused = false;
+        UpdateStepNotice();
+        if (link == QStringLiteral("continue-run")) Dispatch(QStringLiteral("请继续完成上一步未执行完的剩余地图任务。"));
     });
-    cardLayout->addWidget(queueNotice);
+    waitingArea = new QScrollArea(composer);
+    waitingArea->setObjectName(QStringLiteral("agentWaiting"));
+    waitingArea->setAccessibleName(QStringLiteral("等着发的消息"));
+    waitingArea->setFrameShape(QFrame::NoFrame);
+    waitingArea->setWidgetResizable(true);
+    waitingArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    waitingArea->setFocusPolicy(Qt::NoFocus);
+    auto* waitingList = new QWidget(waitingArea);
+    waitingList->setObjectName(QStringLiteral("agentWaitingList"));
+    waitingRows = new QVBoxLayout(waitingList);
+    waitingRows->setContentsMargins(0, 0, 0, 0);
+    waitingRows->setSpacing(0);
+    waitingArea->setWidget(waitingList);
+    waitingArea->hide();
+    cardLayout->insertWidget(0, waitingArea);
+    cardLayout->insertWidget(0, stepNotice);
     cardLayout->addWidget(prompt);
     auto* controls = new QHBoxLayout;
     controls->setContentsMargins(0, 0, 0, 0);
@@ -988,6 +1034,17 @@ void AgentWindow::Private::BuildComposer(QVBoxLayout* centerLayout) {
         emit q->StopRequested();
     });
     controls->addWidget(stop);
+    // 只在助手忙着、输入框里有字时出现：旁边的发送钮这时是引导。
+    later = new QPushButton(composer);
+    later->setObjectName(QStringLiteral("agentQueue"));
+    later->setIconSize(QSize(15, 15));
+    later->setFixedSize(30, 30);
+    later->setCursor(Qt::PointingHandCursor);
+    later->setAccessibleName(QStringLiteral("排队"));
+    later->setToolTip(QStringLiteral("排队 · Ctrl+Enter：这一轮结束后再发"));
+    later->hide();
+    QObject::connect(later, &QPushButton::clicked, q, [this] { Queue(); });
+    controls->addWidget(later);
     send = new QPushButton(composer);
     send->setObjectName(QStringLiteral("agentSend"));
     send->setIconSize(QSize(16, 16));
@@ -1148,7 +1205,18 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
         "QPushButton#agentRetryLink:pressed { background:%11; border-radius:6px; }"
         "QFrame#agentComposer { border:1px solid %5; border-radius:18px; background:%3; }"
         "QPlainTextEdit#agentPrompt { background:transparent; border:0; padding:2px 0; font-size:14px; color:%6; }"
-        "QLabel#agentQueueNotice { font-size:12px; color:%8; }"
+        "QLabel#agentStepNotice { font-size:12px; color:%8; }"
+        "QScrollArea#agentWaiting, QScrollArea#agentWaiting > QWidget#qt_scrollarea_viewport, QWidget#agentWaitingList { border:0; background:transparent; }"
+        "QFrame#agentWaitingRow { border:0; border-radius:8px; background:transparent; }"
+        "QFrame#agentWaitingRow:hover { background:%4; }"
+        "QLabel#agentWaitingText { font-size:13px; color:%7; }"
+        "QLabel#agentWaitingState { font-size:12px; color:%9; }"
+        "QLabel#agentWaitingState[steering=\"true\"] { color:%10; }"
+        "QPushButton#agentWaitingSend { border:0; border-radius:6px; background:transparent; padding:0 7px; min-height:22px; max-height:22px;"
+        " font-size:12px; color:%10; }"
+        "QPushButton#agentWaitingSend:hover { background:%11; }"
+        "QToolButton#agentWaitingEdit, QToolButton#agentWaitingRemove { border:0; border-radius:6px; padding:0; background:transparent; }"
+        "QToolButton#agentWaitingEdit:hover, QToolButton#agentWaitingRemove:hover { background:%5; }"
         "QToolButton#agentAttach { border:1px solid %5; border-radius:15px; background:%2; padding:0;"
         " min-width:30px; max-width:30px; min-height:30px; max-height:30px; }"
         "QToolButton#agentAttach:hover { background:%4; border-color:%12; }"
@@ -1180,10 +1248,11 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
         " min-width:30px; max-width:30px; min-height:30px; max-height:30px; }"
         "QPushButton#agentSend:hover { background:%10; }"
         "QPushButton#agentSend:disabled { background:%4; border-color:%5; }"
-        "QPushButton#agentStop { border:1px solid %5; border-radius:15px; padding:0; background:%4;"
+        "QPushButton#agentStop, QPushButton#agentQueue { border:1px solid %5; border-radius:15px; padding:0; background:%4;"
         " min-width:30px; max-width:30px; min-height:30px; max-height:30px; }"
         "QPushButton#agentStop:hover { border-color:%15; }"
-        "QFrame#agentActivity { background:%3; border:1px solid %5; border-radius:13px; min-height:20px; }"
+        "QPushButton#agentQueue:hover { border-color:%12; }"
+        "QFrame#agentActivity { background:%3; border:1px solid %5; border-radius:13px; min-height:24px; }"
         "QFrame#agentActivity QLabel { font-size:12px; color:%8; background:transparent; }"
         "QToolButton#agentActivityStop { border:0; border-radius:9px; padding:0; background:transparent; }"
         "QToolButton#agentActivityStop:hover { background:%4; }"
@@ -1193,6 +1262,7 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
         "QLabel#agentActivityDot[failed=\"true\"] { background:%15; }"
         "QFrame#agentAttachmentChip { border:1px solid %5; border-radius:12px; background:%2; }"
         "QFrame#agentAttachmentChip QLabel { font-size:12px; color:%7; }"
+        "QFrame#agentAttachmentChip QLabel#agentAttachmentUnreadable { color:%14; }"
         "QFrame#agentAttachmentChip QToolButton { border:0; border-radius:9px; padding:0; background:transparent; }"
         "QFrame#agentAttachmentChip QToolButton:hover { background:%4; }")
         .arg(bg, panel, raised, hover, line, text, textBody, muted, dim, accent, accentSoft, accentLine, selection, amber, red)
@@ -1970,7 +2040,7 @@ void AgentWindow::Private::UpdateModelSelectorGeometry(int centerWidth) {
     const int thinkingReserve = showThinking
         ? (centerWidth < 420 ? 40 : std::max(64, thinkingEffort->sizeHint().width() + 8))
         : 0;
-    const int otherReserve = (centerWidth >= 460 ? 226 : 158) + thinkingReserve;
+    const int otherReserve = (centerWidth >= 460 ? 226 : 158) + thinkingReserve + (later && !later->isHidden() ? 36 : 0);
     const int modelLimit = std::clamp(composerMax - otherReserve, 96, 380);
     models->setFixedWidth(std::clamp(requestedModelWidth, 96, modelLimit));
 
@@ -2298,10 +2368,19 @@ void AgentWindow::Private::UpdateAvailability() {
     addModel->setVisible(!hasModels);
     addModel->setText(settings.aiEnabled ? QStringLiteral("选择模型") : QStringLiteral("启用 AI"));
     if (thinkingEffort) thinkingEffort->setEnabled(hasModels && !busy);
-    send->setEnabled(configured && !busy && !prompt->toPlainText().trimmed().isEmpty());
-    send->setVisible(!busy);
-    prompt->setEnabled(true); // 运行中仍可输入并用 Ctrl+Enter 排队
-    attach->setEnabled(!busy);
+    // 运行中照样可以写：有字时给出引导（发送钮）和排队，没字时给停止；上方胶囊里一直有停止。
+    const bool typed = !prompt->toPlainText().trimmed().isEmpty();
+    const bool choose = busy && typed;
+    send->setEnabled(configured && typed);
+    send->setVisible(!busy || typed);
+    stop->setVisible(busy && !typed);
+    if (later->isHidden() == choose) {
+        later->setVisible(choose);
+        UpdateGeometry();
+    }
+    later->setEnabled(configured);
+    prompt->setEnabled(true);
+    attach->setEnabled(true);
     permissions->setEnabled(!busy);
     // 运行中也可以切换或新建会话：原会话的 Agent 在后台继续。
     newConversation->setEnabled(true);
@@ -2313,9 +2392,12 @@ void AgentWindow::Private::UpdateAvailability() {
     QString reason;
     if (!settings.aiEnabled) reason = QStringLiteral("在设置中启用 AI 并添加模型后即可开始");
     else if (models->currentIndex() < 0) reason = QStringLiteral("在设置中添加提供商并启用模型后即可开始");
-    prompt->setPlaceholderText(reason.isEmpty() ? QStringLiteral("描述要完成的地图工作…") : reason);
+    prompt->setPlaceholderText(!reason.isEmpty() ? reason : busy ? QStringLiteral("补充要求，或安排下一件事…") : QStringLiteral("描述要完成的地图工作…"));
+    prompt->viewport()->update(); // Qt 只在灰字出现或消失时重画，换了内容不画
     if (!busy && !configured) SetStatus(reason);
-    send->setToolTip(configured ? QStringLiteral("发送 · Enter；换行 · Shift+Enter；运行中排队 · Ctrl+Enter") : reason);
+    send->setToolTip(!configured ? reason : busy ? QStringLiteral("引导 · Enter：助手做完手上这一步就能看到")
+        : QStringLiteral("发送 · Enter；换行 · Shift+Enter"));
+    send->setAccessibleName(busy ? QStringLiteral("引导") : QStringLiteral("发送任务"));
     UpdateSendIcons();
     UpdateSummary();
     UpdateSidebarFooter();
@@ -2328,6 +2410,7 @@ void AgentWindow::Private::UpdateSendIcons() {
     faded.setAlpha(140);
     send->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/arrow-up"), send->isEnabled() ? ink : faded));
     stop->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/square"), UiKit::ToQColor(theme.colors.text)));
+    later->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/list-end"), UiKit::ToQColor(theme.colors.text)));
     activityStop->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/square"), UiKit::ToQColor(theme.colors.text)));
 }
 
@@ -2357,7 +2440,11 @@ void AgentWindow::Private::ChooseAttachments() {
 
 void AgentWindow::Private::AddAttachment(const QString& path) {
     const QString absolute = QFileInfo(path).absoluteFilePath();
-    if (absolute.isEmpty() || attachments.contains(absolute) || attachments.size() >= kMaximumAttachments) return;
+    if (absolute.isEmpty() || attachments.contains(absolute)) return;
+    if (attachments.size() >= kMaximumAttachments) {
+        SetStatus(QStringLiteral("一条消息最多附 %1 个文件，“%2”没有附上").arg(kMaximumAttachments).arg(QFileInfo(absolute).fileName()), !busy);
+        return;
+    }
     attachments.append(absolute);
     auto* chip = new QFrame(attachmentRow);
     chip->setObjectName(QStringLiteral("agentAttachmentChip"));
@@ -2372,6 +2459,12 @@ void AgentWindow::Private::AddAttachment(const QString& path) {
     auto* name = new UiKit::ElidedLabel(QFileInfo(absolute).fileName(), chip);
     name->setMaximumWidth(200);
     layout->addWidget(name);
+    if (!ReadableAttachment(absolute)) {
+        auto* unreadable = new QLabel(QStringLiteral("读不了内容"), chip);
+        unreadable->setObjectName(QStringLiteral("agentAttachmentUnreadable"));
+        layout->addWidget(unreadable);
+        chip->setToolTip(absolute + QStringLiteral("\n助手只会知道它在哪里。能读内容的有：文本（txt、md、csv、json、ini、j、lua…）和 xlsx 表格。"));
+    }
     auto* remove = new QToolButton(chip);
     remove->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/x")));
     remove->setIconSize(QSize(12, 12));
@@ -2466,175 +2559,237 @@ void AgentWindow::Private::UpdateSummary() {
     activityStop->setEnabled(busy && !stopped);
 }
 
-bool AgentWindow::Private::TakePrompt(QueuedPrompt& out) {
+QString AgentWindow::Private::TakePrompt() {
     const QString text = prompt->toPlainText().trimmed();
-    if (text.isEmpty()) return false;
-    // 附件只以本机路径交给助手；能否读取由助手工具与权限决定，不在这里读文件内容。
-    QString request = text;
-    QString shown = text;
-    if (!attachments.isEmpty()) {
-        request += QStringLiteral("\n\n参考文件：");
-        QStringList names;
-        for (const auto& path : attachments) {
-            request += QStringLiteral("\n- ") + QDir::toNativeSeparators(path);
-            names << QFileInfo(path).fileName();
-        }
-        shown += QStringLiteral("\n\n附件：") + names.join(QStringLiteral("、"));
+    if (text.isEmpty()) return {};
+    const QString request = ComposePrompt(text, attachments);
+    if (request.size() > kMaximumPromptChars) {
+        SetStatus(QStringLiteral("这条消息有 %1 字，最多 %2 字；长文字请存成 txt 附上").arg(request.size()).arg(kMaximumPromptChars), !busy);
+        return {};
     }
-    out = {request, shown};
     prompt->clear();
     for (const auto& path : QStringList(attachments)) RemoveAttachment(path);
-    return true;
+    return request;
 }
 
-void AgentWindow::Private::Dispatch(const QueuedPrompt& next) {
-    if (busy || !settings.aiEnabled || models->currentIndex() < 0) return;
+std::pair<QString, QString> AgentWindow::Private::SelectedModel() const {
     const QVariantMap selected = models->currentData().toMap();
+    return {selected.value(QStringLiteral("provider_id")).toString(), selected.value(QStringLiteral("model_id")).toString()};
+}
+
+void AgentWindow::Private::ShowAuthorMessage(const QString& request) {
     Flush();
     conversation->EndMessage();
     conversation->BeginMessage(QStringLiteral("你"), true);
-    conversation->AppendText(next.shown);
+    conversation->AppendText(PromptForDisplay(request));
     conversation->EndMessage();
     assistantOpen = false;
-    lastPrompt = next;
+}
+
+void AgentWindow::Private::Dispatch(const QString& request) {
+    if (busy || !settings.aiEnabled || models->currentIndex() < 0) return;
+    ShowAuthorMessage(request);
+    lastPrompt = request;
     lastRunIsPrompt = true;
-    UpdateQueue();
     q->SetBusy(true);
-    emit q->PromptSubmitted(next.request, selected.value(QStringLiteral("provider_id")).toString(), selected.value(QStringLiteral("model_id")).toString());
+    const auto [provider, model] = SelectedModel();
+    emit q->PromptSubmitted(request, provider, model);
 }
 
 // 本轮失败后点“重试”：按发送按钮的同一路径重发上一条任务。控制器已把未答复的失败提问移出模型上下文，重发不会重复。
 void AgentWindow::Private::Retry() {
-    if (busy || lastPrompt.request.isEmpty()) return;
-    stepLimitPaused = false;
-    const QueuedPrompt again = lastPrompt;
-    Dispatch(again);
+    if (!busy && !lastPrompt.isEmpty()) Dispatch(QString(lastPrompt));
 }
 
 void AgentWindow::Private::RequestCompact() {
     lastRunIsPrompt = false;
-    const QVariantMap selected = models->currentData().toMap();
-    emit q->CompactRequested(
-        selected.value(QStringLiteral("provider_id")).toString(),
-        selected.value(QStringLiteral("model_id")).toString());
+    const auto [provider, model] = SelectedModel();
+    emit q->CompactRequested(provider, model);
+}
+
+// 输入框里的斜杠命令。认得的返回 true；要等助手空下来才能做的，忙时只在状态里说明。
+bool AgentWindow::Private::RunCommand(const QString& command) {
+    if (!command.startsWith(QLatin1Char('/')) || !attachments.isEmpty()) return false;
+    const auto is = [&command](std::initializer_list<const char*> names) {
+        return std::any_of(names.begin(), names.end(), [&command](const char* name) { return command.section(QLatin1Char(' '), 0, 0) == QString::fromUtf8(name); });
+    };
+    const bool compact = is({"/compact", "/压缩"}), effort = is({"/effort", "/thinking", "/思考"});
+    if (busy && (compact || effort)) {
+        SetStatus(kStatusRunning + QStringLiteral(" · %1 要等这一轮结束").arg(command.section(QLatin1Char(' '), 0, 0)));
+        return true;
+    }
+    const QString argument = command.section(QLatin1Char(' '), 1).trimmed();
+    if (!effort && !argument.isEmpty()) return false;
+    if (compact) {
+        prompt->clear();
+        RequestCompact();
+        return true;
+    }
+    if (is({"/memory", "/记忆"})) {
+        prompt->clear();
+        emit q->EditMemoryRequested(QStringLiteral("project"));
+        return true;
+    }
+    if (is({"/new", "/新会话"})) {
+        prompt->clear();
+        emit q->NewConversationRequested();
+        return true;
+    }
+    if (is({"/mcp"})) {
+        // 连接器的实际状态与外部服务器重连；本地服务一行可进入设置。
+        prompt->clear();
+        UpdateConnectors();
+        connectorPopover->ShowAnchored(composer, UiKit::PopoverSurface::PreferredSide::Above, Qt::AlignLeft);
+        return true;
+    }
+    if (!effort) return false;
+    prompt->clear();
+    if (models->currentIndex() < 0) return true;
+    const auto [providerId, modelId] = SelectedModel();
+    if (argument.isEmpty()) {
+        OpenThinkingLevelsDialog(providerId, modelId);
+        return true;
+    }
+    // 先在副本上算出结果再提交：提交会同步替换 settings，不能在遍历它时调用。
+    bool found = false;
+    QString level;
+    bool cust = false;
+    QStringList custLevels;
+    for (const auto& p : settings.providers) {
+        if (p.id != providerId) continue;
+        for (const auto& m : p.models) {
+            if (m.id != modelId) continue;
+            cust = m.thinkingLevelsCustomized;
+            custLevels = m.customThinkingLevels;
+            if (argument.compare(QStringLiteral("default"), Qt::CaseInsensitive) == 0 || argument == QStringLiteral("默认")) {
+                found = true;
+            } else if (const QString token = NormalizeThinkingLevelToken(argument); !token.isEmpty()) {
+                const auto cap = ResolveThinkingCapability(m, p.protocol, p.baseUrl);
+                if (!cap.levels.contains(token)) {
+                    cust = true;
+                    custLevels = cap.levels;
+                    custLevels.push_back(token);
+                }
+                level = token;
+                found = true;
+            }
+            break;
+        }
+        break;
+    }
+    if (found) ApplyModelThinkingUpdate(providerId, modelId, level, cust, custLevels);
+    return true;
 }
 
 void AgentWindow::Private::Submit() {
     QGuiApplication::inputMethod()->commit();
-    const QString rawCmd = prompt->toPlainText().trimmed();
-    if (!busy && rawCmd.startsWith(QLatin1Char('/')) && attachments.isEmpty()) {
-        if (rawCmd == QStringLiteral("/compact") || rawCmd == QStringLiteral("/压缩")) {
-            prompt->clear();
-            RequestCompact();
-            return;
-        }
-        if (rawCmd == QStringLiteral("/memory") || rawCmd == QStringLiteral("/记忆")) {
-            prompt->clear();
-            emit q->EditMemoryRequested(QStringLiteral("project"));
-            return;
-        }
-        if (rawCmd == QStringLiteral("/new") || rawCmd == QStringLiteral("/新会话")) {
-            prompt->clear();
-            emit q->NewConversationRequested();
-            return;
-        }
-        if (rawCmd == QStringLiteral("/mcp")) {
-            // 连接器的实际状态与外部服务器重连；本地服务一行可进入设置。
-            prompt->clear();
-            UpdateConnectors();
-            connectorPopover->ShowAnchored(composer, UiKit::PopoverSurface::PreferredSide::Above, Qt::AlignLeft);
-            return;
-        }
-        if (rawCmd == QStringLiteral("/effort") || rawCmd.startsWith(QStringLiteral("/effort "))
-            || rawCmd == QStringLiteral("/thinking") || rawCmd.startsWith(QStringLiteral("/thinking "))
-            || rawCmd == QStringLiteral("/思考") || rawCmd.startsWith(QStringLiteral("/思考 "))) {
-            prompt->clear();
-            if (models->currentIndex() >= 0) {
-                const QVariantMap selected = models->currentData().toMap();
-                const QString providerId = selected.value(QStringLiteral("provider_id")).toString();
-                const QString modelId = selected.value(QStringLiteral("model_id")).toString();
-                const QString arg = rawCmd.section(QLatin1Char(' '), 1).trimmed();
-                if (arg.isEmpty()) {
-                    OpenThinkingLevelsDialog(providerId, modelId);
-                } else {
-                    // 先在副本上算出结果再提交：提交会同步替换 settings，不能在遍历它时调用。
-                    bool found = false;
-                    QString level;
-                    bool cust = false;
-                    QStringList custLevels;
-                    for (const auto& p : settings.providers) {
-                        if (p.id != providerId) continue;
-                        for (const auto& m : p.models) {
-                            if (m.id != modelId) continue;
-                            cust = m.thinkingLevelsCustomized;
-                            custLevels = m.customThinkingLevels;
-                            if (arg.compare(QStringLiteral("default"), Qt::CaseInsensitive) == 0 || arg == QStringLiteral("默认")) {
-                                found = true;
-                            } else if (const QString token = NormalizeThinkingLevelToken(arg); !token.isEmpty()) {
-                                const auto cap = ResolveThinkingCapability(m, p.protocol, p.baseUrl);
-                                if (!cap.levels.contains(token)) {
-                                    cust = true;
-                                    custLevels = cap.levels;
-                                    custLevels.push_back(token);
-                                }
-                                level = token;
-                                found = true;
-                            }
-                            break;
-                        }
-                        break;
-                    }
-                    if (found) ApplyModelThinkingUpdate(providerId, modelId, level, cust, custLevels);
-                }
-            }
-            return;
-        }
-    }
-    if (busy) {
-        if (!rawCmd.isEmpty()) SetStatus(kStatusRunning + QStringLiteral(" · Ctrl+Enter 排队，或先停止"));
-        return;
-    }
-    if (!settings.aiEnabled || models->currentIndex() < 0) return;
-    stepLimitPaused = false;
-    QueuedPrompt next;
-    if (TakePrompt(next)) Dispatch(next);
+    if (RunCommand(prompt->toPlainText().trimmed()) || !settings.aiEnabled || models->currentIndex() < 0) return;
+    const QString request = TakePrompt();
+    if (request.isEmpty()) return;
+    if (!busy) { Dispatch(request); return; }
+    const auto [provider, model] = SelectedModel();
+    emit q->SteerRequested(request, provider, model);
 }
 
 void AgentWindow::Private::Queue() {
     QGuiApplication::inputMethod()->commit();
+    const QString typed = prompt->toPlainText().trimmed();
     if (!busy) {
-        // 空闲时等同发送；输入为空而有暂停的排队消息时，继续发送下一条。
-        if (prompt->toPlainText().trimmed().isEmpty() && !queued.isEmpty()) {
-            if (settings.aiEnabled && models->currentIndex() >= 0) Dispatch(queued.takeFirst());
-            return;
-        }
-        Submit();
+        // 空闲时等同发送；输入为空而有停在那里的消息时，接着发下一条。
+        if (typed.isEmpty() && !waiting.isEmpty()) SendWaiting(waiting.constFirst().id);
+        else Submit();
         return;
     }
-    QueuedPrompt next;
-    if (TakePrompt(next)) { queued.append(next); UpdateQueue(); }
+    if (RunCommand(typed) || !settings.aiEnabled || models->currentIndex() < 0) return;
+    const QString request = TakePrompt();
+    if (request.isEmpty()) return;
+    const auto [provider, model] = SelectedModel();
+    emit q->QueueRequested(request, provider, model);
 }
 
-void AgentWindow::Private::UpdateQueue(bool paused) {
-    if (queued.isEmpty()) queueHeld = false;
-    if (queued.isEmpty() && stepLimitPaused) {
-        queueNotice->setText(QStringLiteral("已达到单次自动步数上限　<a href=\"continue-run\">继续执行剩余步骤</a>　<a href=\"clear\">关闭提示</a>"));
-        queueNotice->show();
-        return;
+void AgentWindow::Private::UpdateStepNotice() { stepNotice->setVisible(stepLimitPaused && waiting.isEmpty()); }
+
+void AgentWindow::Private::SendWaiting(const QString& id) {
+    if (!settings.aiEnabled || models->currentIndex() < 0) return;
+    const auto [provider, model] = SelectedModel();
+    emit q->WaitingPromptSendRequested(id, provider, model);
+}
+
+// 取回输入框里改：先从等着的消息里拿掉，免得改到一半被发出去。输入框里已经写了的接在后面。
+void AgentWindow::Private::EditWaiting(const Waiting& item) {
+    const auto parts = SplitPrompt(item.text);
+    emit q->WaitingPromptRemoved(item.id);
+    const QString typed = prompt->toPlainText();
+    prompt->setPlainText(typed.trimmed().isEmpty() ? parts.text : parts.text + QLatin1Char('\n') + typed);
+    prompt->moveCursor(QTextCursor::End);
+    for (const auto& file : parts.files) AddAttachment(file);
+    prompt->setFocus();
+}
+
+void AgentWindow::Private::AddWaitingRow(const Waiting& item) {
+    const auto parts = SplitPrompt(item.text);
+    auto* row = new QFrame;
+    row->setObjectName(QStringLiteral("agentWaitingRow"));
+    row->setProperty("promptId", item.id);
+    row->setFixedHeight(28);
+    auto* layout = new QHBoxLayout(row);
+    layout->setContentsMargins(4, 0, 2, 0);
+    layout->setSpacing(6);
+    const auto& colors = UiKit::ThemeManager::ThemeForWidget(q).colors;
+    auto* icon = new QLabel(row);
+    icon->setPixmap(UiKit::SvgIcon(item.steering ? QStringLiteral("lucide/corner-down-right") : QStringLiteral("lucide/list-end"),
+        UiKit::ToQColor(item.steering ? colors.accent : colors.muted)).pixmap(14, 14));
+    layout->addWidget(icon);
+    auto* text = new UiKit::ElidedLabel(parts.text.left(400).simplified(), row);
+    text->setObjectName(QStringLiteral("agentWaitingText"));
+    text->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    layout->addWidget(text, 1);
+    if (!parts.files.isEmpty()) {
+        row->setToolTip(QStringLiteral("附件：%1").arg(parts.files.join(QStringLiteral("、"))));
+        auto* files = new QLabel(row);
+        files->setObjectName(QStringLiteral("agentWaitingFiles"));
+        files->setAccessibleName(row->toolTip());
+        files->setPixmap(UiKit::SvgIcon(QStringLiteral("lucide/file"), UiKit::ToQColor(colors.muted)).pixmap(13, 13));
+        layout->addWidget(files);
     }
-    queueNotice->setVisible(!queued.isEmpty());
-    if (queued.isEmpty()) return;
-    const auto count = QString::number(queued.size());
-    queueNotice->setText(paused
-        ? QStringLiteral("已排队 %1 条 · 本轮未正常结束，已暂停　<a href=\"next\">发送下一条</a>　<a href=\"clear\">清空</a>").arg(count)
-        : QStringLiteral("已排队 %1 条 · 本轮结束后依次发送　<a href=\"clear\">清空</a>").arg(count));
+    if (item.steering || waitingPaused) {
+        auto* state = new QLabel(item.steering ? QStringLiteral("引导中") : QStringLiteral("已暂停"), row);
+        state->setObjectName(QStringLiteral("agentWaitingState"));
+        state->setProperty("steering", item.steering);
+        layout->addWidget(state);
+    }
+    if (!item.steering) {
+        auto* now = new QPushButton(busy ? QStringLiteral("引导") : QStringLiteral("发送"), row);
+        now->setObjectName(QStringLiteral("agentWaitingSend"));
+        now->setCursor(Qt::PointingHandCursor);
+        now->setToolTip(busy ? QStringLiteral("不等这一轮结束，现在就告诉助手") : QStringLiteral("现在就发"));
+        QObject::connect(now, &QPushButton::clicked, q, [this, id = item.id] { SendWaiting(id); });
+        layout->addWidget(now);
+        const auto button = [row, layout](const char* name, const char* glyph, const QString& label) {
+            auto* tool = new QToolButton(row);
+            tool->setObjectName(QString::fromLatin1(name));
+            tool->setIcon(UiKit::SvgIcon(QString::fromLatin1(glyph)));
+            tool->setIconSize(QSize(13, 13));
+            tool->setFixedSize(22, 22);
+            tool->setCursor(Qt::PointingHandCursor);
+            tool->setToolTip(label);
+            tool->setAccessibleName(label);
+            layout->addWidget(tool);
+            return tool;
+        };
+        QObject::connect(button("agentWaitingEdit", "lucide/pencil", QStringLiteral("取回来改")), &QToolButton::clicked, q, [this, item] { EditWaiting(item); });
+        QObject::connect(button("agentWaitingRemove", "lucide/x", QStringLiteral("移除")), &QToolButton::clicked, q, [this, id = item.id] { emit q->WaitingPromptRemoved(id); });
+    }
+    waitingRows->addWidget(row);
 }
 
-void AgentWindow::Private::ContinueQueue(bool resumable) {
-    if (queued.isEmpty()) return;
-    if (!resumable || queueHeld) { UpdateQueue(true); return; }
-    // 控制器在发布 run_end 之后才释放运行状态；下一轮放到事件循环再发。
-    QTimer::singleShot(0, q, [this] { if (!busy && !queued.isEmpty()) Dispatch(queued.takeFirst()); });
+void AgentWindow::Private::UpdateWaiting() {
+    ClearLayoutRows(waitingRows);
+    for (const auto& item : waiting) AddWaitingRow(item);
+    // 最多露出四条，再多就露半条，看得出还能往下滚。
+    waitingArea->setFixedHeight(waiting.size() > 4 ? 28 * 9 / 2 : 28 * static_cast<int>(waiting.size()));
+    waitingArea->setVisible(!waiting.isEmpty());
+    UpdateStepNotice();
 }
 
 void AgentWindow::Private::SetStatus(const QString& text, bool failed) {
@@ -2779,10 +2934,11 @@ void AgentWindow::Private::RenderRestored(qsizetype first, qsizetype last) {
             const QJsonObject ev = restoredItems.at(i).toObject();
             const QString evType = ev.value(QStringLiteral("type")).toString();
             if (evType == QStringLiteral("user_message") || evType == QStringLiteral("assistant_message") || evType == QStringLiteral("error")) {
-                const QString text = ev.value(QStringLiteral("text")).toString();
+                QString text = ev.value(QStringLiteral("text")).toString();
                 if (text.isEmpty()) continue;
                 const bool isUser = evType == QStringLiteral("user_message");
                 const bool relayed = isUser && ev.value(QStringLiteral("relayed")).toBool();
+                if (isUser && !relayed) text = PromptForDisplay(text);
                 conversation->BeginMessage(evType == QStringLiteral("error") ? QStringLiteral("错误")
                     : relayed ? QStringLiteral("Agent 消息（历史）")
                     : (isUser ? QStringLiteral("你（历史）") : QStringLiteral("助手（历史）")), isUser);
@@ -2856,6 +3012,7 @@ void AgentWindow::Private::RenderRestored(qsizetype first, qsizetype last) {
         QString text = HistoryText(message.value(QStringLiteral("content")));
         if (text.isEmpty()) text = message.value(QStringLiteral("text")).toString();
         if (text.isEmpty()) continue;
+        if (role == QStringLiteral("user")) text = PromptForDisplay(text);
         conversation->BeginMessage(role == QStringLiteral("user") ? QStringLiteral("你（历史）") : QStringLiteral("助手（历史）"), role == QStringLiteral("user"));
         if (text.size() <= remaining) { conversation->AppendText(text); remaining -= text.size(); }
         else { conversation->AppendText(QStringLiteral("消息超出历史显示预算，完整内容保留在本地。")); restoredLimited = true; }
@@ -2865,6 +3022,7 @@ void AgentWindow::Private::RenderRestored(qsizetype first, qsizetype last) {
 
 AgentWindow::AgentWindow(QWidget* parent) : QWidget(parent, Qt::Window), d_(std::make_unique<Private>(this)) {
     d_->Build();
+    setAcceptDrops(true);
     SetPresentationMode(PresentationMode::Detached);
     SetSettings(AgentSettings{});
 }
@@ -2933,10 +3091,10 @@ AgentWindow::PresentationMode AgentWindow::Mode() const noexcept { return d_->mo
 void AgentWindow::SetBusy(bool busy) {
     if (d_->busy == busy) return;
     d_->busy = busy;
-    d_->stop->setVisible(busy);
     d_->stop->setEnabled(busy);
     if (busy) {
         d_->stopped = false;
+        d_->stepLimitPaused = false;
         d_->runElapsed.restart();
         d_->runElapsedOffset = 0;
         d_->elapsedTimer.start();
@@ -2957,23 +3115,22 @@ void AgentWindow::SetBusy(bool busy) {
         d_->conversation->SetRunActive(false);
         if (d_->status->text() == kStatusRunning) d_->SetStatus(QStringLiteral("就绪"));
         const bool failed = d_->status->property("failed").toBool();
-        d_->ContinueQueue(!d_->stopped && !failed && d_->status->text() != QStringLiteral("已停止"));
         // 任务失败（不是作者停止、也不是压缩会话）时在失败行下方给出“重试”。
-        if (failed && !d_->stopped && !d_->lastRunCancelled && d_->lastRunIsPrompt && !d_->lastPrompt.request.isEmpty())
+        if (failed && !d_->stopped && !d_->lastRunCancelled && d_->lastRunIsPrompt && !d_->lastPrompt.isEmpty())
             d_->conversation->ShowRetry();
         // 结果文字（本轮完成、已停止等）保留，流光与胶囊里的停止钮随运行结束收起。
         d_->UpdateSummary();
     }
     d_->UpdateAvailability();
+    d_->UpdateWaiting();
     d_->UpdateSessions();
 }
 void AgentWindow::SetForegroundSession(bool busy) {
-    // 重试与步数续跑只属于原会话；排队消息保留但暂停，不自动发给新前台会话。
+    // 重试与步数续跑只属于原会话；等着发的消息也留在原会话那边，随后的重放带来新会话自己的。
     d_->lastPrompt = {};
     d_->lastRunIsPrompt = false;
     d_->stepLimitPaused = false;
     d_->conversation->HideRetry();
-    const auto held = std::exchange(d_->queued, {});
     SetBusy(busy);
     // 本轮状态不沿用上一个会话：前后两个会话都在运行时 SetBusy 不会复位，这里显式清零；
     // 正在运行的会话随后重放 run_start，带回该运行实际已用的时间。
@@ -2983,7 +3140,6 @@ void AgentWindow::SetForegroundSession(bool busy) {
     d_->runOutputTokens = 0;
     d_->runHasUsage = false;
     if (busy) {
-        d_->stop->setVisible(true);
         d_->stop->setEnabled(true);
         d_->runElapsed.restart();
         d_->runElapsedOffset = 0;
@@ -2992,9 +3148,6 @@ void AgentWindow::SetForegroundSession(bool busy) {
         d_->SetStatus(kStatusRunning);
     }
     d_->UpdateSummary();
-    d_->queued = held;
-    d_->queueHeld = !held.isEmpty();
-    d_->UpdateQueue(d_->queueHeld);
 }
 
 void AgentWindow::ClearConversation() {
@@ -3013,7 +3166,7 @@ void AgentWindow::ClearConversation() {
     d_->restoredLimited = false;
     d_->restoredTrimmed = -1;
     d_->stepLimitPaused = false;
-    d_->UpdateQueue();
+    d_->UpdateStepNotice();
     d_->ring->ClearUsed();
     d_->UpdateContext();
     if (!d_->busy) {
@@ -3036,7 +3189,20 @@ void AgentWindow::AppendEvent(const QJsonObject& event) {
         d_->lastPrompt = {};
         d_->lastRunIsPrompt = false;
         d_->lastRunCancelled = false;
+        d_->waiting.clear();
         ClearConversation();
+        d_->UpdateWaiting();
+        return;
+    }
+    if (type == QStringLiteral("prompt_queue")) {
+        d_->waiting.clear();
+        for (const auto& value : event.value(QStringLiteral("items")).toArray()) {
+            const auto item = value.toObject();
+            d_->waiting.append({item.value(QStringLiteral("id")).toString(), item.value(QStringLiteral("text")).toString(),
+                item.value(QStringLiteral("steering")).toBool()});
+        }
+        d_->waitingPaused = event.value(QStringLiteral("paused")).toBool();
+        d_->UpdateWaiting();
         return;
     }
     if (type == QStringLiteral("conversations")) {
@@ -3051,7 +3217,12 @@ void AgentWindow::AppendEvent(const QJsonObject& event) {
     }
     if (type == QStringLiteral("history_restored")) return;
     if (type == QStringLiteral("user_message")) {
-        // 作者自己的提问在发送时已显示；这里只显示其他 Agent 转交来的消息。
+        // 空着时发的那条在发送时已显示。排队的轮到时、引导的助手看到时才显示，写在它真正的位置上；重试以最后说的为准。
+        if (event.value(QStringLiteral("queued")).toBool() || event.contains(QStringLiteral("prompt_id"))) {
+            d_->lastPrompt = event.value(QStringLiteral("text")).toString();
+            d_->lastRunIsPrompt = true;
+            d_->ShowAuthorMessage(d_->lastPrompt);
+        }
         if (!event.value(QStringLiteral("relayed")).toBool()) return;
         d_->Flush();
         d_->assistantOpen = false;
@@ -3186,6 +3357,8 @@ void AgentWindow::AppendEvent(const QJsonObject& event) {
         d_->Flush();
         const bool cancelled = event.value(QStringLiteral("cancelled")).toBool();
         d_->lastRunCancelled = cancelled;
+        // 一句都没得到回复：重试时把提问和中途插的话一起再发。
+        if (const auto unanswered = event.value(QStringLiteral("unanswered")).toString(); !unanswered.isEmpty()) d_->lastPrompt = unanswered;
         const bool failed = event.value(QStringLiteral("is_error")).toBool()
             || (event.contains(QStringLiteral("success")) && !event.value(QStringLiteral("success")).toBool());
         for (auto it = d_->tools.begin(); it != d_->tools.end(); ++it) {
@@ -3198,7 +3371,7 @@ void AgentWindow::AppendEvent(const QJsonObject& event) {
         }
         if (event.value(QStringLiteral("step_limit_reached")).toBool()) {
             d_->stepLimitPaused = true;
-            d_->UpdateQueue();
+            d_->UpdateStepNotice();
             d_->SetStatus(QStringLiteral("已达单次步数上限 · 可继续"), false);
         } else {
             d_->SetStatus(cancelled ? QStringLiteral("已停止") : failed ? QStringLiteral("运行失败")
@@ -3216,6 +3389,16 @@ void AgentWindow::hideEvent(QHideEvent* event) {
     // 最小化主窗口或独立窗口时系统发来的隐藏不算收起助手；还原后仍在原处。
     if (!event->spontaneous()) emit VisibilityChanged(false);
 }
+void AgentWindow::dragEnterEvent(QDragEnterEvent* event) {
+    if (!DroppedFiles(event->mimeData()).isEmpty()) event->acceptProposedAction();
+}
+void AgentWindow::dropEvent(QDropEvent* event) {
+    const auto files = DroppedFiles(event->mimeData());
+    if (files.isEmpty()) return;
+    for (const auto& file : files) d_->AddAttachment(file);
+    event->acceptProposedAction();
+    d_->prompt->setFocus();
+}
 void AgentWindow::keyPressEvent(QKeyEvent* event) {
     // 整页与侧栏里 Esc 返回编辑器；独立窗口用窗口自己的关闭按钮，Esc 不关窗口。
     if (event->key() == Qt::Key_Escape && d_->mode != PresentationMode::Detached) { emit BackRequested(); event->accept(); return; }
@@ -3226,6 +3409,7 @@ void AgentWindow::changeEvent(QEvent* event) {
     if (event->type() == QEvent::PaletteChange && !d_->applyingStyleSheet) {
         d_->ApplyAgentStyleSheet();
         d_->UpdateSendIcons();
+        d_->UpdateWaiting();
         d_->UpdateSessions();
         d_->UpdateThemeTints();
     }

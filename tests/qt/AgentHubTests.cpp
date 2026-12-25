@@ -52,8 +52,8 @@ struct EditCall {
     AgentHub::ToolResultCallback done;
 };
 
-QJsonArray StoredTranscript(const QString& historyDirectory, const QString& sessionId) {
-    const auto saved = AgentSessionStore(historyDirectory).Read(QStringLiteral("map-A"), sessionId);
+QJsonArray StoredTranscript(const QString& historyDirectory, const QString& sessionId, const QString& map = QStringLiteral("map-A")) {
+    const auto saved = AgentSessionStore(historyDirectory).Read(map, sessionId);
     return saved ? saved->transcriptLog : QJsonArray{};
 }
 
@@ -82,6 +82,72 @@ QString WriteStalledWorker(const QString& directory, int exitAfterMs) {
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return {};
     const QByteArray script = QStringLiteral("setTimeout(() => process.exit(7), %1);\n").arg(exitAfterMs).toUtf8();
     return file.write(script) == script.size() && file.flush() ? path : QString();
+}
+
+// 原创脚本：第一轮等到有人插话才说“没赶上”，随即正常结束；之后每一轮马上答完。slow 时先结束，过了宽限期才说。
+QString WriteLateWorker(const QString& directory, bool slow = false) {
+    const QString path = QDir(directory).filePath(slow ? QStringLiteral("slow-worker.mjs") : QStringLiteral("late-worker.mjs"));
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return {};
+    const QByteArray script = R"(import { createInterface } from 'node:readline';
+const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
+let start;
+const finish = text => {
+  const said = (role, words) => ({ role, content: [{ type: 'text', text: words }] });
+  emit({ type: 'assistant_delta', text });
+  emit({ type: 'session_state', messages: [...start.messages, said('user', start.prompt), said('assistant', text)] });
+  emit({ type: 'run_end', success: true, text: '' });
+};
+createInterface({ input: process.stdin }).on('line', line => {
+  const input = JSON.parse(line);
+  if (input.type === 'start') { start = input; if (start.messages.length) finish('second'); }
+  if (input.type === 'steer') {
+    const missed = () => emit({ type: 'steer_dropped', id: input.id });
+    if (process.argv[1].includes('slow')) setTimeout(missed, 3600); else missed();
+    finish('first');
+  }
+});
+emit({ type: 'ready', runtime: 'pi', version: '1.0.0' });
+)";
+    return file.write(script) == script.size() && file.flush() ? path : QString();
+}
+
+// 窗口上现在等着的消息：引导中的前面带“>”，停住时最后写“停”。换会话时窗口先清空。
+QString Waiting(const QSignalSpy& events) {
+    QJsonObject event;
+    for (const auto& arguments : events) {
+        const auto one = arguments.front().toJsonObject();
+        const auto type = one.value(QStringLiteral("type")).toString();
+        if (type == QStringLiteral("prompt_queue")) event = one;
+        else if (type == QStringLiteral("conversation_reset")) event = {};
+    }
+    QStringList rows;
+    for (const auto& value : event.value(QStringLiteral("items")).toArray()) {
+        const auto item = value.toObject();
+        rows.append((item.value(QStringLiteral("steering")).toBool() ? QStringLiteral(">") : QString()) + item.value(QStringLiteral("text")).toString());
+    }
+    if (event.value(QStringLiteral("paused")).toBool()) rows.append(QStringLiteral("停"));
+    return rows.join(QStringLiteral("｜"));
+}
+
+QString WaitingId(const QSignalSpy& events, const QString& text) {
+    for (const auto& value : LastEvent(events, QStringLiteral("prompt_queue")).value(QStringLiteral("items")).toArray())
+        if (value.toObject().value(QStringLiteral("text")).toString() == text) return value.toObject().value(QStringLiteral("id")).toString();
+    return {};
+}
+
+// 作者的这句话出现了几次；转交的不算。
+int Said(const QJsonArray& transcript, const QString& text) {
+    return static_cast<int>(std::count_if(transcript.begin(), transcript.end(), [&text](const QJsonValue& value) {
+        const auto event = value.toObject();
+        return event.value(QStringLiteral("type")).toString() == QStringLiteral("user_message") && !event.value(QStringLiteral("relayed")).toBool()
+            && event.value(QStringLiteral("text")).toString() == text;
+    }));
+}
+int Said(const QSignalSpy& events, const QString& text) {
+    QJsonArray all;
+    for (const auto& arguments : events) all.append(arguments.front().toJsonObject());
+    return Said(all, text);
 }
 
 #ifdef Q_OS_WIN
@@ -190,10 +256,25 @@ private slots:
     void taskRunsInTheBackgroundAndReportsItsAnswer();
     void taskThatCannotStartSaysWhy();
     void readyNeedsEditsAndAnEnabledModel();
+    void steeringJoinsTheRunningRound();
+    void steeringThatMissedTheRoundIsSentNext();
+    void lateReportAboutSteeringIsNotRepeated();
+    void stoppingLeavesWaitingMessagesToTheAuthor();
+    void crashedHelperLosesNoMessage();
+    void messagesWrittenDuringCompactionWaitForItsEnd();
+    void queuedMessagesGoOutOneAfterAnother();
+    void steeringAtTheStepLimitIsSentNext();
+    void queuedMessagesBelongToTheirConversation();
+    void changingTheMapSendsNothing();
+    void messagesWrittenWhileTheOldMapWindsDownGoToTheNewOne_data();
+    void messagesWrittenWhileTheOldMapWindsDownGoToTheNewOne();
+    void failedRoundIsRetriedWithEverythingSaid();
     void attachedTextIsReadAndStaysOutOfTheLog();
 
 private:
     void Configure(AgentHub& hub, const QString& directory, const QString& url);
+    // 开始一轮，停在编辑器工具 editor_wait 上，等测试完成它。
+    void StartWaitingRound(AgentHub& hub, SseFixture& server, const QString& directory, std::vector<AgentHub::ToolResultCallback>& calls);
     // 甲的编辑器调用已交给派发器且保持未完成，乙（前台）的调用在 FIFO 里排在它后面。
     void StartQueuedEdit(AgentHub& hub, SseFixture& server, const QString& directory, std::vector<EditCall>& calls,
         QString& first, QString& second);
@@ -948,6 +1029,398 @@ void AgentHubTests::readyNeedsEditsAndAnEnabledModel() {
     }
     QCOMPARE(changes.size(), static_cast<qsizetype>(1 + 2 * lacking.size()));
     for (qsizetype i = 0; i < changes.size(); ++i) QCOMPARE(changes.at(i).front().toBool(), i % 2 == 0);
+}
+
+void AgentHubTests::StartWaitingRound(AgentHub& hub, SseFixture& server, const QString& directory, std::vector<AgentHub::ToolResultCallback>& calls) {
+    server.respond = [](const auto&, qsizetype index) {
+        return index == 1 ? ToolResponse(QStringLiteral("editor_wait"), QStringLiteral("wait-1")) : TextResponse(QStringLiteral("好了"));
+    };
+    Configure(hub, directory, server.Url());
+    if (QTest::currentTestFailed()) return;
+    hub.SetToolsProvider([] { return QJsonArray{Tool(QStringLiteral("editor_wait"))}; });
+    hub.SetAsyncToolDispatcher([&calls](QString, QJsonObject, AgentHub::ToolResultCallback done) { calls.push_back(std::move(done)); });
+    hub.StartPrompt(QStringLiteral("把北门涂红"), kFixtureProvider, kFixtureModel);
+    QTRY_COMPARE_WITH_TIMEOUT(calls.size(), std::size_t(1), 15000);
+}
+
+// 助手忙着时说的话：下一步就看到，写在它真正的位置上，算作者说的。
+void AgentHubTests::steeringJoinsTheRunningRound() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    AgentHub hub;
+    QSignalSpy events(&hub, &AgentHub::Event);
+    std::vector<AgentHub::ToolResultCallback> calls;
+    StartWaitingRound(hub, server, directory.path(), calls);
+    if (QTest::currentTestFailed()) return;
+
+    hub.SteerPrompt(QStringLiteral("改成南门"), kFixtureProvider, kFixtureModel);
+    hub.SteerPrompt(QStringLiteral("用深红"), kFixtureProvider, kFixtureModel);
+    QCOMPARE(Waiting(events), QStringLiteral(">改成南门｜>用深红"));
+    QCOMPARE(Said(events, QStringLiteral("改成南门")), 0); // 还没看到，不显示成已经说了
+    calls[0](QJsonObject{{QStringLiteral("ok"), true}});
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsForegroundBusy(), 15000);
+
+    QCOMPARE(server.bodies.size(), qsizetype(2)); // 没有另起一轮
+    const auto seen = QJsonDocument(server.bodies[1]).toJson(QJsonDocument::Compact);
+    const auto south = seen.indexOf(QStringLiteral("改成南门").toUtf8()), dark = seen.indexOf(QStringLiteral("用深红").toUtf8());
+    QVERIFY(south > seen.indexOf("wait-1") && dark > south);
+    QVERIFY(!seen.contains(QStringLiteral("来自 Agent").toUtf8())); // 不当成别的 Agent 转来的
+    QCOMPARE(Waiting(events), QString());
+    QCOMPARE(Said(events, QStringLiteral("改成南门")), 1);
+    const auto stored = StoredTranscript(directory.filePath(QStringLiteral("history")), hub.ForegroundSessionId());
+    QCOMPARE(Said(stored, QStringLiteral("改成南门")), 1);
+    QStringList order;
+    for (const auto& value : stored) {
+        const auto type = value.toObject().value(QStringLiteral("type")).toString();
+        order.append(type == QStringLiteral("user_message") ? value.toObject().value(QStringLiteral("text")).toString() : type);
+    }
+    order.removeAll(QStringLiteral("thinking_block"));
+    QCOMPARE(order, (QStringList{QStringLiteral("把北门涂红"), QStringLiteral("tool_start"), QStringLiteral("tool_end"),
+        QStringLiteral("改成南门"), QStringLiteral("用深红"), QStringLiteral("assistant_message")}));
+    QTest::qWait(200);
+    QCOMPARE(server.bodies.size(), qsizetype(2));
+}
+
+// 本轮刚好结束，插的话没人看到：马上用它开始下一轮，只发一次。
+void AgentHubTests::steeringThatMissedTheRoundIsSentNext() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const QString late = WriteLateWorker(directory.path());
+    QVERIFY(!late.isEmpty());
+    AgentHub hub; Configure(hub, directory.path(), QStringLiteral("http://127.0.0.1:1/v1"));
+    hub.SetRuntimePaths(node, late);
+    QSignalSpy events(&hub, &AgentHub::Event);
+    QSignalSpy finished(&hub, &AgentHub::RunFinished);
+    hub.StartPrompt(QStringLiteral("先做这件"), kFixtureProvider, kFixtureModel);
+    hub.QueuePrompt(QStringLiteral("最后做这件"), kFixtureProvider, kFixtureModel);
+    hub.SteerPrompt(QStringLiteral("顺便做这件"), kFixtureProvider, kFixtureModel);
+    QCOMPARE(Waiting(events), QStringLiteral(">顺便做这件｜最后做这件"));
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), qsizetype(3), 20000);
+    for (const auto& run : finished) QVERIFY(run.at(1).toBool());
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsForegroundBusy(), 5000);
+    QCOMPARE(Waiting(events), QString());
+    QStringList said;
+    for (const auto& value : StoredTranscript(directory.filePath(QStringLiteral("history")), hub.ForegroundSessionId()))
+        if (value.toObject().value(QStringLiteral("type")).toString() == QStringLiteral("user_message")) said.append(value.toObject().value(QStringLiteral("text")).toString());
+    QCOMPARE(said, (QStringList{QStringLiteral("先做这件"), QStringLiteral("顺便做这件"), QStringLiteral("最后做这件")}));
+
+    // 已经空下来才点的引导也一样：直接开始。
+    hub.SteerPrompt(QStringLiteral("再来一句"), kFixtureProvider, kFixtureModel);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), qsizetype(4), 20000);
+    QCOMPARE(Said(events, QStringLiteral("再来一句")), 1);
+}
+
+// 辅助进程过了好几秒才说“没赶上”：那时早就放回去发掉了，不再报告一遍，更不说成别的 Agent 的消息。
+void AgentHubTests::lateReportAboutSteeringIsNotRepeated() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const QString slow = WriteLateWorker(directory.path(), true);
+    QVERIFY(!slow.isEmpty());
+    AgentHub hub; Configure(hub, directory.path(), QStringLiteral("http://127.0.0.1:1/v1"));
+    hub.SetRuntimePaths(node, slow);
+    QSignalSpy events(&hub, &AgentHub::Event);
+    QSignalSpy finished(&hub, &AgentHub::RunFinished);
+    hub.StartPrompt(QStringLiteral("先做这件"), kFixtureProvider, kFixtureModel);
+    hub.SteerPrompt(QStringLiteral("顺便做这件"), kFixtureProvider, kFixtureModel);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), qsizetype(2), 20000);
+    QTest::qWait(1500);
+    QCOMPARE(Said(events, QStringLiteral("顺便做这件")), 1);
+    QCOMPARE(Waiting(events), QString());
+    for (const auto& arguments : events) QVERIFY(arguments.front().toJsonObject().value(QStringLiteral("type")).toString() != QStringLiteral("error"));
+}
+
+// 按了停止：没送到的和排着队的都留着，不自己发；点哪一条发哪一条。
+void AgentHubTests::stoppingLeavesWaitingMessagesToTheAuthor() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    AgentHub hub;
+    QSignalSpy events(&hub, &AgentHub::Event);
+    std::vector<AgentHub::ToolResultCallback> calls;
+    StartWaitingRound(hub, server, directory.path(), calls);
+    if (QTest::currentTestFailed()) return;
+    hub.QueuePrompt(QStringLiteral("排队的"), kFixtureProvider, kFixtureModel);
+    hub.SteerPrompt(QStringLiteral("没赶上的"), kFixtureProvider, kFixtureModel);
+    QCOMPARE(Waiting(events), QStringLiteral(">没赶上的｜排队的"));
+    hub.StopForeground();
+    calls[0](QJsonObject{{QStringLiteral("ok"), true}});
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsForegroundBusy(), 15000);
+    QTRY_COMPARE_WITH_TIMEOUT(Waiting(events), QStringLiteral("没赶上的｜排队的｜停"), 5000);
+    QTest::qWait(400);
+    QCOMPARE(server.bodies.size(), qsizetype(1));
+    QVERIFY(!hub.IsForegroundBusy());
+
+    hub.RemoveWaitingPrompt(WaitingId(events, QStringLiteral("排队的")));
+    QCOMPARE(Waiting(events), QStringLiteral("没赶上的｜停"));
+    hub.SendWaitingPrompt(WaitingId(events, QStringLiteral("没赶上的")), kFixtureProvider, kFixtureModel);
+    QTRY_VERIFY_WITH_TIMEOUT(server.Received(QStringLiteral("没赶上的")), 15000);
+    QCOMPARE(Waiting(events), QString());
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsForegroundBusy(), 15000);
+    QCOMPARE(Said(StoredTranscript(directory.filePath(QStringLiteral("history")), hub.ForegroundSessionId()), QStringLiteral("没赶上的")), 1);
+    QVERIFY(!server.Received(QStringLiteral("排队的")));
+}
+
+void AgentHubTests::crashedHelperLosesNoMessage() {
+#ifndef Q_OS_WIN
+    QSKIP("需要按进程号结束辅助进程。");
+#else
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    AgentHub hub;
+    QSignalSpy events(&hub, &AgentHub::Event);
+    std::vector<AgentHub::ToolResultCallback> calls;
+    StartWaitingRound(hub, server, directory.path(), calls);
+    if (QTest::currentTestFailed()) return;
+    hub.QueuePrompt(QStringLiteral("排队的"), kFixtureProvider, kFixtureModel);
+    hub.SteerPrompt(QStringLiteral("没赶上的"), kFixtureProvider, kFixtureModel);
+    AgentController* controller = hub.ControllerForSession(hub.ForegroundSessionId());
+    QVERIFY(controller && TerminateWorker(controller->RuntimeProcessId()));
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsForegroundBusy(), 15000);
+    QTRY_COMPARE_WITH_TIMEOUT(Waiting(events), QStringLiteral("没赶上的｜排队的｜停"), 5000);
+    calls[0](QJsonObject{{QStringLiteral("ok"), true}}); // 编辑器那一步照常做完
+    QTest::qWait(400);
+    QVERIFY(!hub.IsForegroundBusy());
+    QCOMPARE(server.bodies.size(), qsizetype(1));
+
+    // 发出第一条，正常结束后排队的接着走。
+    hub.SendWaitingPrompt(WaitingId(events, QStringLiteral("没赶上的")), kFixtureProvider, kFixtureModel);
+    QTRY_VERIFY_WITH_TIMEOUT(server.Received(QStringLiteral("没赶上的")), 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(server.Received(QStringLiteral("排队的")), 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsForegroundBusy(), 15000);
+    QCOMPARE(Waiting(events), QString());
+#endif
+}
+
+void AgentHubTests::messagesWrittenDuringCompactionWaitForItsEnd() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    server.respond = [](const auto&, qsizetype) { return TextResponse(QStringLiteral("好的")); };
+    AgentHub hub; Configure(hub, directory.path(), server.Url());
+    QSignalSpy events(&hub, &AgentHub::Event);
+    hub.StartPrompt(QStringLiteral("第一句"), kFixtureProvider, kFixtureModel);
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsForegroundBusy() && !server.bodies.isEmpty(), 15000);
+
+    hub.CompactConversation(kFixtureProvider, kFixtureModel);
+    QVERIFY(hub.IsForegroundBusy());
+    hub.QueuePrompt(QStringLiteral("排队的"), kFixtureProvider, kFixtureModel);
+    hub.SteerPrompt(QStringLiteral("压缩时说的"), kFixtureProvider, kFixtureModel);
+    QCOMPARE(Waiting(events), QStringLiteral("压缩时说的｜排队的")); // 压缩里没有模型在听，等它结束
+    QTRY_VERIFY_WITH_TIMEOUT(server.Received(QStringLiteral("排队的")), 20000);
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsForegroundBusy(), 15000);
+    QVERIFY(HasEvent(events, QStringLiteral("compact_end")));
+    QCOMPARE(Said(events, QStringLiteral("压缩时说的")), 1);
+    QCOMPARE(Said(events, QStringLiteral("排队的")), 1);
+    QVERIFY(!BodyContains(server.bodies[server.bodies.size() - 2], QStringLiteral("排队的"))); // 一条做完再发下一条
+    QCOMPARE(Waiting(events), QString());
+}
+
+void AgentHubTests::queuedMessagesGoOutOneAfterAnother() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    AgentHub hub;
+    QSignalSpy events(&hub, &AgentHub::Event);
+    std::vector<AgentHub::ToolResultCallback> calls;
+    StartWaitingRound(hub, server, directory.path(), calls);
+    if (QTest::currentTestFailed()) return;
+    // 这一轮只许一步：到了上限也算做到这里，排队的照样接着走。
+    auto settings = Settings(server.Url());
+    settings.maxAutoSteps = 1;
+    QSignalSpy finished(&hub, &AgentHub::RunFinished);
+    hub.QueuePrompt(QStringLiteral("第二件"), kFixtureProvider, kFixtureModel);
+    hub.QueuePrompt(QStringLiteral("第三件"), kFixtureProvider, kFixtureModel);
+    QCOMPARE(Waiting(events), QStringLiteral("第二件｜第三件"));
+    calls[0](QJsonObject{{QStringLiteral("ok"), true}});
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), qsizetype(3), 20000);
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsForegroundBusy(), 5000);
+    QCOMPARE(Waiting(events), QString());
+    QCOMPARE(server.bodies.size(), qsizetype(4));
+    QVERIFY(!BodyContains(server.bodies[1], QStringLiteral("第二件")));
+    QVERIFY(BodyContains(server.bodies[2], QStringLiteral("第二件")) && !BodyContains(server.bodies[2], QStringLiteral("第三件")));
+    QVERIFY(BodyContains(server.bodies[3], QStringLiteral("第三件")));
+    // 窗口自己没有显示过这两句，事件里带着标记。
+    int marked = 0;
+    for (const auto& arguments : events) marked += arguments.front().toJsonObject().value(QStringLiteral("queued")).toBool() ? 1 : 0;
+    QCOMPARE(marked, 2);
+
+    hub.SetSettings(settings);
+    hub.NewConversation();
+    server.respond = [](const QJsonObject& body, qsizetype) {
+        return BodyContains(body, QStringLiteral("到上限之后")) ? TextResponse(QStringLiteral("接上了")) : ToolResponse(QStringLiteral("editor_wait"), QStringLiteral("wait-2"));
+    };
+    hub.StartPrompt(QStringLiteral("一步做不完"), kFixtureProvider, kFixtureModel);
+    QTRY_COMPARE_WITH_TIMEOUT(calls.size(), std::size_t(2), 15000);
+    hub.QueuePrompt(QStringLiteral("到上限之后"), kFixtureProvider, kFixtureModel);
+    calls[1](QJsonObject{{QStringLiteral("ok"), true}});
+    QTRY_VERIFY_WITH_TIMEOUT(server.Received(QStringLiteral("到上限之后")), 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsForegroundBusy(), 15000);
+    QCOMPARE(Waiting(events), QString());
+}
+
+// 引导正好碰上步数上限：带着它的那次请求没有发出去，不能算助手看到了；马上用它开始下一轮，只说一遍。
+void AgentHubTests::steeringAtTheStepLimitIsSentNext() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    AgentHub hub;
+    QSignalSpy events(&hub, &AgentHub::Event);
+    QSignalSpy finished(&hub, &AgentHub::RunFinished);
+    std::vector<AgentHub::ToolResultCallback> calls;
+    StartWaitingRound(hub, server, directory.path(), calls);
+    if (QTest::currentTestFailed()) return;
+    calls[0](QJsonObject{{QStringLiteral("ok"), true}});
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), qsizetype(1), 15000);
+    auto settings = Settings(server.Url());
+    settings.maxAutoSteps = 1;
+    hub.SetSettings(settings);
+    server.respond = [](const QJsonObject& body, qsizetype) {
+        return BodyContains(body, QStringLiteral("改成南门")) ? TextResponse(QStringLiteral("改涂南门")) : ToolResponse(QStringLiteral("editor_wait"), QStringLiteral("wait-2"));
+    };
+    hub.StartPrompt(QStringLiteral("一步做不完"), kFixtureProvider, kFixtureModel);
+    QTRY_COMPARE_WITH_TIMEOUT(calls.size(), std::size_t(2), 15000);
+    hub.SteerPrompt(QStringLiteral("改成南门"), kFixtureProvider, kFixtureModel);
+    calls[1](QJsonObject{{QStringLiteral("ok"), true}});
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), qsizetype(3), 20000);
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsForegroundBusy(), 5000);
+    QCOMPARE(Waiting(events), QString());
+    QCOMPARE(Said(events, QStringLiteral("改成南门")), 1);
+    QCOMPARE(QJsonDocument(server.bodies.last()).toJson().count(QStringLiteral("改成南门").toUtf8()), qsizetype(1));
+    QCOMPARE(Said(StoredTranscript(directory.filePath(QStringLiteral("history")), hub.ForegroundSessionId()), QStringLiteral("改成南门")), 1);
+}
+
+// 每个会话各等各的：换到别的会话时不带过去，原来那个在后台照样接着做。
+void AgentHubTests::queuedMessagesBelongToTheirConversation() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    AgentHub hub;
+    QSignalSpy events(&hub, &AgentHub::Event);
+    std::vector<AgentHub::ToolResultCallback> calls;
+    StartWaitingRound(hub, server, directory.path(), calls);
+    if (QTest::currentTestFailed()) return;
+    const auto first = hub.ForegroundSessionId();
+    hub.QueuePrompt(QStringLiteral("第二件"), kFixtureProvider, kFixtureModel);
+    hub.NewConversation();
+    QVERIFY(hub.ForegroundSessionId() != first);
+    QCOMPARE(Waiting(events), QString()); // 新会话里没有等着的
+    hub.SwitchConversation(first);
+    QCOMPARE(Waiting(events), QStringLiteral("第二件"));
+    hub.NewConversation();
+    events.clear();
+    calls[0](QJsonObject{{QStringLiteral("ok"), true}});
+    QTRY_VERIFY_WITH_TIMEOUT(server.Received(QStringLiteral("第二件")), 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsSessionRunning(first), 15000);
+    QCOMPARE(Said(events, QStringLiteral("第二件")), 0); // 不混进正在看的会话
+    hub.SwitchConversation(first);
+    QCOMPARE(Waiting(events), QString());
+    QCOMPARE(Said(StoredTranscript(directory.filePath(QStringLiteral("history")), first), QStringLiteral("第二件")), 1);
+}
+
+void AgentHubTests::changingTheMapSendsNothing() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    AgentHub hub;
+    QSignalSpy events(&hub, &AgentHub::Event);
+    std::vector<AgentHub::ToolResultCallback> calls;
+    StartWaitingRound(hub, server, directory.path(), calls);
+    if (QTest::currentTestFailed()) return;
+    const auto first = hub.ForegroundSessionId();
+    hub.QueuePrompt(QStringLiteral("排队的"), kFixtureProvider, kFixtureModel);
+    hub.SteerPrompt(QStringLiteral("没赶上的"), kFixtureProvider, kFixtureModel);
+    hub.SetActiveMap(QStringLiteral("另一张"), QStringLiteral("map-B"));
+    QCOMPARE(Waiting(events), QString()); // 不留在新地图的窗口上
+    calls[0](QJsonObject{{QStringLiteral("ok"), true}});
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 15000);
+    QTest::qWait(400);
+    QCOMPARE(hub.RunningCount(), 0);
+    QCOMPARE(Waiting(events), QString());
+    QCOMPARE(server.bodies.size(), qsizetype(1)); // 不会改到刚打开的那张图
+    // 换回来还在，等作者决定。
+    hub.SetActiveMap(QStringLiteral("独立测试地图"), QStringLiteral("map-A"));
+    if (hub.ForegroundSessionId() != first) hub.SwitchConversation(first);
+    QCOMPARE(hub.ForegroundSessionId(), first);
+    QTRY_COMPARE_WITH_TIMEOUT(Waiting(events), QStringLiteral("没赶上的｜排队的｜停"), 5000);
+    QTest::qWait(200);
+    QCOMPARE(server.bodies.size(), qsizetype(1));
+}
+
+// 换了地图、旧的一轮还在收尾时写的话：归新地图，停下来就发；窗口一起换到新地图的会话。
+void AgentHubTests::messagesWrittenWhileTheOldMapWindsDownGoToTheNewOne_data() {
+    QTest::addColumn<bool>("known");
+    QTest::newRow("new-map") << false;
+    QTest::newRow("map-with-a-conversation") << true;
+}
+void AgentHubTests::messagesWrittenWhileTheOldMapWindsDownGoToTheNewOne() {
+    QFETCH(bool, known);
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const QString history = directory.filePath(QStringLiteral("history"));
+    QString there;
+    if (known) {
+        const AgentSessionStore store(history);
+        auto session = store.Create(QStringLiteral("map-B"));
+        QVERIFY(session);
+        session->title = QStringLiteral("以前的");
+        session->transcriptLog = QJsonArray{Message(QStringLiteral("user_message"), QStringLiteral("上次在这张图里问的"))};
+        QVERIFY(store.Save(*session));
+        there = session->id;
+    }
+    SseFixture server; QVERIFY(server.Start());
+    AgentHub hub;
+    QSignalSpy events(&hub, &AgentHub::Event);
+    std::vector<AgentHub::ToolResultCallback> calls;
+    StartWaitingRound(hub, server, directory.path(), calls);
+    if (QTest::currentTestFailed()) return;
+    const auto first = hub.ForegroundSessionId();
+    hub.QueuePrompt(QStringLiteral("旧图的"), kFixtureProvider, kFixtureModel);
+    hub.SetActiveMap(QStringLiteral("另一张"), QStringLiteral("map-B"));
+    QVERIFY(hub.IsForegroundBusy()); // 编辑器那一步还没做完，旧的一轮停不下来
+    hub.QueuePrompt(QStringLiteral("新图的第二件"), kFixtureProvider, kFixtureModel);
+    hub.SteerPrompt(QStringLiteral("新图的第一件"), kFixtureProvider, kFixtureModel);
+    QCOMPARE(Waiting(events), QStringLiteral("新图的第一件｜新图的第二件"));
+    QCOMPARE(server.bodies.size(), qsizetype(1));
+    events.clear();
+    calls[0](QJsonObject{{QStringLiteral("ok"), true}});
+    QTRY_COMPARE_WITH_TIMEOUT(server.bodies.size(), qsizetype(3), 20000);
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 15000);
+    QCOMPARE(Waiting(events), QString());
+    QVERIFY(HasEvent(events, QStringLiteral("conversation_reset"))); // 旧图的对话不留在窗口上
+    const auto session = hub.ForegroundSessionId();
+    QVERIFY(!session.isEmpty() && session != first);
+    if (known) QCOMPARE(session, there);
+    for (const auto& text : {QStringLiteral("新图的第一件"), QStringLiteral("新图的第二件")}) {
+        QCOMPARE(Said(events, text), 1);
+        QCOMPARE(Said(StoredTranscript(history, session, QStringLiteral("map-B")), text), 1);
+    }
+    for (const auto& body : server.bodies.mid(1)) QVERIFY(!QJsonDocument(body).toJson().contains(QStringLiteral("旧图的").toUtf8()));
+    QTest::qWait(200);
+    QCOMPARE(server.bodies.size(), qsizetype(3));
+    hub.SetActiveMap(QStringLiteral("独立测试地图"), QStringLiteral("map-A"));
+    if (hub.ForegroundSessionId() != first) hub.SwitchConversation(first);
+    QTRY_COMPARE_WITH_TIMEOUT(Waiting(events), QStringLiteral("旧图的｜停"), 5000);
+}
+
+// 一句都没得到回复的一轮：重试时把提问和中途说的话都带上，附件也在。
+void AgentHubTests::failedRoundIsRetriedWithEverythingSaid() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    server.respond = [](const auto&, qsizetype) {
+        return QByteArray("data: ") + QJsonDocument(QJsonObject{{QStringLiteral("error"), QJsonObject{{QStringLiteral("message"), QStringLiteral("simulated failure")}}}})
+            .toJson(QJsonDocument::Compact) + "\n\ndata: [DONE]\n\n";
+    };
+    AgentHub hub; Configure(hub, directory.path(), server.Url());
+    const auto asked = ComposePrompt(QStringLiteral("照着写"), {directory.filePath(QStringLiteral("剧情.txt"))});
+    // 刚开始就补的一句，机器忙的时候会比第一次请求晚到。两种都不能丢：赶上的写进重试，没赶上的留在等着的消息里。
+    bool together = false;
+    for (int attempt = 0; attempt < 10 && !together; ++attempt) {
+        QSignalSpy events(&hub, &AgentHub::Event);
+        const auto before = server.bodies.size();
+        hub.StartPrompt(asked, kFixtureProvider, kFixtureModel);
+        hub.SteerPrompt(QStringLiteral("只写第一章"), kFixtureProvider, kFixtureModel);
+        QTRY_VERIFY_WITH_TIMEOUT(HasEvent(events, QStringLiteral("run_end")), 20000);
+        QVERIFY(!LastEvent(events, QStringLiteral("run_end")).value(QStringLiteral("success")).toBool());
+        const auto retry = SplitPrompt(LastEvent(events, QStringLiteral("run_end")).value(QStringLiteral("unanswered")).toString());
+        QCOMPARE(retry.files, SplitPrompt(asked).files);
+        together = BodyContains(server.bodies[before], QStringLiteral("只写第一章"));
+        QCOMPARE(retry.text, together ? QStringLiteral("照着写\n\n只写第一章") : QStringLiteral("照着写"));
+        QTRY_COMPARE_WITH_TIMEOUT(Waiting(events), together ? QString() : QStringLiteral("只写第一章｜停"), 10000);
+        QCOMPARE(server.bodies.size(), before + 1); // 失败以后不自己接着发
+        if (!together) hub.RemoveWaitingPrompt(WaitingId(events, QStringLiteral("只写第一章")));
+    }
+    QVERIFY(together);
 }
 
 // 附上的文本由助手自己打开；内容和路径都不进运行日志。

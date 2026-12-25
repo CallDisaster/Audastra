@@ -1,4 +1,5 @@
 #include "PromptAttachments.h"
+#include "PromptQueue.h"
 
 #include <QDir>
 #include <QFile>
@@ -32,6 +33,23 @@ QString Text(const QJsonObject& result) { return result.value(QStringLiteral("te
 
 WaitingPrompt Prompt(const QString& id) { return {id, QStringLiteral("话 ") + id, QStringLiteral("p"), QStringLiteral("m")}; }
 
+// 等着的顺序；引导中的前面带“>”，停住时最后写“停”。
+QString Rows(const PromptQueue& queue, bool running = false) {
+    const auto event = queue.Event(running);
+    QStringList rows;
+    for (const auto& value : event.value(QStringLiteral("items")).toArray()) {
+        const auto item = value.toObject();
+        rows.append((item.value(QStringLiteral("steering")).toBool() ? QStringLiteral(">") : QString()) + item.value(QStringLiteral("id")).toString());
+    }
+    if (event.value(QStringLiteral("paused")).toBool()) rows.append(QStringLiteral("停"));
+    return rows.join(QLatin1Char(' '));
+}
+
+QString NextId(const PromptQueue& queue) {
+    const auto next = queue.Next();
+    return next ? next->id : QString();
+}
+
 } // namespace
 
 class AgentPromptsTests final : public QObject {
@@ -43,6 +61,9 @@ private slots:
     void otherFilesAreRefusedByReason();
     void longFilesAreReadPageByPage();
     void theFileIsReadAsItIsNow();
+    void queuedMessagesFollowTheOutcomeOfTheRound();
+    void steeringComesFirstAndIsNeverSentTwice();
+    void whatCouldNotStartStaysInFront();
 };
 
 void AgentPromptsTests::filesTravelAtTheEndOfTheMessage() {
@@ -176,6 +197,74 @@ void AgentPromptsTests::theFileIsReadAsItIsNow() {
     const auto gone = Read(transcript, path);
     QCOMPARE(Code(gone), QStringLiteral("ATTACHMENT_GONE"));
     QVERIFY(gone.value(QStringLiteral("message")).toString().contains(QStringLiteral("稿子.txt")));
+}
+
+void AgentPromptsTests::queuedMessagesFollowTheOutcomeOfTheRound() {
+    PromptQueue queue;
+    QVERIFY(queue.Empty() && !queue.Next());
+    queue.Append(Prompt(QStringLiteral("a")));
+    queue.Append(Prompt(QStringLiteral("b")));
+    QCOMPARE(Rows(queue, true), QStringLiteral("a b"));
+    queue.RoundEnded(true);
+    QCOMPARE(NextId(queue), QStringLiteral("a"));
+    QVERIFY(queue.Take(QStringLiteral("a")) && !queue.Take(QStringLiteral("a")));
+    // 停下或出错：停在那里，正在跑时不算停住。
+    queue.RoundEnded(false);
+    QVERIFY(!queue.Next());
+    QCOMPARE(Rows(queue), QStringLiteral("b 停"));
+    QCOMPARE(Rows(queue, true), QStringLiteral("b"));
+    queue.RoundEnded(true);
+    QCOMPARE(NextId(queue), QStringLiteral("b"));
+    // 换地图、关闭助手：连急着发的也停住。
+    queue.Steer(Prompt(QStringLiteral("c")), false);
+    QCOMPARE(NextId(queue), QStringLiteral("c"));
+    queue.Hold();
+    QVERIFY(!queue.Next());
+    QCOMPARE(Rows(queue), QStringLiteral("c b 停"));
+}
+
+void AgentPromptsTests::steeringComesFirstAndIsNeverSentTwice() {
+    PromptQueue queue;
+    queue.Append(Prompt(QStringLiteral("later")));
+    queue.Steer(Prompt(QStringLiteral("one")), true);
+    queue.Steer(Prompt(QStringLiteral("two")), true);
+    QCOMPARE(Rows(queue, true), QStringLiteral(">one >two later"));
+    // 已经交给这一轮的取不走；还没有着落时，排队的也不抢先发。
+    QVERIFY(!queue.Take(QStringLiteral("one")));
+    queue.RoundEnded(true);
+    QVERIFY(!queue.Next());
+    queue.Delivered(QStringLiteral("one"));
+    QCOMPARE(Rows(queue), QStringLiteral(">two later"));
+    // 没赶上、但这一轮正常结束：接着就发它，先于排队的。
+    queue.Returned(QStringLiteral("two"), true);
+    QCOMPARE(NextId(queue), QStringLiteral("two"));
+    queue.Delivered(QStringLiteral("two")); // 迟来的回报不会把已经收回的删掉
+    QCOMPARE(Rows(queue), QStringLiteral("two later"));
+    QVERIFY(queue.Take(QStringLiteral("two")));
+    // 没赶上、而这一轮被停下：留给作者决定。
+    queue.Steer(Prompt(QStringLiteral("three")), true);
+    queue.RoundEnded(false);
+    queue.Returned(QStringLiteral("three"), false);
+    QVERIFY(!queue.Next());
+    QCOMPARE(Rows(queue), QStringLiteral("three later 停"));
+}
+
+void AgentPromptsTests::whatCouldNotStartStaysInFront() {
+    PromptQueue queue;
+    queue.Append(Prompt(QStringLiteral("a")));
+    queue.Append(Prompt(QStringLiteral("b")));
+    auto taken = queue.Take(QStringLiteral("a"));
+    QVERIFY(taken);
+    queue.PutBack(std::move(*taken));
+    QVERIFY(!queue.Next());
+    QCOMPARE(Rows(queue), QStringLiteral("a b 停"));
+    // 接过来的排在后面；急着发的照样先发。
+    PromptQueue written;
+    written.Append(Prompt(QStringLiteral("c")));
+    written.Steer(Prompt(QStringLiteral("d")), false);
+    queue.Adopt(std::move(written));
+    QCOMPARE(Rows(queue), QStringLiteral("a b d c 停"));
+    QCOMPARE(NextId(queue), QStringLiteral("d"));
 }
 
 QTEST_GUILESS_MAIN(AgentPromptsTests)

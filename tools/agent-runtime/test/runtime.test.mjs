@@ -199,7 +199,7 @@ test('停止流式请求保留已有事件并正常收口', async () => {
   }
 });
 
-test('宿主转交消息：启动前排队、工具执行中、最后一回合到达的都交给模型，收尾后通道关闭', async () => {
+test('运行中交来的消息：启动前排队、工具执行中、最后一回合到达的都交给模型，交到时报告，收尾后通道关闭', async () => {
   const bodies = [];
   const server = createServer(async (request, response) => {
     let source = '';
@@ -235,9 +235,17 @@ test('宿主转交消息：启动前排队、工具执行中、最后一回合�
       }
     }, async () => {
       relay.steer('mid', '工具执行期间的转交消息');
+      relay.steer('mid-2', '紧接着又说的一句');
       return { revision: 'relay-1' };
     }, undefined, relay);
     assert.equal(bodies.length, 3);
+    // 连着说的两句同一回合一起看到，先后不变。
+    const both = JSON.stringify(bodies[1]);
+    assert(both.indexOf('工具执行期间的转交消息') < both.indexOf('紧接着又说的一句') && both.includes('紧接着又说的一句'));
+    // 交给模型的那一刻报告：在下一段回复之前，不在注入时。
+    const order = events.filter(event => ['steer_delivered', 'tool_end', 'assistant_delta'].includes(event.type))
+      .map(event => event.type === 'steer_delivered' ? event.id : event.type);
+    assert.deepEqual(order, ['early', 'tool_end', 'mid', 'mid-2', 'assistant_delta', 'late', 'assistant_delta']);
     assert(JSON.stringify(bodies[0]).includes('启动前排队的转交消息'));
     assert(JSON.stringify(bodies[1]).includes('工具执行期间的转交消息'));
     assert(JSON.stringify(bodies[1]).includes('relay-1'));
@@ -279,6 +287,47 @@ test('停止时模型尚未收到的转交消息逐条报告未送达', async ()
   } finally {
     server.closeAllConnections();
     server.close();
+  }
+});
+
+test('请求没有发出去的插话不算送达：到了步数上限、工具执行时被停止、停止命令晚到一步，都报告未送达，也不留在会话里', async () => {
+  for (const kind of ['limit', 'stop', 'late-stop']) {
+    let requests = 0;
+    const server = createServer((_request, response) => {
+      ++requests;
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      chunk(response, [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0,
+        id: `unsent-${requests}`, type: 'function', function: { name: 'editor_state', arguments: '{}' } }] }, finish_reason: null }]);
+      chunk(response, [{ index: 0, delta: {}, finish_reason: 'tool_calls' }]);
+      response.end('data: [DONE]\n\n');
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const aborter = new AbortController();
+    const relay = { steer: null, pending: [], closed: false };
+    const events = [];
+    try {
+      const run = runHarness({ provider: { id: 'fixture', protocol: 'openai-chat',
+        baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: 'relay-unsent' },
+        model: { id: 'fixture' }, prompt: '读取当前地图。', systemPrompt: '使用工具。', maxSteps: kind === 'limit' ? 1 : 0,
+        tools: [{ name: 'editor_state', description: '当前地图身份', inputSchema: {
+          type: 'object', properties: {}, additionalProperties: false } }] },
+      event => events.push(event), async () => {
+        relay.steer('unsent', '来不及交给模型的消息');
+        if (kind === 'stop') aborter.abort();
+        if (kind === 'late-stop') { relay.stopping = true; setTimeout(() => aborter.abort(), 400); }
+        return { revision: 'unsent-1' };
+      }, aborter.signal, relay);
+      if (kind === 'limit') await assert.rejects(run, /步上限/);
+      else await run;
+      assert.equal(requests, 1, kind);
+      assert.deepEqual(events.filter(event => event.type.startsWith('steer_')).map(event => [event.type, event.id]), [['steer_dropped', 'unsent']], kind);
+      const saved = JSON.stringify(events.filter(event => event.type === 'session_state').at(-1).messages);
+      assert(saved.includes('读取当前地图。') && !saved.includes('来不及交给模型的消息'), kind);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   }
 });
 

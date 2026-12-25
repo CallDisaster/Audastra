@@ -18,6 +18,7 @@ class ProjectMemoryService;
 // 宿主只配置一次，hub 套用到现有及以后创建的每个控制器；编辑器工具调用经同一 FIFO 串行，
 // 跨 Agent 不重叠改图。协作工具（agents_list / agent_read / agent_send / agent_spawn）和读附件的 attachment_read
 // 只在控制器内联派发，不注册到编辑器工具服务，因此 HTTP MCP 客户端无法调用。
+// 作者在助手忙着的时候写下的消息也由这里按会话保管：换到别的会话，原来那个照样接着发。
 class AgentHub final : public QObject {
     Q_OBJECT
 public:
@@ -72,6 +73,13 @@ public:
 
 public slots:
     void StartPrompt(QString text, QString providerId, QString modelId);
+    // 前台正在忙：引导交给这一轮，助手做完手上这一步就能看到；接不了话时一空下来就发。
+    void SteerPrompt(QString text, QString providerId, QString modelId);
+    // 前台正在忙：这一轮正常结束后再发；被停下或失败时等作者决定。
+    void QueuePrompt(QString text, QString providerId, QString modelId);
+    // 前台会话里等着的某一条：忙时改成引导，空着就马上发。编号来自 prompt_queue 事件。
+    void SendWaitingPrompt(QString id, QString providerId, QString modelId);
+    void RemoveWaitingPrompt(QString id);
     void CompactConversation(QString providerId, QString modelId);
     void StopForeground();
     void StopAll();
@@ -83,7 +91,8 @@ public slots:
     void RefreshContextComposition();
 
 signals:
-    // 发给助手窗口的事件：前台控制器的事件与 hub 自身的提示；会话列表带 running 标记。
+    // 发给助手窗口的事件：前台控制器的事件与 hub 自身的提示；会话列表带 running 标记。等着发的消息用 prompt_queue
+    // 报告；其中一条发出去时的 user_message 带 queued，模型看到一条引导时的带 prompt_id。
     void Event(const QJsonObject& event);
     void ForegroundBusyChanged(bool busy);
     void ReadyChanged(bool ready);

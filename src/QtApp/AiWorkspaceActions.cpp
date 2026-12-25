@@ -234,6 +234,7 @@ QString BaseSystemPrompt() {
         "每次写操作先取得当前地图身份、修订和图绑定；来源变化后重新查询，不猜 ID。"
         "若待创建的触发器数量较多或单个触发器节点复杂，请分批小步执行（例如先创建触发器骨架，再分批追加事件、条件与动作），避免单次输出过大被截断。"
         "当作者告知长期作图习惯、命名规范或项目约定时，可在允许修改的前提下使用 memory_write 记录到当前地图专属记忆文件。"
+        "作者可能在你工作时插话补充或改主意，以最新的话为准，已经做完的不用重做。"
         "作者附上的文件列在消息末尾：先用 attachment_read（文本）或 table_read（表格）读出内容再动手，不凭文件名猜。"
         "只改作者要求的内容，没提到的名字、提示和说明保持原样。物品带的技能在游戏里不显示自己的名字和说明，玩家看到的是物品的文字："
         "做物品时只写物品的说明，技能的名字和描述不用改。"
@@ -755,6 +756,10 @@ void MainWindow::PresentAgentWorkspace(int mode) {
                 // Invalid settings/credentials or the concurrency cap can reject before the controller becomes busy.
                 state->window->SetBusy(state->hub->IsForegroundBusy());
             });
+        connect(state->window, &War3Map::Agent::AgentWindow::SteerRequested, state->hub.get(), &War3Map::Agent::AgentHub::SteerPrompt);
+        connect(state->window, &War3Map::Agent::AgentWindow::QueueRequested, state->hub.get(), &War3Map::Agent::AgentHub::QueuePrompt);
+        connect(state->window, &War3Map::Agent::AgentWindow::WaitingPromptSendRequested, state->hub.get(), &War3Map::Agent::AgentHub::SendWaitingPrompt);
+        connect(state->window, &War3Map::Agent::AgentWindow::WaitingPromptRemoved, state->hub.get(), &War3Map::Agent::AgentHub::RemoveWaitingPrompt);
         connect(state->window, &War3Map::Agent::AgentWindow::CompactRequested, state,
             [state](const QString& provider, const QString& model) {
                 state->hub->CompactConversation(provider, model);

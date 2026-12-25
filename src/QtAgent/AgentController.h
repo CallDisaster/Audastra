@@ -68,7 +68,8 @@ public:
         QString sessionId, sessionMap; // 消息所属会话
         bool runStopped = false;       // 所在运行是被停止的（作者停止、换图等）
     };
-    // 向进行中的运行注入一条来自其他 Agent 的用户消息；没有可注入的运行时返回 false 并给出原因。
+    // 向进行中的运行注入一条用户消息：来自其他 Agent，或是作者的引导（origin 带 prompt_id，模型看到时才记进会话，
+    // 那时的 user_message 事件带同一个 prompt_id）。没有可注入的运行时返回 false 并给出原因。
     // 消息若最终没有送达模型，经 RelayStateChanged 通知后由 TakeDroppedSteers 连同 origin 交回。
     bool Steer(const QString& text, QString* error = nullptr, const QJsonObject& origin = {});
     // 取走已确认未送达的转交消息。
