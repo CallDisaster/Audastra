@@ -333,8 +333,8 @@ void WritingsForJassHelperAreQuoted(const Folder& folder) {
         const auto* refused = Find(saved.diagnostics, "VJASS_UNSUPPORTED");
         Require(!saved.succeeded && refused && !std::filesystem::exists(target),
             std::string(item.name) + " is not silently ignored: " + Listed(saved.diagnostics));
-        Require(Contains(refused->message, item.quoted) && Contains(refused->message, "YDWE / KKWE 安装目录"),
-            std::string(item.name) + " quotes the line and says what helps: " + refused->message);
+        Require(Contains(refused->message, "\n原文：" + std::string(item.quoted)) && Contains(refused->message, "YDWE / KKWE 安装目录"),
+            std::string(item.name) + " quotes the line below what helps: " + refused->message);
     }
 }
 

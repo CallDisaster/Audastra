@@ -488,7 +488,7 @@ bool RunBuiltinVJass(PipelineResult& result, const ToolchainOptions& options, co
     if (!translated.unsupported.empty()) {
         // 行号是合并后整份脚本的，作者看不到；连那一行的原文一起写出，可以直接拿去搜。
         const auto line = ScriptLineText(input, translated.unsupportedLine);
-        const auto quoted = line.empty() ? std::string{} : "这一行是：" + line;
+        const auto quoted = line.empty() ? std::string{} : "\n原文：" + line;
         if (options.layout->kind == ScriptToolchainLayoutKind::GameOnly)
             Fail(result, "VJASS_UNSUPPORTED", "地图代码里有要由 JassHelper 处理的写法（" + translated.unsupported + "）。"
                 "请在“设置 → YDWE / 触发器定义目录…”中选择 YDWE / KKWE 安装目录后再保存。" + quoted);
