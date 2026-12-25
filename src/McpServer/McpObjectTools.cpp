@@ -305,10 +305,12 @@ std::vector<ToolDefinition> ObjectToolDefinitions() {
     auto set = properties; set.remove("page"); set.insert("id", Id());
     set.insert("changes", QJsonObject{{"type", "array"}, {"minItems", 1}, {"maxItems", 128},
         {"items", BasicSchema({{"field", String()}, {"level", QJsonObject{{"type", "integer"}, {"minimum", 1}, {"maximum", 1024}}},
-            {"variation", QJsonObject{{"type", "integer"}, {"minimum", 1}, {"maximum", 1024}}}, {"value", QJsonObject{}}},
+            {"variation", QJsonObject{{"type", "integer"}, {"minimum", 1}, {"maximum", 1024}}}, {"value", QJsonObject{}},
+            {"allow_out_of_range", QJsonObject{{"type", "boolean"}, {"description", "只对这一项放行，意思同外层的"}}}},
             {"field", "value"})}});
     const auto beyond = QJsonObject{{"type", "boolean"}, {"default", false},
-        {"description", "作者明确要范围以外的数值（如 -10 的生命回复）时为 true；数量一类的字段填负数可能让游戏崩溃，看 objects_get 的 negative_value"}};
+        {"description", "作者明确要范围以外的数值（如 -10 的生命回复）时为 true；数量一类的字段填负数可能让游戏崩溃，看 objects_get 的 negative_value。"
+            "按钮位置填负数（藏图标）不用带"}};
     set.insert("allow_out_of_range", beyond);
     add("objects_set_fields", "原子修改1..128个字段并进入共用事务/撤销栈。数值按类型/范围校验，布尔用true/false，列表用有序字符串数组，引用必须实际存在。返回前后值和新修订，不保存。"
         "只改作者要的字段；改写文字前先读原文，沿用它的颜色代码（|cffRRGGBB…|r）和换行（|n）。返回里有 notes 时照着处理。",
@@ -524,10 +526,12 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
             if (!value.isObject()) return Failure("OBJECT_CHANGE_INVALID", "每项须为field/level/value对象。");
             const auto change = value.toObject();
             for (auto it = change.begin(); it != change.end(); ++it)
-                if (it.key() != "field" && it.key() != "level" && it.key() != "variation" && it.key() != "value")
+                if (it.key() != "field" && it.key() != "level" && it.key() != "variation" && it.key() != "value" && it.key() != "allow_out_of_range")
                     return Failure("OBJECT_CHANGE_INVALID", "字段修改含未知参数：" + it.key().toStdString());
             if (!change.value("field").isString() || !change.contains("value"))
                 return Failure("OBJECT_CHANGE_INVALID", "字段修改必须提供字符串field和value。");
+            if (change.contains("allow_out_of_range") && !change.value("allow_out_of_range").isBool())
+                return Failure("OBJECT_CHANGE_INVALID", "allow_out_of_range 需要 true/false。");
             auto decoded = DecodeValue(change.value("value"));
             if (!decoded.Succeeded()) return Failure(decoded);
             ObjectFieldChange row{change.value("field").toString().toStdString(), {}, {}, std::move(*decoded.value)};
@@ -538,7 +542,7 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
                 if (std::string_view(key) == "level") row.level = static_cast<std::uint32_t>(*index.value);
                 else row.variation = static_cast<std::uint32_t>(*index.value);
             }
-            row.beyondLimits = beyondLimits;
+            row.beyondLimits = beyondLimits || change.value("allow_out_of_range").toBool();
             changes.push_back(std::move(row));
         }
         plan = PlanObjectFieldChanges(*context.value, arguments.value("id").toString().toStdString(), changes);

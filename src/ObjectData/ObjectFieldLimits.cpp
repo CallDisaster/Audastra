@@ -1,5 +1,7 @@
 #include "War3MapCore/ObjectData/ObjectFieldLimits.h"
 
+#include "War3MapCore/Text/TextUtil.h"
+
 #include <charconv>
 #include <cmath>
 
@@ -48,6 +50,9 @@ constexpr FieldTip kNegativeValues[]{
     {"Omi1", "填负数，施放后英雄会消失，不再回来。"},                // 镜像
     {"Efn1", "填负数不会崩溃，但范围里的树会全部变成树人。"},        // 自然之力
 };
+constexpr std::string_view kHiddenButton = "填负数（作者们常把 Y 填成 -11），图标就不出现在命令面板里。";
+constexpr std::string_view kHiddenAbility = "填负数（作者们常把 Y 填成 -11），图标就不出现在命令面板里。"
+    "能开关、能自动施放的技能，开着的时候显示的是“按钮位置 - 关闭”那一个，要一起填。";
 
 } // namespace
 
@@ -76,7 +81,14 @@ std::string LimitsText(const FieldLimits& limits) {
     return {};
 }
 
+bool IsButtonPosition(const ObjectFieldDefinition& field) {
+    const auto name = Text::LowerAscii(field.sourceField);
+    return Numeric(field) && (name == "buttonpos" || name == "unbuttonpos" || name == "researchbuttonpos");
+}
+
 std::string_view NegativeValueTip(const ObjectFieldDefinition& field) {
+    if (IsButtonPosition(field))
+        return field.objectType == ObjectType::Ability && Text::LowerAscii(field.sourceField) == "buttonpos" ? kHiddenAbility : kHiddenButton;
     if (field.objectType != ObjectType::Ability) return {};
     for (const auto& tip : kNegativeValues) if (tip.field == field.fieldId) return tip.text;
     return {};

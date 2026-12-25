@@ -185,7 +185,16 @@ void ValuesBeyondTheListedRange() {
         "a negative number of summoned units says what the game does");
     Require(PlanObjectFieldChanges(ability, "A001", std::array{ObjectFieldChange{"Hwe2", 1, {}, std::int32_t{-1}, true}}).Succeeded(),
         "and can still be written on request");
+    for (const auto* position : {"abpx", "abpy", "auby", "arpy"}) {
+        const auto hidden = PlanObjectFieldChanges(ability, "A001", std::array{ObjectFieldChange{position, {}, {}, std::int32_t{-11}}});
+        const auto* changed = hidden.Succeeded() ? hidden.value->after.FindObject({ObjectType::Ability, "A001"}) : nullptr;
+        Require(changed && changed->modifications.size() == 1 && changed->modifications[0].value == Value{std::int32_t{-11}},
+            "a button is hidden by a negative position without asking twice");
+        const auto beyond = PlanObjectFieldChanges(ability, "A001", std::array{ObjectFieldChange{position, {}, {}, std::int32_t{4}}});
+        Require(!beyond.Succeeded() && beyond.diagnostics.front().code == "OBJECT_VALUE_OUT_OF_RANGE", "a position to the right or below still needs the request");
+    }
     const auto* field = fixture.schema.FindNative(ObjectType::Unit, "uhpm");
+    Require(field && !IsButtonPosition(*field) && NegativeValueTip(*field).empty(), "an ordinary number has no such meaning");
     Require(field && LimitsOf(*field) && LimitsText(*LimitsOf(*field)) == "1 到 1000" && LimitsOf(*field)->Contains(1) && !LimitsOf(*field)->Contains(0),
         "limits come from the field table");
     Require(LimitsText({0.5, {}}) == "不小于 0.5" && LimitsText({{}, 100.0}) == "不大于 100" && LimitsText({}).empty(), "one-sided limits read naturally");

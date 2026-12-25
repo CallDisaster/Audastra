@@ -359,7 +359,7 @@ QVariant ObjectFieldModel::data(const QModelIndex& index, int role) const {
     }
     // 填了负数、而且游戏里试过会出问题的数值，前面放一个警告图标；说明在悬停提示里。
     const auto risk = [field]() -> QString {
-        const auto tip = field->definition ? NegativeValueTip(*field->definition) : std::string_view{};
+        const auto tip = field->definition && !IsButtonPosition(*field->definition) ? NegativeValueTip(*field->definition) : std::string_view{};
         const auto* number = std::get_if<std::int32_t>(&field->effective.value);
         return !tip.empty() && number && *number < 0 ? ToQString(std::string(tip)) : QString{};
     };

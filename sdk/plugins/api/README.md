@@ -935,7 +935,7 @@
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `allow_out_of_range` | boolean | 否 | 作者明确要范围以外的数值（如 -10 的生命回复）时为 true；数量一类的字段填负数可能让游戏崩溃，看 objects_get 的 negative_value |
+| `allow_out_of_range` | boolean | 否 | 作者明确要范围以外的数值（如 -10 的生命回复）时为 true；数量一类的字段填负数可能让游戏崩溃，看 objects_get 的 negative_value。按钮位置填负数（藏图标）不用带 |
 | `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
 | `expected_revision` | string | 否 |  |
 | `id` | string | 是 |  |
@@ -1023,7 +1023,7 @@
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `allow_out_of_range` | boolean | 否 | 作者明确要范围以外的数值（如 -10 的生命回复）时为 true；数量一类的字段填负数可能让游戏崩溃，看 objects_get 的 negative_value |
+| `allow_out_of_range` | boolean | 否 | 作者明确要范围以外的数值（如 -10 的生命回复）时为 true；数量一类的字段填负数可能让游戏崩溃，看 objects_get 的 negative_value。按钮位置填负数（藏图标）不用带 |
 | `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
 | `changes` | array（object） | 是 |  |
 | `expected_revision` | string | 否 |  |

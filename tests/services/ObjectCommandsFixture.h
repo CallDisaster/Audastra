@@ -83,6 +83,10 @@ struct ObjectCommandsFixture {
                 // 召唤数量：编号与游戏的相同，填负数有专门的提示。
                 metadata.push_back({{"ID", "Hwe2"}, {"field", "Data"}, {"slk", "AbilityData"}, {"type", "int"}, {"repeat", "4"},
                     {"data", "2"}, {"useSpecific", "A001"}, {"displayName", "召唤数量"}, {"minVal", "1"}, {"maxVal", "24"}});
+                for (const auto& [id, field, index, most] : {std::array{"abpx", "Buttonpos", "0", "3"}, std::array{"abpy", "Buttonpos", "1", "2"},
+                        std::array{"auby", "UnButtonpos", "1", "2"}, std::array{"arpy", "Researchbuttonpos", "1", "2"}})
+                    metadata.push_back({{"ID", id}, {"field", field}, {"slk", "Profile"}, {"type", "int"}, {"index", index},
+                        {"displayName", "按钮位置"}, {"minVal", "0"}, {"maxVal", most}});
             }
             const bool modeled = modelFields && (kind.type == ObjectType::Doodad || kind.type == ObjectType::Unit);
             if (modeled) {

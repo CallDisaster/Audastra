@@ -6672,7 +6672,7 @@
                 "properties": {
                     "allow_out_of_range": {
                         "default": false,
-                        "description": "作者明确要范围以外的数值（如 -10 的生命回复）时为 true；数量一类的字段填负数可能让游戏崩溃，看 objects_get 的 negative_value",
+                        "description": "作者明确要范围以外的数值（如 -10 的生命回复）时为 true；数量一类的字段填负数可能让游戏崩溃，看 objects_get 的 negative_value。按钮位置填负数（藏图标）不用带",
                         "type": "boolean"
                     },
                     "binding_token": {
@@ -7017,7 +7017,7 @@
                 "properties": {
                     "allow_out_of_range": {
                         "default": false,
-                        "description": "作者明确要范围以外的数值（如 -10 的生命回复）时为 true；数量一类的字段填负数可能让游戏崩溃，看 objects_get 的 negative_value",
+                        "description": "作者明确要范围以外的数值（如 -10 的生命回复）时为 true；数量一类的字段填负数可能让游戏崩溃，看 objects_get 的 negative_value。按钮位置填负数（藏图标）不用带",
                         "type": "boolean"
                     },
                     "binding_token": {
@@ -7029,6 +7029,10 @@
                         "items": {
                             "additionalProperties": false,
                             "properties": {
+                                "allow_out_of_range": {
+                                    "description": "只对这一项放行，意思同外层的",
+                                    "type": "boolean"
+                                },
                                 "field": {
                                     "type": "string"
                                 },

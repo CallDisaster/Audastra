@@ -241,7 +241,8 @@ Result<Value> Normalize(const ObjectCommandContext& context, const ObjectFieldDe
     if (numeric) {
         const auto limits = LimitsOf(field, range);
         if (!limits) return Fail<Value>("OBJECT_RANGE_UNSUPPORTED", field.fieldId + " 的范围元数据无法确认：" + field.minimum + " / " + field.maximum);
-        if (!limits->Contains(*numeric)) {
+        // 按钮位置填负数是藏图标的写法，不用另外放行。
+        if (!limits->Contains(*numeric) && !(range == FieldRange::Listed && *numeric < 0 && IsButtonPosition(field))) {
             std::string message = field.fieldId + " 的范围是 " + LimitsText(*limits) + "。";
             if (range == FieldRange::Listed) {
                 message += "作者确实要范围以外的值时，带上 allow_out_of_range=true。";

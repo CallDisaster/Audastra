@@ -380,7 +380,7 @@ void ObjectFieldModelTests::ShiftOpensNumbersWithoutTheListedRange() {
 // 召唤数量一类的字段：打开前后都写着填负数的后果，已经填了负数的行带警告图标。
 void ObjectFieldModelTests::NegativeCountsCarryTheirConsequence() {
     Fixture fixture; QVERIFY(fixture.valid);
-    auto document = Parse(ObjectType::Ability, "[A000]\n_parent=\"AHbz\"\n"); QVERIFY(document);
+    auto document = Parse(ObjectType::Ability, "[A000]\n_parent=\"AHbz\"\nabpy=2\n"); QVERIFY(document);
     const ObjectKey object{ObjectType::Ability, "A000"};
     QUndoStack undo; ObjectFieldModel model;
     model.SetUndoStack(&undo); model.SetContext(&fixture.catalog, &fixture.schema); model.SetDocument(document.get(), &object);
@@ -398,6 +398,12 @@ void ObjectFieldModelTests::NegativeCountsCarryTheirConsequence() {
     QVERIFY(model.SetLevelValues(count().row(), {{1, QStringLiteral("2")}, {2, QStringLiteral("-1")}}, QStringLiteral("x"), FieldRange::Forced).isEmpty());
     QVERIFY(count().data(Qt::DecorationRole).value<QIcon>().isNull());
     QCOMPARE(undo.count(), 2);
+    // 按钮位置填负数只是藏图标，不算风险：照样按住 Shift 才能填，填了不带警告图标。
+    const auto position = [&] { return model.index(FindRow(model, "abpy"), 3); };
+    QVERIFY(position().isValid());
+    QVERIFY(model.WriteText(position().row(), -11).contains(QStringLiteral("-11")));
+    QVERIFY(model.WriteText(position().row(), -11, FieldRange::Forced).isEmpty());
+    QVERIFY(position().data(Qt::DecorationRole).value<QIcon>().isNull() && !position().data(Qt::ToolTipRole).toString().contains(QStringLiteral("注意")));
     undo.clear();
 }
 

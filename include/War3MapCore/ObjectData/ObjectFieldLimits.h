@@ -25,7 +25,11 @@ struct FieldLimits {
 // “1 到 24”“不小于 0”“不大于 100”；没有上下限时为空。
 [[nodiscard]] std::string LimitsText(const FieldLimits& limits);
 
+// 命令面板上的格子：普通、关闭状态、学习菜单里的按钮位置，七类对象都算。
+[[nodiscard]] bool IsButtonPosition(const ObjectFieldDefinition& field);
+
 // 把这一项填成负数会怎样。只写在游戏里（1.27a）逐个试过的；没试过或没发现问题的字段为空。
+// 除了按钮位置（填负数是藏图标的常用写法），写的都是会出的问题。
 [[nodiscard]] std::string_view NegativeValueTip(const ObjectFieldDefinition& field);
 
 } // namespace War3Map::ObjectData

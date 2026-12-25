@@ -171,6 +171,26 @@ void NumbersBeyondTheRange() {
     Require(text.value("ok").toBool() && f.commits == 2 && !text.contains("notes"), "the text form takes the same switch");
     request.insert("allow_out_of_range", "yes");
     Require(!f.Invoke("objects_apply_text", request).value("ok").toBool(), "the switch is a boolean");
+    // 开关写在某一项里也算数，只管那一项。
+    request = f.Request(ObjectType::Ability, true); request.insert("id", "A001");
+    const QJsonObject open{{"field", "Hwe2"}, {"level", 2}, {"value", 30}, {"allow_out_of_range", true}};
+    request.insert("changes", QJsonArray{open, QJsonObject{{"field", "Hwe2"}, {"level", 1}, {"value", 30}}});
+    Require(Code(f.Invoke("objects_set_fields", request)) == "OBJECT_VALUE_OUT_OF_RANGE" && f.commits == 2, "one item does not open the others");
+    request.insert("changes", QJsonArray{open});
+    Require(f.Invoke("objects_set_fields", request).value("ok").toBool() && f.commits == 3, "the switch works inside the item as well");
+    // 藏图标的写法：两个写入口都直接收，写完说明这样填的意思，读字段时也有。
+    request = f.Request(ObjectType::Ability, true); request.insert("id", "A001");
+    request.insert("changes", QJsonArray{QJsonObject{{"field", "abpx"}, {"value", 0}}, QJsonObject{{"field", "abpy"}, {"value", -11}}});
+    const auto hidden = f.Invoke("objects_set_fields", request);
+    Require(hidden.value("ok").toBool() && f.commits == 4 && hidden.value("notes").toArray().size() == 1
+        && hidden.value("notes").toArray().first().toString().contains("-11")
+        && hidden.value("notes").toArray().first().toString().contains(QStringLiteral("关闭")), "a hidden button is written at once, with a word about the other one");
+    request = f.Request(ObjectType::Ability); request.insert("id", "A001"); request.insert("fields", QJsonArray{"abpy"});
+    const auto position = f.Invoke("objects_get", request).value("fields").toArray().first().toObject();
+    Require(position.value("value").toInt() == -11 && position.value("negative_value").toString().contains("-11"), "the field tells how to hide a button");
+    request = f.Request(ObjectType::Ability, true); request.insert("id", "A001");
+    request.insert("text", QStringLiteral("(auby) = -11\n(arpy) = -11"));
+    Require(f.Invoke("objects_apply_text", request).value("ok").toBool() && f.commits == 5, "the text form as well");
 }
 // 说明存成字符串表引用时，原文连颜色代码和换行一起给出；改写后颜色全没了会提醒。
 void TextKeepsItsColourCodes() {
