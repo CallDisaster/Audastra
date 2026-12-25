@@ -1,6 +1,7 @@
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/IO/SharedFile.h"
+#include "War3MapCore/ProjectSaveControl.h"
 #include "War3MapCore/Text/TextFile.h"
 #include "War3MapCore/Text/TextUtil.h"
 
@@ -150,6 +151,24 @@ void TestTextFile() { // 作者电脑上的文本：几种常见的存法读出�
     refused("\xFF\xFE\x65", "TEXT_ENCODING_UNKNOWN", "an odd number of bytes");
 }
 
+void TestHashingLetsOthersReplace() { // 算一张大地图的时候，别的编辑器照样能把它存成新的；算出来的是打开时那一份
+    using namespace War3Map;
+    ScratchDirectory scratch;
+    const auto path = scratch.Path() / "map";
+    const std::string old(3 * 1024 * 1024 + 5, 'a');
+    Require(IO::WriteFileBytes(path, std::as_bytes(std::span(old))).Succeeded(), "write the old map");
+    bool replaced = false;
+    const ProjectSaveControl control([&](ProjectSaveStage, std::uint64_t) {
+        if (replaced) return;
+        std::error_code error;
+        replaced = std::filesystem::remove(path, error)
+            && IO::WriteFileBytes(path, std::as_bytes(std::span(std::string_view("new")))).Succeeded();
+    });
+    const auto during = Sha256File(path, &control), after = Sha256File(path);
+    Require(replaced && during.Succeeded() && *during.value == *Sha256Text(old).value, "hashing kept others from replacing the file");
+    Require(after.Succeeded() && *after.value == *Sha256Text("new").value, "the new file is hashed");
+    Require(!Sha256File(scratch.Path()).Succeeded(), "a folder has no hash");
+}
 } // namespace
 
 int main() {
@@ -159,6 +178,7 @@ int main() {
         TestFileBytes();
         TestPathsInMessages();
         TestSharedFile();
+        TestHashingLetsOthersReplace();
         std::cout << "Core text and file byte tests passed\n";
         return 0;
     } catch (const std::exception& error) {

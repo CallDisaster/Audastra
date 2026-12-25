@@ -16,6 +16,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_library(War3MapCore STATIC
         "${WAR3MAPEDITOR_REPOSITORY_ROOT}/src/Core/Game/WorldEditStrings.cpp"
         "${WAR3MAPEDITOR_REPOSITORY_ROOT}/src/Core/Hash.cpp"
+        "${WAR3MAPEDITOR_REPOSITORY_ROOT}/src/Core/IO/SharedFile.cpp"
         "${WAR3MAPEDITOR_REPOSITORY_ROOT}/src/Core/Types.cpp")
     target_include_directories(War3MapCore PUBLIC
         "${WAR3MAPEDITOR_REPOSITORY_ROOT}/include")

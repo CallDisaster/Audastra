@@ -3,6 +3,7 @@ add_library(audastra-own-lua-game-data STATIC
     "${CMAKE_CURRENT_LIST_DIR}/NativeTypeHierarchy.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../../Core/Game/GameDataSource.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../../Core/Hash.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../../Core/IO/SharedFile.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../../Core/Resources/ImportTable.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../../Core/Text/SlkCells.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../../Core/Text/TextUtil.cpp"

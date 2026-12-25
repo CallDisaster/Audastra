@@ -1,5 +1,6 @@
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/PathText.h"
+#include "War3MapCore/IO/SharedFile.h"
 #include "War3MapCore/ProjectSaveControl.h"
 
 #include <Windows.h>
@@ -8,7 +9,6 @@
 #include <algorithm>
 #include <array>
 #include <functional>
-#include <fstream>
 #include <limits>
 #include <memory>
 #include <sstream>
@@ -308,8 +308,8 @@ Result<std::string> Sha256Text(std::string_view text) {
 }
 
 Result<std::string> Sha256File(const std::filesystem::path& path, const ProjectSaveControl* control) {
-    std::ifstream input(path, std::ios::binary);
-    if (!input) {
+    const IO::SharedFile input(path); // 大地图要算一会儿：这期间别的程序照样能把它换掉
+    if (!input.IsOpen()) {
         return Result<std::string>::Failure(
             "Hash",
             "FILE_OPEN_FAILED",
@@ -317,20 +317,14 @@ Result<std::string> Sha256File(const std::filesystem::path& path, const ProjectS
     }
 
     constexpr std::size_t kChunkSize = 1024 * 1024;
-    auto result = HashChunks([&input](std::vector<std::byte>& chunk) {
+    std::uint64_t offset = 0;
+    auto result = HashChunks([&input, &offset](std::vector<std::byte>& chunk) {
         chunk.resize(kChunkSize);
-        input.read(
-            reinterpret_cast<char*>(chunk.data()),
-            static_cast<std::streamsize>(chunk.size()));
-        const auto read = input.gcount();
-        if (read <= 0) {
-            chunk.clear();
-            return false;
-        }
-        chunk.resize(static_cast<std::size_t>(read));
-        return true;
+        chunk.resize(input.Read(offset, {reinterpret_cast<char*>(chunk.data()), chunk.size()}));
+        offset += chunk.size();
+        return !chunk.empty();
     }, control);
-    if (input.bad()) {
+    if (result.Succeeded() && input.Size() != offset) { // 没读到末尾就停了
         return Result<std::string>::Failure(
             "Hash",
             "FILE_READ_FAILED",
