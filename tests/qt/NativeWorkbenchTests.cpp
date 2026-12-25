@@ -2289,9 +2289,14 @@ void NativeWorkbenchTests::WindowTitleTracksMapSaveUndoAndClose() {
     const auto* brand = window.Header()->findChild<QLabel*>(QStringLiteral("brand"));
     QVERIFY(brand);
     QCOMPARE(brand->text(), QStringLiteral("Audastra"));
+    const auto* opened = window.findChild<QLabel*>(QStringLiteral("statusConfig"));
+    QVERIFY(opened && opened->text() == QStringLiteral("未打开地图"));
     QVERIFY(capture(QStringLiteral("brand-no-map")));
     QVERIFY(window.OpenMapArchivePath(source));
     QCOMPARE(window.windowTitle(), QStringLiteral("标题验证.w3x — Audastra"));
+    // 状态栏写地图自己的文件名，不是解包用的临时文件夹；存了工程以后写工程的。
+    QCOMPARE(opened->text(), QStringLiteral("标题验证.w3x"));
+    QCOMPARE(QFileInfo(opened->toolTip()), QFileInfo(QString::fromStdWString(source.wstring())));
     QVERIFY(capture(QStringLiteral("brand-map")));
     QVERIFY(InstallSyntheticEditorContext(window));
     window.objectsModule_->EnsureTypeShown();
@@ -2312,11 +2317,13 @@ void NativeWorkbenchTests::WindowTitleTracksMapSaveUndoAndClose() {
     QVERIFY(window.SaveEditorProjectToPath(projectFile));
     // 工程保存不能让未保存的地图标题假报干净。
     QCOMPARE(window.windowTitle(), QStringLiteral("● 标题验证.w3x — Audastra"));
+    QCOMPARE(opened->text(), QStringLiteral("状态.forge"));
     QVERIFY(window.SaveMapArchiveToPath(saved));
     QCOMPARE(window.windowTitle(), QStringLiteral("已保存地图.w3x — Audastra"));
     QCOMPARE(ReadFile(source), original);
     window.ResetProjectState();
     QCOMPARE(window.windowTitle(), QStringLiteral("Audastra · Per Audacia Ad Astra"));
+    QCOMPARE(opened->text(), QStringLiteral("未打开地图"));
     if (!capturePath.isEmpty()) {
         QFile receipt(QDir(capturePath).filePath(QStringLiteral("brand-titles.json")));
         QVERIFY(receipt.open(QIODevice::WriteOnly));

@@ -472,7 +472,7 @@ void MainWindow::BuildStatusBar() {
     breadcrumb_->setObjectName("breadcrumb");
     statusModCount_ = new QLabel(tr("修改: 0"));
     statusModCount_->setObjectName(QStringLiteral("statusModCount"));
-    statusConfig_ = new QLabel(tr("未加载配置"));
+    statusConfig_ = new QLabel(tr("未打开地图"));
     statusConfig_->setObjectName(QStringLiteral("statusConfig"));
     // WarVK 联动状态只在作者的测试开了联动时显示。
     statusLiveLink_ = new QLabel;

@@ -393,10 +393,12 @@ void MainWindow::UpdateStatusBar() {
             : QString());
     }
     if (statusConfig_ != nullptr) {
-        statusConfig_->setText(project_->projectRoot_.empty()
-            ? tr("未加载配置")
-            : tr("项目: %1").arg(QString::fromStdWString(
-                (project_->projectFilePath_.empty() ? project_->projectRoot_ : project_->projectFilePath_).filename().wstring())));
+        // 打开的地图解包在临时文件夹里，那个文件夹的名字对作者没有意义：写工程或者地图自己的文件名，全路径放在悬停提示里。
+        const auto& map = project_->sourceArchivePath_.empty() ? project_->projectRoot_ : project_->sourceArchivePath_;
+        const auto& opened = project_->projectFilePath_.empty() ? map : project_->projectFilePath_;
+        statusConfig_->setText(opened.empty() ? tr("未打开地图") : statusConfig_->fontMetrics().elidedText(
+            QString::fromStdWString(opened.filename().wstring()), Qt::ElideMiddle, 240));
+        statusConfig_->setToolTip(QDir::toNativeSeparators(QString::fromStdWString(opened.wstring())));
     }
 }
 
@@ -467,7 +469,7 @@ void MainWindow::ResetProjectState() {
     objectsModule_->UpdateObjectReferenceEntries();
     project_->objectDirty_.fill(false);
     exportAction_->setEnabled(false);
-    UpdateWindowTitle();
+    UpdateStatusBar();
 }
 
 void MainWindow::UpdateWindowTitle() {
