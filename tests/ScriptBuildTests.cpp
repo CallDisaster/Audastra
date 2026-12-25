@@ -431,6 +431,10 @@ void TestRuntimePipeline(const std::filesystem::path& root, const std::filesyste
         && !HasCode(fallback.diagnostics, "SCRIPT_IN_PROCESS_BACKEND_REQUIRED")
         && std::any_of(fallback.stages.begin(), fallback.stages.end(), [](const auto& stage) { return stage.name == "jasshelper"; }),
         "default policy reaches external fallback selection");
+    // 保存窗口只显示消息的第一行：第一处错在哪里、一共几处，要写在这一行。
+    const auto failed = std::find_if(fallback.diagnostics.begin(), fallback.diagnostics.end(), [](const auto& item) { return item.code == "JASSHELPER_FAILED"; });
+    Require(failed->message.substr(0, failed->message.find('\n')) == "jasshelper / pjass 检查未通过（退出码 2）：第 12 行 Undeclared function MadeUp（共 2 处）",
+        "the first line says what is wrong: " + failed->message);
     options.inProcessOnly = true; options.workDir = root / "explicit-isolation";
     const auto isolated = CompileMapScript(unsupported, options, {});
     Require(HasCode(isolated.diagnostics, "SCRIPT_IN_PROCESS_BACKEND_REQUIRED")
@@ -2530,7 +2534,8 @@ void TestGenerate(const std::filesystem::path& root) {
 
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) if (std::string_view(argv[i]) == "--scriptonly") {
-        std::cout << "original fallback selection fixture; no script evaluated\n";
+        std::cout << "original fallback selection fixture; no script evaluated\nCalling checker.exe\nlogs\\currentmapscript.j: 2 compile errors.\n"
+            "Line 12:  Undeclared function MadeUp\nlogs\\currentmapscript.j:40: Undeclared variable Other\n";
         return 2;
     }
     const auto root = std::filesystem::temp_directory_path() / "war3-map-script-build-tests";

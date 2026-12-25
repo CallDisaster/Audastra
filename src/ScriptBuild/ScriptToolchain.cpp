@@ -14,6 +14,7 @@
 #include "War3MapCore/Script/ScriptFrameworkInputs.h"
 #include "War3MapCore/VerifiedFile.h"
 #include "War3MapCore/ScriptLimits.h"
+#include "War3MapCore/Text/TextUtil.h"
 #include "../Jass/JassLexer.h"
 #include "../Jass/JassCheckBudget.h"
 
@@ -118,6 +119,27 @@ std::optional<std::string> ReadFile(const std::filesystem::path& path) {
 
 std::string Tail(const std::string& text) {
     return text.size() <= kLogLimit ? text : "...\n" + text.substr(text.size() - kLogLimit);
+}
+
+// 检查工具把出错的行夹在一长串过程里，保存窗口只显示消息的第一行：先说第一处错在哪里、一共几处。
+// 两种写法都认：jasshelper 的“Line 12: …”，pjass 的“文件.j:12: …”。
+std::string FirstProblem(const std::string& output) {
+    std::string first;
+    std::size_t count = 0;
+    std::istringstream lines(output);
+    for (std::string line; std::getline(lines, line);) {
+        std::string_view rest = line;
+        const auto file = rest.find(".j:");
+        if (rest.starts_with("Line ")) rest.remove_prefix(5);
+        else if (file != std::string_view::npos) rest.remove_prefix(file + 3);
+        else continue;
+        const auto digits = (std::min)(rest.find_first_not_of("0123456789"), rest.size());
+        if (!digits || digits == rest.size() || rest[digits] != ':') continue;
+        const auto what = Text::TrimAsciiControlSpaceCopy(rest.substr(digits + 1));
+        if (what.empty()) continue;
+        if (!count++) first = "第 " + std::string(rest.substr(0, digits)) + " 行 " + what;
+    }
+    return count > 1 ? first + "（共 " + std::to_string(count) + " 处）" : first;
 }
 
 // 路径末尾的分隔符会让引号被转义，统一去掉。
@@ -354,7 +376,8 @@ bool RunJassHelper(PipelineResult& result, const ToolchainOptions& options, cons
     const bool success = outcome.Succeeded() && outcome.output.find("Success!") != std::string::npos &&
         std::filesystem::exists(output, error);
     if (!success) {
-        Fail(result, "JASSHELPER_FAILED", "jasshelper / pjass 检查未通过（退出码 " + std::to_string(outcome.exitCode) + "）：\n" + Tail(outcome.output));
+        Fail(result, "JASSHELPER_FAILED", "jasshelper / pjass 检查未通过（退出码 " + std::to_string(outcome.exitCode) + "）："
+            + FirstProblem(outcome.output) + "\n" + Tail(outcome.output));
         return false;
     }
     return true;
@@ -563,7 +586,8 @@ std::optional<bool> RunPjass(PipelineResult& result, const ToolchainOptions& opt
         return std::nullopt;
     }
     const bool passed = outcome.Succeeded();
-    if (!passed && report) Fail(result, "PJASS_FAILED", "pjass 检查未通过（退出码 " + std::to_string(outcome.exitCode) + "）：\n" + Tail(outcome.output));
+    if (!passed && report) Fail(result, "PJASS_FAILED", "pjass 检查未通过（退出码 " + std::to_string(outcome.exitCode) + "）："
+        + FirstProblem(outcome.output) + "\n" + Tail(outcome.output));
     return passed;
 }
 
