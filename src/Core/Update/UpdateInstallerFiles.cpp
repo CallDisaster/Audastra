@@ -367,11 +367,24 @@ Status WriteNewFile(const std::filesystem::path& file, std::span<const std::byte
 }
 
 namespace {
-Status RenameFailure(DWORD error) {
-    const bool busy = error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION;
-    return Failure("UPDATE_DIRECTORY_RENAME_FAILED", (busy
-        ? "安装文件夹正被别的程序占用，或者没有修改它的权限。请关掉从这个文件夹启动的程序，还有开着它的资源管理器和命令行窗口，再更新一次（Windows 错误 "
-        : "安装文件夹改不了名字，没法换成新版本（Windows 错误 ") + std::to_string(error) + "）。");
+// “资源管理器（explorer.exe）、abc.exe”；查不到是谁时是空的。
+std::string HolderText(const std::filesystem::path& root) {
+    std::string text;
+    for (const auto& name : ProgramsHolding(root)) {
+        const bool shell = name == "cmd.exe" || name == "powershell.exe" || name == "pwsh.exe";
+        text += (text.empty() ? "" : "、") + (name == "explorer.exe" ? "资源管理器（" + name + "）" : shell ? "命令行窗口（" + name + "）" : name);
+    }
+    return text;
+}
+
+Status RenameFailure(DWORD error, const std::filesystem::path& root) {
+    const auto number = "（Windows 错误 " + std::to_string(error) + "）。";
+    if (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION)
+        return Failure("UPDATE_DIRECTORY_RENAME_FAILED", "安装文件夹改不了名字，没法换成新版本" + number);
+    const auto holders = HolderText(root);
+    return Failure("UPDATE_DIRECTORY_RENAME_FAILED", (holders.empty()
+        ? "安装文件夹正被别的程序占用，或者没有修改它的权限。请关掉从这个文件夹启动的程序，还有开着它的资源管理器和命令行窗口，再更新一次"
+        : "安装文件夹正被占用：" + holders + "。请关掉这些窗口或程序，再更新一次") + number);
 }
 } // namespace
 
@@ -387,7 +400,7 @@ Status RenameOwnedRoot(const std::filesystem::path& from, const std::filesystem:
         return Failure("UPDATE_RENAME_DESTINATION_EXISTS", "更新目录切换目标已存在或身份未知，拒绝覆盖。");
     NativeHandle handle(CreateFileW(source.value->c_str(), DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-    if (!handle.Valid()) return RenameFailure(GetLastError());
+    if (!handle.Valid()) return RenameFailure(GetLastError(), *source.value);
     const auto checked = CheckOpenedPath(handle.Get(), *source.value, true);
     if (!checked.Succeeded()) return checked;
     const auto identity = RootFromHandle(handle.Get());
@@ -404,7 +417,7 @@ Status RenameOwnedRoot(const std::filesystem::path& from, const std::filesystem:
     for (DWORD attempt = 1, wait = 25;; ++attempt, wait = std::min<DWORD>(wait * 2, 400)) {
         if (SetFileInformationByHandle(handle.Get(), FileRenameInfo, rename, static_cast<DWORD>(buffer.size()))) break;
         const auto error = GetLastError();
-        if (attempt >= 8 || (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION)) return RenameFailure(error);
+        if (attempt >= 8 || (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION)) return RenameFailure(error, *source.value);
         Sleep(wait);
     }
     return CheckOpenedPath(handle.Get(), *destination.value, true);
@@ -451,8 +464,11 @@ Result<std::optional<std::filesystem::path>> MoveAuthorMapFolder(const std::file
             if (attempt >= 8 || !RemoveEmptyFolders(destination)) return R::Success(source);
             continue;
         }
-        if (attempt >= 8 || (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION))
-            return R::Failure("Update", "UPDATE_MAP_FOLDER_BUSY", "Map 文件夹正被占用，无法跟随安装目录移动（Windows 错误 " + std::to_string(error) + "）。");
+        if (attempt >= 8 || (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION)) {
+            const auto holders = HolderText(source);
+            return R::Failure("Update", "UPDATE_MAP_FOLDER_BUSY", "Map 文件夹正被占用" + (holders.empty() ? holders : "：" + holders)
+                + "，无法跟随安装目录移动（Windows 错误 " + std::to_string(error) + "）。");
+        }
         Sleep(wait);
     }
 }

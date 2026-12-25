@@ -1,5 +1,6 @@
 #include "UpdateInstallerInternal.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/Update/SemanticVersion.h"
 #include "../Serialization/StrictJson.h"
 
@@ -324,6 +325,53 @@ Result<bool> InstallExecutableStillRunning(const InstallJournal& journal) {
     } while (Process32NextW(snapshot.Get(), &entry));
     if (GetLastError() != ERROR_NO_MORE_FILES) return Result<bool>::Failure("Update", "UPDATE_PROCESS_ENUMERATION_FAILED", "进程枚举中断。");
     return Result<bool>::Success(false);
+}
+
+std::vector<std::string> ProgramsHolding(const std::filesystem::path& root) {
+    std::vector<std::string> names;
+    try {
+        // 逐个问系统“谁开着它”很慢。有人开着的不能独占打开，先这样挑出来，只问这几个。
+        std::vector<std::filesystem::path> held;
+        const auto look = [&held](const std::filesystem::path& path) {
+            const NativeHandle alone(CreateFileW(path.c_str(), DELETE, 0, nullptr, OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            if (!alone.Valid() && GetLastError() == ERROR_SHARING_VIOLATION) held.push_back(path);
+        };
+        look(root);
+        std::error_code error;
+        std::filesystem::recursive_directory_iterator entry(root, std::filesystem::directory_options::skip_permission_denied, error);
+        for (std::size_t seen = 0; !error && entry != std::filesystem::recursive_directory_iterator{} && held.size() < 8 && seen < 100000;
+             ++seen, entry.increment(error)) {
+            const auto attributes = GetFileAttributesW(entry->path().c_str());
+            if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) entry.disable_recursion_pending();
+            else look(entry->path());
+        }
+        struct IoStatus { void* status; ULONG_PTR information; };
+        using QueryFile = LONG(NTAPI*)(HANDLE, IoStatus*, void*, ULONG, int);
+        const auto query = reinterpret_cast<QueryFile>(reinterpret_cast<void*>(
+            GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationFile")));
+        std::set<DWORD> ids;
+        for (const auto& path : held) {
+            const NativeHandle handle(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            std::array<ULONG_PTR, 512> list{}; // 第一格是个数，后面是进程号
+            IoStatus status{};
+            constexpr int kProcessesUsingFile = 47; // FileProcessIdsUsingFileInformation
+            if (!query || !handle.Valid() || query(handle.Get(), &status, list.data(), sizeof(list), kProcessesUsingFile) < 0) continue;
+            const auto count = std::min<std::size_t>(static_cast<ULONG>(list.front()), list.size() - 1);
+            for (std::size_t index = 1; index <= count; ++index) ids.insert(static_cast<DWORD>(list[index]));
+        }
+        ids.erase(GetCurrentProcessId());
+        const NativeHandle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+        PROCESSENTRY32W process{}; process.dwSize = sizeof(process);
+        for (auto more = snapshot.Valid() && Process32FirstW(snapshot.Get(), &process); more && names.size() < 5;
+             more = Process32NextW(snapshot.Get(), &process) != FALSE) {
+            if (!ids.contains(process.th32ProcessID)) continue;
+            auto name = IO::PathUtf8(std::filesystem::path(process.szExeFile));
+            if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(std::move(name));
+        }
+    } catch (const std::exception&) { names.clear(); }
+    return names;
 }
 
 Status RestartOldVersion(const InstallJournal& journal, const VerifiedUpdateManifest* baseline,

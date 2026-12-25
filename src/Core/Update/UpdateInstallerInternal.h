@@ -131,6 +131,8 @@ inline constexpr std::wstring_view kAuthorMapFolder = L"Map";
 [[nodiscard]] Status WaitForHealth(HealthChild& child, const InstallJournal& journal, std::uint32_t timeoutMs);
 [[nodiscard]] Result<bool> ProcessStillRunning(const UpdateProcessIdentity& identity);
 [[nodiscard]] Result<bool> InstallExecutableStillRunning(const InstallJournal& journal);
+// 正占着这个文件夹的别的程序（最多五个文件名），只用来写给作者看；查不到时是空的。
+[[nodiscard]] std::vector<std::string> ProgramsHolding(const std::filesystem::path& root);
 [[nodiscard]] Status RestartOldVersion(const InstallJournal& journal, const VerifiedUpdateManifest* baseline,
     const std::function<Result<bool>(const InstallJournal&)>& processProbe = {});
 

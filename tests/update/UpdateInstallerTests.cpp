@@ -253,7 +253,8 @@ void WaitNatural(const std::optional<UpdateProcessIdentity>& identity) {
 }
 struct WaitingInstance {
     Detail::NativeHandle release, process, thread;
-    explicit WaitingInstance(const std::filesystem::path& executable) {
+    // folder：它停在哪个文件夹里，默认是程序自己的文件夹。
+    explicit WaitingInstance(const std::filesystem::path& executable, const std::filesystem::path& folder = {}) {
         const auto eventName = L"Local\\AudastraInstallerExisting-" + std::to_wstring(GetCurrentProcessId()) + L"-"
             + std::to_wstring(std::chrono::steady_clock::now().time_since_epoch().count());
         release = Detail::NativeHandle(CreateEventW(nullptr, TRUE, FALSE, eventName.c_str()));
@@ -262,7 +263,7 @@ struct WaitingInstance {
         STARTUPINFOW startup{}; startup.cb = sizeof(startup);
         PROCESS_INFORMATION child{};
         if (CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
-            executable.parent_path().c_str(), &startup, &child)) {
+            (folder.empty() ? executable.parent_path() : folder).c_str(), &startup, &child)) {
             process = Detail::NativeHandle(child.hProcess); thread = Detail::NativeHandle(child.hThread);
         }
     }
@@ -1206,8 +1207,29 @@ void InventoryChangeTests() {
         "parallel user change preserved with original program");
 }
 
+// 别的程序停在旧文件夹里（比如开着的命令行窗口）：旧版一点不动，原因里写明是哪个程序。
+void HeldFolderTests() {
+    Fixture fixture;
+    const auto inside = fixture.request.installDirectory;
+    const WaitingInstance other(Self(), inside);
+    Check(other.Running(), "another program waits inside the old folder");
+    const auto result = InstallUpdate(fixture.request, fixture.signer.key);
+    Diagnostics(result, "another program inside the old folder");
+    Check(result.Succeeded() && result.value->outcome == UpdateInstallOutcome::Abandoned
+        && result.value->reasonCode == "UPDATE_DIRECTORY_RENAME_FAILED"
+        && result.value->reason.find(IO::PathUtf8(Self().filename())) != std::string::npos,
+        "the refused switch names the program that keeps the old folder open");
+    // 没装成，旧版又被打开，它也在这个文件夹里；等它自己退出，就只剩那个程序。
+    std::vector<std::string> names;
+    for (int tries = 0; tries < 100 && (names = Detail::ProgramsHolding(inside)).size() != 1; ++tries) Sleep(50);
+    for (const auto& name : names) std::cout << "held by " << name << '\n';
+    Check(names == std::vector<std::string>{IO::PathUtf8(Self().filename())}, "only the other program is named, not this one");
+    Check(other.ReleaseNaturally() && fixture.Unchanged(), "refused switch keeps the exact old tree");
+    Check(Detail::ProgramsHolding(inside).empty(), "nobody is named once the other program is gone");
+}
+
 // 旧文件夹里有文件开着，0.8.0 就是这样装不上的：旧版一点不动，说得出原因；没用上的新版本由下次启动清掉。
-void AbandonedStageTests() {
+void AbandonedStageTests(bool halfway) {
     Fixture fixture;
     Detail::NativeHandle open;
     Detail::InstallerTestHooks hooks;
@@ -1234,6 +1256,19 @@ void AbandonedStageTests() {
         Check(kept.Succeeded() && kept.value->retainedUnknown == 1 && std::filesystem::exists(stage / late)
             && std::filesystem::exists(stage / L"program.txt"), "unused new version with something unknown in it is retained as a whole");
         std::filesystem::remove_all(stage / *late.begin());
+    }
+    // 清到一半停下：不能说成“没动过”，要写明是哪个文件夹。
+    if (halfway) {
+        Detail::BackupCleanupTestHooks stop;
+        stop.checkpoint = [](std::string_view phase, const std::filesystem::path&, const std::filesystem::path&) {
+            return phase == "file-delete-accepted" ? Status::Failure("Test", "STOPPED_HALFWAY", "stop after the first file") : Status::Ok();
+        };
+        const auto partial = Detail::CleanupUpdateBackupsWithHooks(fixture.request.installDirectory, fixture.signer.key, stop);
+        Check(Code(partial, "UPDATE_CLEANUP_PARTIAL") && partial.value && partial.value->retainedUnknown == 0
+            && partial.value->partiallyCleanedBackups == 1 && partial.value->filesMarkedForDeletion == 1
+            && partial.value->partialBackupDirectories == std::vector<std::filesystem::path>{stage} && std::filesystem::is_directory(stage)
+            && fixture.Unchanged(), "unused new version whose removal stops halfway is reported by its folder");
+        return;
     }
     const auto cleaned = CleanupUpdateBackups(fixture.request.installDirectory, fixture.signer.key);
     Diagnostics(cleaned, "abandoned stage cleanup");
@@ -1631,7 +1666,9 @@ int wmain(int argc, wchar_t** argv) {
         suite("rename-recovery", RenameAndRecoveryTests); suite("map-folder", MapFolderTests);
         suite("rollback-terminal", RollbackTerminalBoundaryTests); suite("between-rollback-renames", BetweenRollbackRenamesTests);
         suite("old-restart-guards", OldRestartGuardsTests); suite("inventory-change", InventoryChangeTests);
-        suite("abandoned-stage", AbandonedStageTests);
+        suite("held-folder", HeldFolderTests);
+        suite("abandoned-stage", [] { AbandonedStageTests(false); });
+        suite("abandoned-stage-halfway", [] { AbandonedStageTests(true); });
         suite("origin-inventory-copy", OriginInventoryCopyTests); suite("origin-commit-rollback", OriginCommitRollbackTests);
         suite("origin-metadata-budget", OriginMetadataBudgetTests); suite("origin-mutation-cleanup", OriginMutationAndCleanupTests);
         suite("health-failure", HealthFailureTests); suite("parent-wait", ParentWaitTests);

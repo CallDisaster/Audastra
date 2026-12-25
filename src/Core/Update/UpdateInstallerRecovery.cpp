@@ -66,14 +66,16 @@ R Restored(InstallJournal& journal, const VerifiedUpdateManifest* baseline, cons
 }
 
 // 没装成的那次留下的新版本有几百兆，旧文件夹没有动过，它就没用了。只删更新程序自己建的那个文件夹：身份和内容都要和当时记下的一样；
-// 正被占用、里面多了东西的留着。返回是否已经没有它了。
-bool DiscardStage(const InstallJournal& journal, const BackupCleanupTestHooks& hooks) {
+// 正被占用、里面多了东西的留着。已经没有它了时 rootRemoved。
+TreeDeletionReceipt DiscardStage(const InstallJournal& journal, const BackupCleanupTestHooks& hooks) {
+    TreeDeletionReceipt receipt;
     const auto id = MaybeRoot(journal.next);
-    if (!id.Succeeded()) return false;
-    if (!*id.value) return true;
+    if (id.Succeeded() && !*id.value) { receipt.rootRemoved = true; return receipt; }
     const auto inventory = InspectUpdateTree(journal.next);
-    return **id.value == journal.nextId && inventory.Succeeded() && inventory.value->sha256 == journal.stagedInventory
-        && DeleteOwnedTree(journal.next, *inventory.value, journal.nextId, hooks).rootRemoved;
+    if (id.Succeeded() && **id.value == journal.nextId && inventory.Succeeded() && inventory.value->sha256 == journal.stagedInventory)
+        return DeleteOwnedTree(journal.next, *inventory.value, journal.nextId, hooks);
+    receipt.status = Status::Failure("Update", "UPDATE_CLEANUP_CHANGED", "没用上的新版本认不出来或内容已变化，整个保留。");
+    return receipt;
 }
 
 } // namespace
@@ -359,6 +361,24 @@ Result<UpdateBackupCleanupReceipt> Detail::CleanupUpdateBackupsWithHooks(const s
         if (!mutex.Succeeded()) return {std::nullopt, std::move(mutex.diagnostics)};
         const auto parent = Detail::LockSafeDirectory(normalized.value->parent_path());
         if (!parent.Succeeded()) return {std::nullopt, parent.diagnostics};
+        // 一个文件都没动过的只算留着没删；删到一半停下的写明是哪个文件夹，也不再接着删别的。返回能不能接着清理。
+        const auto settle = [&receipt](std::filesystem::path root, const Detail::TreeDeletionReceipt& deleted) {
+            receipt.filesMarkedForDeletion += deleted.filesMarkedForDeletion;
+            receipt.directoriesMarkedForDeletion += deleted.directoriesMarkedForDeletion;
+            receipt.fileAttributeChanges += deleted.fileAttributeChanges;
+            if (deleted.status.Succeeded() && deleted.rootRemoved) return true;
+            if (!deleted.MutationStarted()) { ++receipt.retainedUnknown; return true; }
+            ++receipt.partiallyCleanedBackups;
+            receipt.partialBackupDirectories.push_back(std::move(root));
+            return false;
+        };
+        const auto stopped = [&receipt](const Detail::TreeDeletionReceipt& deleted) {
+            auto failed = Result<UpdateBackupCleanupReceipt>::Failure("Update", "UPDATE_CLEANUP_PARTIAL",
+                "旧备份清理已发生部分修改，剩余内容保留；删除标记计数不表示物理空间已释放。");
+            failed.diagnostics.insert(failed.diagnostics.end(), deleted.status.diagnostics.begin(), deleted.status.diagnostics.end());
+            failed.value.emplace(std::move(receipt));
+            return failed;
+        };
         std::vector<Detail::InstallJournal> owned;
         std::size_t entries = 0;
         for (const auto& entry : std::filesystem::directory_iterator(parent.value->path)) {
@@ -372,7 +392,13 @@ Result<UpdateBackupCleanupReceipt> Detail::CleanupUpdateBackupsWithHooks(const s
             if (!abandoned && (journal.value->phase != "committed" || !journal.value->committedTime100ns)) { ++receipt.retainedUnknown; continue; }
             const auto target = JournalTarget(*journal.value, key);
             if (!target.Succeeded()) { ++receipt.retainedUnknown; continue; }
-            if (abandoned) { if (!Detail::DiscardStage(*journal.value, hooks)) ++receipt.retainedUnknown; continue; }
+            if (abandoned) {
+                receipt.partialBackupDirectories.reserve(1);
+                auto stage = journal.value->next;
+                const auto deleted = Detail::DiscardStage(*journal.value, hooks);
+                if (!settle(std::move(stage), deleted)) return stopped(deleted);
+                continue;
+            }
             if (GetFileAttributesW(journal.value->backup.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
             const auto id = Detail::ReadRootIdentity(journal.value->backup);
             const auto inventory = Detail::InspectUpdateTree(journal.value->backup);
@@ -397,22 +423,8 @@ Result<UpdateBackupCleanupReceipt> Detail::CleanupUpdateBackupsWithHooks(const s
             // 提前复制路径，避免删除开始后才因path分配异常丢失partial归属。
             auto partialPath = owned[index].backup;
             const auto deleted = Detail::DeleteOwnedTree(owned[index].backup, *inventory.value, owned[index].originalId, hooks);
-            receipt.filesMarkedForDeletion += deleted.filesMarkedForDeletion;
-            receipt.directoriesMarkedForDeletion += deleted.directoriesMarkedForDeletion;
-            receipt.fileAttributeChanges += deleted.fileAttributeChanges;
-            if (deleted.status.Succeeded() && deleted.rootRemoved) {
-                ++receipt.removedBackups;
-            } else if (!deleted.MutationStarted()) {
-                ++receipt.retainedUnknown; // 全部预检完成前拒绝，该备份未被本次清理修改。
-            } else {
-                ++receipt.partiallyCleanedBackups;
-                receipt.partialBackupDirectories.push_back(std::move(partialPath));
-                auto failed = Result<UpdateBackupCleanupReceipt>::Failure("Update", "UPDATE_CLEANUP_PARTIAL",
-                    "旧备份清理已发生部分修改，剩余内容保留；删除标记计数不表示物理空间已释放。");
-                failed.diagnostics.insert(failed.diagnostics.end(), deleted.status.diagnostics.begin(), deleted.status.diagnostics.end());
-                failed.value.emplace(std::move(receipt));
-                return failed; // 部分失败后不继续删除其它旧备份。
-            }
+            if (!settle(std::move(partialPath), deleted)) return stopped(deleted);
+            if (deleted.status.Succeeded() && deleted.rootRemoved) ++receipt.removedBackups;
         }
         // 原raw签名txn目录继续保留，为后续升级提供可信baseline和审计证据。
         return Result<UpdateBackupCleanupReceipt>::Success(receipt);
