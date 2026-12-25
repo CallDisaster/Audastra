@@ -172,6 +172,10 @@ void MatchTestWindow::Refresh() {
     start_->setVisible(leads_ && !ended_ && ready > 0 && missing > 0);
     start_->setText(started_ ? tr("不等没读完图的，先开始") : tr("不等没来的，先开始"));
     stop_->setText(ended_ ? tr("关闭") : leads_ ? tr("结束测试") : tr("退出这一局"));
+    // 一个也进不来就永远开不了局，别让人干等。
+    if (!steps_.empty() && !ended_ && trouble_.isEmpty()
+        && std::ranges::all_of(steps_, [](Step step) { return step == Step::Refused || step == Step::WrongMap; }))
+        sync_->setText(tr("谁也没能进来，这一局开不了。魔兽窗口里写着原因。"));
     if (!split_.isEmpty()) sync_->setText(split_ + tr("。真实对局到这里会掉线。"));
 }
 

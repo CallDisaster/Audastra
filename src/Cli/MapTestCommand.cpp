@@ -568,7 +568,7 @@ int RunMatchTest(int argc, wchar_t** argv) {
     const auto print = [&](const char* what, nlohmann::json line) { line["elapsed_seconds"] = elapsed(); std::cout << what << '=' << line.dump() << std::endl; };
     constexpr std::array kinds{"arrived", "wrong_map", "started", "loaded", "playing", "left", "slow", "caught_up", "out_of_step", "over"};
     std::map<std::uint32_t, War3Map::Runtime::MatchStage> stages;
-    double playing = -1, told = 0, over = -1;
+    double playing = -1, told = 0, over = -1, refused = -1;
     const auto count = [&] { const auto tally = match->server->Count(); return nlohmann::json{{"steps", tally.steps}, {"compared", tally.compared}, {"apart", tally.apart}, {"last", tally.last}}; };
     while (lease.IsActive() && (over < 0 ? (playing < 0 ? elapsed() < 600 : elapsed() - playing < seconds) : elapsed() - over < afterEnd)) {
         const auto open = lease.MatchWindows();
@@ -586,6 +586,14 @@ int RunMatchTest(int argc, wchar_t** argv) {
             print("news", std::move(line));
             if (news.kind == News::Kind::Playing) playing = elapsed();
             if (news.kind == News::Kind::Over) over = elapsed();
+        }
+        // 每个窗口都没能进去，就永远开不了局：等十秒，还是这样就说出来、收场。
+        const auto shut = std::ranges::count(stages, War3Map::Runtime::MatchStage::Refused, [](const auto& row) { return row.second; });
+        if (static_cast<std::size_t>(shut) < match->windows.size()) refused = -1;
+        else if (refused < 0) refused = elapsed();
+        else if (elapsed() - refused >= 10) {
+            Print({{War3Map::DiagnosticSeverity::Error, "Map.Match", "MATCH_NOBODY_JOINED", "每个窗口都看到了这一局，但都没能进去。魔兽窗口里写着原因。", std::nullopt}});
+            break;
         }
         if (startWithout && elapsed() > 60) { startWithout = false; match->server->Start(); }
         if (playing >= 0 && elapsed() - told >= 10) { told = elapsed(); print("match", count()); }

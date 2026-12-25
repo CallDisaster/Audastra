@@ -196,6 +196,16 @@ private slots:
         stop->click();
         QCOMPARE(stops.count(), 1);
     }
+    void saysThatNobodyGotIn() {
+        MatchTestWindow window(QStringLiteral("多开测试"), {{QStringLiteral("玩家 1（红）"), QStringLiteral("甲")}, {QStringLiteral("玩家 2（蓝）"), QStringLiteral("甲2")}}, true);
+        const auto* sync = window.findChild<QLabel*>(QStringLiteral("matchSync"));
+        window.SeeStage(0, War3Map::Runtime::MatchStage::Refused);
+        QVERIFY(sync->text().isEmpty()); // 还有人没到
+        window.SeeStage(1, War3Map::Runtime::MatchStage::Refused);
+        QVERIFY(sync->text().startsWith(QStringLiteral("谁也没能进来")));
+        window.Hear({News::Kind::WrongMap, 1, 0, 0, {}});
+        QVERIFY(sync->text().startsWith(QStringLiteral("谁也没能进来")));
+    }
     void showsItselfWithoutTakingTheFocus() {
         MatchTestWindow window(QStringLiteral("多开测试"), {{QStringLiteral("玩家 1（红）"), {}}}, true);
         QVERIFY(window.testAttribute(Qt::WA_ShowWithoutActivating) && window.windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus));
