@@ -16,6 +16,7 @@
 #include <QLabel>
 #include <QLibraryInfo>
 #include <QLocale>
+#include <QMessageBox>
 #include <QTextDocument>
 #include <QTextEdit>
 #include <QTextTable>
@@ -28,6 +29,7 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QTranslator>
 #include <QtTest>
 
@@ -116,6 +118,7 @@ private slots:
     void SettingsOnlyTakeEffectAfterTheHostsSuccessfulCommit();
     void PreparedPackageEmitsAnInstallationRequestWithoutLaunchingAProcess();
     void MixedInstallationOffersTheFullOverwriteUpdate();
+    void InstallFailureOffersTheReleasePage();
 };
 
 void UpdateDialogTests::initTestCase() {
@@ -220,6 +223,28 @@ void UpdateDialogTests::FailedCheckStaysAnErrorAtNarrowWidthAndCanRetry() {
     server.responder = {}; QTest::mouseClick(retry, Qt::LeftButton);
     QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Available, 3000); QCOMPARE(server.requests.size(), 2);
     QVERIFY(!page->isVisible());
+}
+
+void UpdateDialogTests::InstallFailureOffersTheReleasePage() {
+    const QUrl page(QStringLiteral("http://127.0.0.1/releases/latest")); OpenedPages opened;
+    QDesktopServices::setUrlHandler(QStringLiteral("http"), &opened, "Open");
+    QString text, more; qsizetype buttons = 0;
+    const auto fail = [&](const QUrl& address, QMessageBox::ButtonRole pressed) {
+        QTimer::singleShot(0, qApp, [&, pressed] {
+            auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()); if (!box) return;
+            text = box->text(); more = box->informativeText(); buttons = box->buttons().size();
+            for (auto* button : box->buttons()) if (box->buttonRole(button) == pressed) { button->click(); return; }
+            box->reject();
+        });
+        ShowInstallFailure(QStringLiteral("无法安装更新"), QStringLiteral("字体文件正被占用"), address, nullptr);
+    };
+    fail(page, QMessageBox::ActionRole);
+    QCOMPARE(text, QStringLiteral("字体文件正被占用")); QVERIFY(more.contains(QStringLiteral("发布页"))); QCOMPARE(opened.urls, QList<QUrl>{page});
+    fail(page, QMessageBox::RejectRole);
+    QCOMPARE(buttons, qsizetype{2}); QCOMPARE(opened.urls.size(), qsizetype{1}); // 只是关掉，不打开网页
+    fail({}, QMessageBox::ActionRole);
+    QCOMPARE(buttons, qsizetype{1}); QVERIFY(more.isEmpty()); QCOMPARE(opened.urls.size(), qsizetype{1}); // 没有发布页的构建只说原因
+    QDesktopServices::unsetUrlHandler(QStringLiteral("http"));
 }
 
 void UpdateDialogTests::DownloadShowsRealProgressAndTheCancelButtonStopsIt() {

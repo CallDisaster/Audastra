@@ -7,6 +7,7 @@
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
+#include <QMessageBox>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSignalBlocker>
@@ -244,6 +245,18 @@ void UpdateDialog::Refresh(const UpdateStatus& status) {
     progress_->setVisible(progress); progressText_->setVisible(status.state == UpdateState::Downloading || status.state == UpdateState::Verifying);
     if (status.state == UpdateState::Checking || status.state == UpdateState::Verifying) progress_->setRange(0, 0);
     if (status.state == UpdateState::Verifying) progressText_->setText(tr("校验完成后交给安装准备流程。"));
+}
+
+void ShowInstallFailure(const QString& title, const QString& error, const QUrl& releasePage, QWidget* parent) {
+    QMessageBox box(QMessageBox::Warning, title, error, QMessageBox::Close, parent);
+    box.setObjectName(QStringLiteral("updateInstallFailure")); box.setTextFormat(Qt::PlainText);
+    QAbstractButton* page = nullptr;
+    if (releasePage.isValid()) {
+        box.setInformativeText(QObject::tr("也可以从发布页下载完整包，解压到新文件夹再启动，设置会照旧。"));
+        page = box.addButton(QObject::tr("打开发布页"), QMessageBox::ActionRole);
+    }
+    box.exec();
+    if (page && box.clickedButton() == page) QDesktopServices::openUrl(releasePage);
 }
 
 UpdateSettingsWidget::UpdateSettingsWidget(UpdateClient& client, QWidget* parent)

@@ -306,7 +306,7 @@ void UpdateClient::ScheduleAutomaticCheck(int delayMs) {
 QUrl UpdateClient::ReleasePage() const {
     if (loopback_) return apiRoot_;
     return configurationError_.isEmpty()
-        ? QUrl(QStringLiteral("https://github.com/%1/%2/releases/latest").arg(releaseOwner_, releaseRepository_)) : QUrl{};
+        ? QUrl(QString::fromStdString(Update::ReleasePageUrl(releaseOwner_.toStdString(), releaseRepository_.toStdString()))) : QUrl{};
 }
 QUrl UpdateClient::CheckEndpoint() const { return Endpoint(Channel()); }
 QUrl UpdateClient::Endpoint(Update::UpdateChannel channel) const {

@@ -9,6 +9,7 @@
 #include <map>
 #include <set>
 #include <Windows.h>
+#include <shellapi.h>
 
 namespace {
 
@@ -16,13 +17,19 @@ using namespace War3Map;
 using namespace War3Map::Update;
 using Json = nlohmann::json;
 bool showResult = false;
-void ShowFailure(std::string_view text) {
+// 新版本没装上时留一条自己下载的路；旧备份没清干净不算，新版本已经在用了。
+void ShowFailure(std::string text, bool offerDownload = false) {
     if (!showResult) return;
+    const auto page = offerDownload ? ReleasePageUrl(BuildInfo::ReleaseOwner, BuildInfo::ReleaseRepository) : std::string{};
+    if (!page.empty()) text += "\n\n要打开发布页下载完整包吗？解压到新文件夹再启动，设置会照旧。";
     const auto size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
     if (size <= 0) return;
     std::wstring message(static_cast<std::size_t>(size), L'\0');
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), message.data(), size)) return;
-    MessageBoxW(nullptr, message.c_str(), L"Audastra 更新未完成", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    const auto answer = MessageBoxW(nullptr, message.c_str(), L"Audastra 更新未完成",
+        (page.empty() ? MB_OK : MB_OKCANCEL) | MB_ICONWARNING | MB_SETFOREGROUND);
+    if (page.empty() || answer != IDOK) return;
+    ShellExecuteW(nullptr, L"open", std::wstring(page.begin(), page.end()).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 std::string Utf8(std::wstring_view value) { return IO::PathUtf8(std::filesystem::path(value)); }
 template<typename T>
@@ -41,7 +48,7 @@ int Errors(const Result<T>& result) {
     std::cout << Json{{"installed", false}, {"diagnostics", std::move(diagnostics)}}.dump() << '\n';
     std::string message;
     for (const auto& diagnostic : result.diagnostics) message += diagnostic.code + ": " + diagnostic.message + "\n";
-    ShowFailure(message + "\n请保留更新回执。若当前目录不可写，可将程序移到可写目录，或由你选择以管理员身份运行更新程序。");
+    ShowFailure(message + "\n请保留更新回执。若当前目录不可写，可将程序移到可写目录，或由你选择以管理员身份运行更新程序。", true);
     return 1;
 }
 int Emit(const Result<UpdateInstallReceipt>& result) {
@@ -63,7 +70,7 @@ int Emit(const Result<UpdateInstallReceipt>& result) {
             : receipt.outcome == UpdateInstallOutcome::RollbackPending ? "新版本进程尚未自然退出，或恢复条件仍不齐。请保留事务目录，之后重新恢复。"
             : "安装未完成。";
         ShowFailure(std::string(state) + "\n" + receipt.reasonCode + ": " + receipt.reason
-            + "\n\n回执：" + IO::PathUtf8(receipt.transactionDirectory / L"journal.json"));
+            + "\n\n回执：" + IO::PathUtf8(receipt.transactionDirectory / L"journal.json"), true);
     }
     return receipt.outcome == UpdateInstallOutcome::Committed ? 0 : receipt.outcome == UpdateInstallOutcome::RollbackPending ? 2 : 1;
 }

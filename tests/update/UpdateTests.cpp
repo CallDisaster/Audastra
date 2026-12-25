@@ -324,6 +324,8 @@ void JsonAndManifestTests(const Signer& signer) {
     const auto beta = signer.Verify(Manifest("0.3.0-beta.2", {File("bin/app.exe", "new")}).dump());
     Check(beta.Succeeded() && !CheckUpdate(*beta.value, "0.2.0").value->updateAvailable
         && CheckUpdate(*beta.value, "0.2.0", UpdateChannel::Beta).value->updateAvailable, "channel prerelease boundary");
+    Check(ReleasePageUrl("owner", "repository") == "https://github.com/owner/repository/releases/latest"
+        && ReleasePageUrl("", "repository").empty() && ReleasePageUrl("owner", "").empty(), "release page address");
     for (const auto* path : {"../evil", "/absolute", "C:/escape", "C:escape", "//server/share", "bin\\x.exe", "bin/a:stream",
             "bin//a", "bin/./a", "bin/../a", "bin/NUL.txt", "COM1", "CON .txt", "aux", "bin/a.", "bin/a ", "bin/conout$"})
         Check(!ValidateUpdateRelativePath(path).Succeeded(), "unsafe signed path rejected");

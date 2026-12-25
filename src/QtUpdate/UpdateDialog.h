@@ -54,6 +54,9 @@ private:
     QPushButton* close_ = nullptr;
 };
 
+// 更新装不上时说明原因，并留一条自己下载完整包的路。
+void ShowInstallFailure(const QString& title, const QString& error, const QUrl& releasePage, QWidget* parent);
+
 // root可通过AgentSettingsDialog::AddApplicationPage接入；不会在构造时请求网络。
 class UpdateSettingsWidget final : public QWidget {
     Q_OBJECT

@@ -73,6 +73,8 @@ struct UpdateCheckResult {
 [[nodiscard]] Result<UpdateCheckResult> CheckUpdate(
     const VerifiedUpdateManifest& manifest, std::string_view currentVersion,
     UpdateChannel channel = UpdateChannel::Stable);
+// 最新正式版的公开发布页，更新装不上时作者从那里下载完整包；没有配置发布仓库时为空。
+[[nodiscard]] std::string ReleasePageUrl(std::string_view owner, std::string_view repository);
 
 // 只接受明确的ASCII程序文件相对路径，返回原文；不接受Win32别名或隐式规范化。
 [[nodiscard]] Result<std::string> ValidateUpdateRelativePath(std::string_view path);

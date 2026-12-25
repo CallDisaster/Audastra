@@ -178,4 +178,9 @@ Result<UpdateCheckResult> CheckUpdate(const VerifiedUpdateManifest& verified, st
     return Result<UpdateCheckResult>::Success(std::move(result));
 }
 
+std::string ReleasePageUrl(std::string_view owner, std::string_view repository) {
+    if (owner.empty() || repository.empty()) return {};
+    return "https://github.com/" + std::string(owner) + '/' + std::string(repository) + "/releases/latest";
+}
+
 } // namespace War3Map::Update

@@ -122,7 +122,7 @@ target_compile_definitions(audastra-lua-api-probe-map PRIVATE NOMINMAX UNICODE _
 target_compile_options(audastra-lua-api-probe-map PRIVATE /W4 /permissive- /utf-8)
 add_subdirectory(src/Cli)
 add_executable(audastra-updater src/Updater/Main.cpp)
-target_link_libraries(audastra-updater PRIVATE War3MapEditor::Core audastra-json user32)
+target_link_libraries(audastra-updater PRIVATE War3MapEditor::Core audastra-json shell32 user32)
 target_compile_definitions(audastra-updater PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 target_compile_options(audastra-updater PRIVATE /W4 /permissive- /utf-8)
 # 便携包根目录的 Audastra.exe：只启动 bin 下的编辑器；静态运行库，根目录不需要任何 DLL。

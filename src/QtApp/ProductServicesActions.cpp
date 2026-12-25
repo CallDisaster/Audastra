@@ -336,8 +336,11 @@ void MainWindow::BeginProductUpdate(const War3Map::QtUpdate::PreparedUpdate& pre
         auto* worker = productWorker_;
         productWorker_ = nullptr;
         worker->deleteLater();
-        if (!launchData->error.isEmpty()) { QMessageBox::warning(this, tr("无法安装更新"), launchData->error); return; }
-        productUpdateExit_ = [this, launchData, prepared] {
+        const auto failed = [this](const QString& title, const QString& error) {
+            War3Map::QtUpdate::ShowInstallFailure(title, error, updateClient_->ReleasePage(), this);
+        };
+        if (!launchData->error.isEmpty()) { failed(tr("无法安装更新"), launchData->error); return; }
+        productUpdateExit_ = [this, launchData, prepared, failed] {
             QString error;
             // 此时关闭门禁已再次检查所有未保存编辑；启动失败则保持窗口打开。
             if (!updateClient_->Prepared() || *updateClient_->Prepared() != prepared
@@ -349,7 +352,7 @@ void MainWindow::BeginProductUpdate(const War3Map::QtUpdate::PreparedUpdate& pre
                 native(launchData->directory->filePath(QStringLiteral("updater-result.json"))),
                 native(launchData->directory->filePath(QStringLiteral("updater-error.log")))});
             if (!started.Succeeded()) {
-                QMessageBox::warning(this, tr("无法启动更新程序"), DiagnosticText(started.diagnostics)); return false;
+                failed(tr("无法启动更新程序"), DiagnosticText(started.diagnostics)); return false;
             }
             launchData->directory->setAutoRemove(false);
             if (!updateClient_->RetainPreparedForInstaller(prepared, &error)) {
