@@ -1,6 +1,7 @@
 #include "ObjectModelListCommand.h"
 
 #include "War3MapCore/Game/GameDataSource.h"
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
 #include "War3MapCore/Resources/ImportTable.h"
@@ -187,14 +188,14 @@ std::string Cell(std::string_view value) {
 
 bool WriteNew(const std::filesystem::path& path, std::string_view contents) {
     if (std::filesystem::exists(path)) {
-        std::cerr << "Object.ModelList: OUTPUT_EXISTS: " << path.string() << '\n';
+        std::cerr << "Object.ModelList: OUTPUT_EXISTS: " << War3Map::IO::PathUtf8(path) << '\n';
         return false;
     }
     std::ofstream out(path, std::ios::binary);
     out.write(contents.data(), static_cast<std::streamsize>(contents.size()));
     out.flush();
     if (out) return true;
-    std::cerr << "Object.ModelList: OUTPUT_WRITE_FAILED: " << path.string() << '\n';
+    std::cerr << "Object.ModelList: OUTPUT_WRITE_FAILED: " << War3Map::IO::PathUtf8(path) << '\n';
     return false;
 }
 
@@ -371,8 +372,8 @@ int RunObjectModelList(const std::filesystem::path& gameRoot, const std::filesys
         << " source_rows=" << sourceRows << " catalog_paths=" << catalogPaths
         << " field_values=" << fieldValues << " paths=" << candidates.size() << " readable=" << readable
         << " missing=" << missingCount << " invalid=" << invalid.size() << " portraits=" << portraitPaths
-        << " list=" << outputList.string() << " missing_tsv=" << missingPath.string()
-        << " fields_tsv=" << fieldPath.string() << '\n';
+        << " list=" << War3Map::IO::PathUtf8(outputList) << " missing_tsv=" << War3Map::IO::PathUtf8(missingPath)
+        << " fields_tsv=" << War3Map::IO::PathUtf8(fieldPath) << '\n';
     constexpr std::array types{ObjectType::Unit, ObjectType::Ability, ObjectType::Item, ObjectType::Buff,
         ObjectType::Upgrade, ObjectType::Doodad, ObjectType::Destructable};
     for (const auto type : types) {

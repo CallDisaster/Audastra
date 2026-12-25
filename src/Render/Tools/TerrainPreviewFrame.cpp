@@ -1,5 +1,6 @@
 #include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/MapData/TerrainPathingResources.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
@@ -223,7 +224,7 @@ std::vector<std::unique_ptr<GameArchiveLease>> LockGameArchives(const fs::path& 
     std::map<std::string, fs::path, std::less<>> paths;
     std::error_code error;
     for (fs::directory_iterator at(root, error), end; !error && at != end; at.increment(error)) {
-        auto name = at->path().filename().string();
+        auto name = War3Map::IO::PathUtf8(at->path().filename());
         std::transform(name.begin(), name.end(), name.begin(), [](unsigned char character) {
             return static_cast<char>(std::tolower(character));
         });

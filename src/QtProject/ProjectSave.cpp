@@ -1,6 +1,7 @@
 #include "EditorProject.h"
 #include "ProjectSaveJob.h"
 #include "ProjectDocumentHistory.h"
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Parallel.h"
@@ -127,7 +128,7 @@ Result<std::unique_ptr<ProjectSaveJob>> EditorProject::PrepareProjectSave(
                 baseline.archiveMemberPresent = archiveSession_ && archiveSession_->HasMember(baseline.member);
                 if (!baseline.archiveMemberPresent && directorySnapshot_) {
                     for (const auto& file : directorySnapshot_->Snapshot().files) {
-                        const auto relative = file.relativePath.generic_string();
+                        const auto relative = IO::GenericPathUtf8(file.relativePath);
                         if (relative != baseline.member && relative != "map/" + baseline.member) continue;
                         if (baseline.directoryMember) return fail(tr("克隆来源存在多个 native 基线"));
                         baseline.directoryMember = relative;

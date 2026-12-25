@@ -1,3 +1,4 @@
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Jass/JassChecker.h"
 
 #include "JassCheckContext.h"
@@ -282,7 +283,7 @@ JassCheckResult CheckJass(std::span<const JassSource> sources, const JassCheckOp
             auto tokens = LexJassBounded(sources[i].text, {}, options.maxTokens - budget.Tokens(), &budget);
             if (!tokens.Succeeded()) {
                 for (auto& diagnostic : tokens.diagnostics) {
-                    if (diagnostic.origin) diagnostic.origin->source = sources[i].name;
+                    if (diagnostic.origin) diagnostic.origin->source = IO::PathFromUtf8(sources[i].name);
                 }
                 budget.RejectLexical(std::move(tokens.diagnostics));
             }
@@ -393,13 +394,13 @@ JassCheckResult CheckJass(std::span<const JassSource> sources, const JassCheckOp
                 context.DisplayLocation(static_cast<std::uint32_t>(item.file), item.line) + ": " + item.issue.message, std::nullopt};
             bool exactOrigin = false;
             if (sourceLine == item.line) {
-                diagnostic.origin = OriginSpan{context.files[item.file], lineStart, lineEnd - lineStart, {}};
+                diagnostic.origin = OriginSpan{IO::PathFromUtf8(context.files[item.file]), lineStart, lineEnd - lineStart, {}};
                 if (item.issue.byteSpan) {
                     const auto [offset, length] = *item.issue.byteSpan;
                     // 跨行字面量/表达式的诊断行可位于运算符处；范围仍是实际AST，不能限定为整行内。
                     if (offset > text.size() || length > text.size() - offset)
                         budget.Fail(CheckFailure::InvalidTree);
-                    diagnostic.origin = OriginSpan{context.files[item.file], offset, length, {}};
+                    diagnostic.origin = OriginSpan{IO::PathFromUtf8(context.files[item.file]), offset, length, {}};
                     exactOrigin = true;
                 }
                 auto end = std::min(lineEnd, lineStart + std::min<std::size_t>(512, text.size() - lineStart));

@@ -259,7 +259,7 @@ MapTestCopySweep SweepMapTestCopies(const std::filesystem::path& directory, std:
         for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec))
             if (it->path().extension() == kExtension && registrations.size() < kMaximumRegistrations) registrations.push_back(it->path());
         for (const auto& path : registrations) {
-            const auto run = path.stem().string();
+            const auto run = IO::PathUtf8(path.stem());
             if (!ValidRun(run)) continue;
             const auto bytes = IO::ReadFileBytes(path, kMaximumBytes);
             if (!bytes.Succeeded()) continue;

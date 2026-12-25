@@ -34,7 +34,9 @@ bool Code(const Status& result, std::string_view code) {
     return false;
 }
 struct Fixture {
-    std::filesystem::path root = std::filesystem::temp_directory_path() / ("forge-map-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    // 目录名里有系统编码没有的字：整份测试都不许因此抛异常。
+    std::filesystem::path root = std::filesystem::temp_directory_path() / (L"forge-map-test \xD55C\xAE00 "
+        + std::to_wstring(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::path source = root / "author.w3x", game = root / "game";
     std::string sha;
     Fixture() {

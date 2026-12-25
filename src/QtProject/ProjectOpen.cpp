@@ -1,6 +1,7 @@
 #include "ProjectOpen.h"
 #include "ProjectFileIO.h"
 #include "ProjectDocumentHistory.h"
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/MapDocument.h"
@@ -201,7 +202,7 @@ Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(const std::files
             // 目录工程仅接受明确的根成员或 map/成员；多个候选不能猜测来源。
             const std::string rootName(ObjectData::NativeFileName(type));
             for (const auto& file : workspace->Snapshot().files) {
-                const auto relative = file.relativePath.generic_string();
+                const auto relative = IO::GenericPathUtf8(file.relativePath);
                 if (relative != rootName && relative != "map/" + rootName) continue;
                 if (originalBytes) return fail(QObject::tr("工程克隆来源存在多个 native 基线"));
                 const auto original = ReadProjectFileBytes(root / "baseline/workspace" / file.relativePath);

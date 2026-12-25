@@ -1,3 +1,4 @@
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Render/WorldModelScene.h"
 #include "War3MapCore/Render/ModelGameLimits.h"
 #include "War3RenderCore/MaterialTextures.h"
@@ -281,7 +282,7 @@ private:
             if (origins.size() > listedGeosets) message += "其余字段位置保留在只读来源档案。";
             message += "原字节未修改；不是原版兼容或保存资格。";
             std::optional<OriginSpan> origin;
-            if (!origins.empty()) origin = OriginSpan{path, origins[0].matrixGroupsCountOffset, 4, {}};
+            if (!origins.empty()) origin = OriginSpan{IO::PathFromUtf8(path), origins[0].matrixGroupsCountOffset, 4, {}};
             scene_.warnings.push_back({DiagnosticSeverity::Warning, std::string(kSubsystem),
                 "WORLD_MODEL_RIGID_STATIC_PREVIEW", std::move(message), std::move(origin)});
         }
@@ -589,7 +590,7 @@ private:
                             });
                         if (!duplicate && warning.code != "MDX_RIGID_STATIC_PREVIEW") {
                             auto origin = warning.origin;
-                            if (origin) origin->source = request.modelPath;
+                            if (origin) origin->source = IO::PathFromUtf8(request.modelPath);
                             scene_.warnings.push_back({DiagnosticSeverity::Warning,
                                 std::string(kSubsystem), warning.code, message, std::move(origin)});
                         }
@@ -650,7 +651,7 @@ private:
                             "ANIMATION_REACHABLE_TEXTURE_UNAVAILABLE",request.modelPath+" material="+std::to_string(layout.materialIndex)+
                             " layer="+std::to_string(layout.layerIndex)+" TEXS="+std::to_string(textureId)+
                             " 真实可达贴图未能常驻："+ModelTexturePath(texture,request)+"；保留未贴图状态，不能签收动态资源完整显示。",
-                            OriginSpan{request.modelPath,source.textureSourceByteOffset,4,{}}});
+                            OriginSpan{IO::PathFromUtf8(request.modelPath),source.textureSourceByteOffset,4,{}}});
                     }
                 }
             }

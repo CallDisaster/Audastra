@@ -1,6 +1,7 @@
 #include "WorldLightingProvider.h"
 
 #include "War3MapCore/Feedback/RunLog.h"
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Plugins/InstalledPluginPackages.h"
 #include "War3MapCore/Plugins/PluginState.h"
@@ -237,7 +238,7 @@ std::unique_ptr<WorldLightingProvider> WorldLightingProvider::Load(const Plugins
             if (const auto record = ReadCrashRecord(host.crashMarkerDirectory, package.id)) crashes = record->count;
     }
     if (skipped) {
-        const auto dll = entry.dll.path.filename().string();
+        const auto dll = IO::PathUtf8(entry.dll.path.filename());
         error = crashes >= 2
             ? "编辑器已连续 " + std::to_string(crashes) + " 次运行崩在 " + dll + " 里（插件“" + package.id
                 + "”的视口光照提供者），不再载入它；装了新版的插件后会再试"

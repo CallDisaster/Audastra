@@ -36,7 +36,7 @@ struct Transaction {
 };
 
 std::string LowerGenericPath(const std::filesystem::path& path) {
-    auto value = path.generic_string();
+    auto value = IO::GenericPathUtf8(path);
     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char character) {
         return static_cast<char>(std::tolower(character));
     });
@@ -146,7 +146,7 @@ Result<std::filesystem::path> FinalWindowsPath(
             "Transaction",
             "PATH_HANDLE_OPEN_FAILED",
             "Unable to open a final-path handle (" +
-                std::to_string(GetLastError()) + "): " + existingPath.string());
+                std::to_string(GetLastError()) + "): " + IO::PathUtf8(existingPath));
     }
 
     const DWORD required = GetFinalPathNameByHandleW(
@@ -155,7 +155,7 @@ Result<std::filesystem::path> FinalWindowsPath(
         return Result<std::filesystem::path>::Failure(
             "Transaction",
             "PATH_FINAL_RESOLUTION_FAILED",
-            "Unable to resolve final Windows path: " + existingPath.string());
+            "Unable to resolve final Windows path: " + IO::PathUtf8(existingPath));
     }
     std::wstring buffer(static_cast<std::size_t>(required), L'\0');
     const DWORD written = GetFinalPathNameByHandleW(
@@ -164,7 +164,7 @@ Result<std::filesystem::path> FinalWindowsPath(
         return Result<std::filesystem::path>::Failure(
             "Transaction",
             "PATH_FINAL_RESOLUTION_FAILED",
-            "Unable to read final Windows path: " + existingPath.string());
+            "Unable to read final Windows path: " + IO::PathUtf8(existingPath));
     }
     buffer.resize(written);
     constexpr std::wstring_view uncPrefix = L"\\\\?\\UNC\\";
@@ -249,19 +249,19 @@ Status WriteBytes(
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
     if (!output) {
         return Status::Failure(
-            "Transaction", "CANDIDATE_WRITE_FAILED", "Unable to create candidate file: " + path.string());
+            "Transaction", "CANDIDATE_WRITE_FAILED", "Unable to create candidate file: " + IO::PathUtf8(path));
     }
     output.write(
         reinterpret_cast<const char*>(bytes.data()),
         static_cast<std::streamsize>(bytes.size()));
     if (!output) {
         return Status::Failure(
-            "Transaction", "CANDIDATE_WRITE_FAILED", "Unable to write candidate file: " + path.string());
+            "Transaction", "CANDIDATE_WRITE_FAILED", "Unable to write candidate file: " + IO::PathUtf8(path));
     }
     output.close();
     if (!output) {
         return Status::Failure(
-            "Transaction", "CANDIDATE_WRITE_FAILED", "Unable to close candidate file: " + path.string());
+            "Transaction", "CANDIDATE_WRITE_FAILED", "Unable to close candidate file: " + IO::PathUtf8(path));
     }
     return Status::Ok();
 }
@@ -329,7 +329,7 @@ public:
                     "Transaction",
                     "PATCH_MEMBER_DOMAIN_MISMATCH",
                     "Validated patch attempted to modify a member outside its format domain: " +
-                        patch.relativePath.string());
+                        IO::PathUtf8(patch.relativePath));
             }
             const auto* source = FindFile(workspace.Snapshot(), patch.relativePath);
             if (source == nullptr) {
@@ -337,7 +337,7 @@ public:
                     "Transaction",
                     "PATCH_SOURCE_MISSING",
                     "Foundation patches may only replace an existing workspace file: " +
-                        patch.relativePath.string());
+                        IO::PathUtf8(patch.relativePath));
             }
             if (patch.expectedSourceSha256.size() != 64 ||
                 patch.expectedSourceSha256 != source->sha256) {
@@ -345,7 +345,7 @@ public:
                     "Transaction",
                     "PATCH_SOURCE_IDENTITY_MISMATCH",
                     "Validated patch was not produced from the current source member: " +
-                        patch.relativePath.string());
+                        IO::PathUtf8(patch.relativePath));
             }
             const auto previous = transaction->overlay.find(patch.relativePath);
             if (previous != transaction->overlay.end() && previous->second.kind != kind
@@ -847,7 +847,7 @@ Status EditorSession::CommitCandidate(
                     "Transaction",
                     "CANDIDATE_COPY_IDENTITY_MISMATCH",
                     "A copied source member did not match the opened revision: " +
-                        file.relativePath.string());
+                        IO::PathUtf8(file.relativePath));
             }
         }
 
@@ -868,7 +868,7 @@ Status EditorSession::CommitCandidate(
                     "Transaction",
                     "CANDIDATE_OVERLAY_IDENTITY_MISMATCH",
                     "A serialized overlay failed its post-write SHA-256 check: " +
-                        relativePath.string());
+                        IO::PathUtf8(relativePath));
             }
         }
 

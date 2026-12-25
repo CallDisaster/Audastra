@@ -155,6 +155,8 @@ struct WorkspaceFixture {
         const auto pair = Trigger::WtgWctCodec{}.Serialize(*empty.value, *catalog.value); Need(pair.Succeeded(), "workspace WTG/WCT pair");
         Write(root / "source/map/war3map.wtg", pair.value->wtg); Write(root / "source/map/war3map.wct", pair.value->wct);
         Write(root / "source/map/war3map.w3i", MapDataFixtures::FullMapSettingsV25().bytes);
+        // 系统编码里没有的字：以前一数成员名就抛异常，区域、镜头都改不了。
+        Write(root / L"source/map/\xD55C\xAE00 \xD83D\xDE00.txt", "note");
         auto opened = McpWorkspace::Open(root / "source", ui); Need(opened.Succeeded(), "open actual standalone workspace"); workspace = std::move(*opened.value);
     }
     ~WorkspaceFixture() { workspace.reset(); std::error_code error; std::filesystem::remove_all(root, error); }

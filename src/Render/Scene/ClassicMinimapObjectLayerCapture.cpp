@@ -1,3 +1,4 @@
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Render/ClassicMinimapObjectLayer.h"
 
 #include "War3MapCore/Game/GameDataSource.h"
@@ -108,7 +109,7 @@ struct Context {
                 ? Resources::ResourceReadOrigin::SessionOwned : Resources::ResourceReadOrigin::MapArchive;
             provenance.containerIdentity = container; provenance.memberPath = path;
             provenance.sourceContext = dependency.winner.layer == Resources::ResourceLayer::Game
-                ? gameRoot.generic_string() : source.SourceSha256();
+                ? IO::GenericPathUtf8(gameRoot) : source.SourceSha256();
             dependency.winner.readProvenance = std::make_shared<const Resources::ResourceReadProvenance>(std::move(provenance));
             resource->location = dependency.winner;
         }

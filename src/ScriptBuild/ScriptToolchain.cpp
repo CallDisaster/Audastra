@@ -1,3 +1,4 @@
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Script/ScriptPipeline.h"
 
 #include "ExternalProcess.h"
@@ -704,12 +705,12 @@ PipelineResult CompileMapScript(std::string_view generated, const ToolchainOptio
     result.baseInputs = options.baseInputs;
     std::filesystem::create_directories(options.workDir, error);
     if (error) {
-        Fail(result, "WORKDIR_CREATE", "无法创建编译工作目录：" + options.workDir.string());
+        Fail(result, "WORKDIR_CREATE", "无法创建编译工作目录：" + IO::PathUtf8(options.workDir));
         return result;
     }
     const auto& dir = options.workDir;
     if (!WriteFile(dir / "1_war3map.j", generated)) {
-        Fail(result, "WORKDIR_WRITE", "无法写入工作目录：" + dir.string());
+        Fail(result, "WORKDIR_WRITE", "无法写入工作目录：" + IO::PathUtf8(dir));
         return result;
     }
     std::string script(generated);

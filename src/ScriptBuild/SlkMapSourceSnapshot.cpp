@@ -1,3 +1,4 @@
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Script/SlkMapSourceSnapshot.h"
 #include "War3MapCore/Script/SlkMapMemberProtocol.h"
 
@@ -208,7 +209,7 @@ Result<SlkMapSourceSnapshot> SlkMapSourceSnapshot::Capture(const MapArchiveSessi
         auto result = Result<SlkMapSourceSnapshot>::Success(std::move(output));
         for (const auto& name : result.value->unsupported_) {
             result.diagnostics.push_back({DiagnosticSeverity::Warning, "Script.SlkSources", "SLK_SOURCES_OVERLAY_UNSUPPORTED",
-                "存在尚未物化的地图来源：" + name, OriginSpan{name, 0, 0, result.value->manifestSha256_}});
+                "存在尚未物化的地图来源：" + name, OriginSpan{IO::PathFromUtf8(name), 0, 0, result.value->manifestSha256_}});
         }
         return result;
     } catch (const Rejection& failure) {

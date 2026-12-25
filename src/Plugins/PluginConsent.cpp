@@ -41,9 +41,9 @@ Result<PluginFolderSnapshot> ScanPluginFolder(const std::filesystem::path& root,
     std::uint64_t total = 0;
     std::error_code error;
     std::filesystem::recursive_directory_iterator it(root, std::filesystem::directory_options::none, error), end;
-    if (error) return fail("PLUGIN_FOLDER_READ", "读不了插件目录：" + error.message());
+    if (error) return fail("PLUGIN_FOLDER_READ", "读不了插件目录：" + IO::SystemErrorText(error));
     for (; it != end; it.increment(error)) {
-        if (error) return fail("PLUGIN_FOLDER_READ", "读不了插件目录：" + error.message());
+        if (error) return fail("PLUGIN_FOLDER_READ", "读不了插件目录：" + IO::SystemErrorText(error));
         const auto relative = IO::GenericPathUtf8(it->path().lexically_relative(root));
         std::error_code status;
         const auto type = it->symlink_status(status).type();

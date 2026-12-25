@@ -1,3 +1,4 @@
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Runtime/RuntimeLuaApiInventory.h"
 #include "RuntimeLuaApiPe.h"
 
@@ -380,7 +381,7 @@ std::shared_ptr<const RuntimeApiInventory> CaptureRuntimeLuaApiInventory(const s
         for (const auto& image : images) for (const auto& [address, imported] : image.imports) {
             (void)address;
             for (std::size_t provider = 0; provider < paths.size(); ++provider) {
-                const auto basename = std::filesystem::path(paths[provider]).filename().string();
+                const auto basename = IO::PathUtf8(std::filesystem::path(paths[provider]).filename());
                 if (imported.library == basename) {
                     const auto supplied = images[provider].exports.find(imported.name);
                     Require(supplied != images[provider].exports.end(), "运行库 import 与本机 provider export 不相符");

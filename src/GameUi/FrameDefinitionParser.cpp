@@ -1,5 +1,6 @@
 #include "War3MapCore/GameUi/FrameDefinition.h"
 
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Text/TextUtil.h"
 
 #include <array>
@@ -194,7 +195,7 @@ private:
         const std::string& message) const {
         return Diagnostic{severity, kSubsystem, code,
             path_ + " 第 " + std::to_string(line) + " 行：" + message,
-            OriginSpan{path_, offset, 0, {}}};
+            OriginSpan{IO::PathFromUtf8(path_), offset, 0, {}}};
     }
 
     void Report(DiagnosticSeverity severity, const char* code, const Token& token, const std::string& message) {

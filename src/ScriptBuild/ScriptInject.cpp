@@ -1,3 +1,4 @@
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Script/ScriptPipeline.h"
 #include "War3MapCore/Jass/ScriptTextSource.h"
 #include "War3MapCore/Script/ScriptInjectionSources.h"
@@ -53,7 +54,7 @@ InjectTable ScanInjectTable(const std::vector<std::filesystem::path>& jassDirs, 
         for (const auto& config : configs) {
             const auto text = ReadText(config);
             if (!text) {
-                Warn(diagnostics, "INJECT_CFG_UNREADABLE", "无法读取注入配置：" + config.string());
+                Warn(diagnostics, "INJECT_CFG_UNREADABLE", "无法读取注入配置：" + IO::PathUtf8(config));
                 continue;
             }
             auto file = config;
@@ -74,7 +75,7 @@ InjectTable ScanInjectTable(const std::vector<std::filesystem::path>& jassDirs, 
                     // 重复定义：取修改时间较新的文件（与 YDWE 行为一致），只报告一次。
                     if (modified > found->second.modified) found->second = Candidate{file, modified};
                     if (reported.insert(line).second) {
-                        Warn(diagnostics, "INJECT_DUPLICATE", "注入函数 " + line + " 重复定义，使用 " + found->second.file.string());
+                        Warn(diagnostics, "INJECT_DUPLICATE", "注入函数 " + line + " 重复定义，使用 " + IO::PathUtf8(found->second.file));
                     }
                 }
             }
@@ -108,7 +109,7 @@ std::string InjectCode(std::string script, const InjectTable& table, std::vector
         }
         const auto text = ReadText(file);
         if (!text) {
-            diagnostics.push_back({DiagnosticSeverity::Error, "Script.Inject", "INJECT_FILE_UNREADABLE", "无法读取注入文件：" + file.string(), {}});
+            diagnostics.push_back({DiagnosticSeverity::Error, "Script.Inject", "INJECT_FILE_UNREADABLE", "无法读取注入文件：" + IO::PathUtf8(file), {}});
             continue;
         }
         if (sourceSha256) {

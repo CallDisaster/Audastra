@@ -1,3 +1,4 @@
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Script/SlkTemplateSession.h"
 
 #include <algorithm>
@@ -228,7 +229,7 @@ void DefaultCoverage(const SlkSessionObject& object, const Objects& defaults, bo
 }
 Diagnostic DiagnosticFor(const Rejection& failure, const SlkSessionBindings& bindings) {
     return {DiagnosticSeverity::Error, "Script.SlkSession", failure.code, failure.message,
-        OriginSpan{failure.path.empty() ? "slk-session" : failure.path, 0, 0, bindings.candidateSha256}};
+        OriginSpan{IO::PathFromUtf8(failure.path.empty() ? "slk-session" : failure.path), 0, 0, bindings.candidateSha256}};
 }
 } // namespace
 

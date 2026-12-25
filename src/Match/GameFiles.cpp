@@ -1,5 +1,6 @@
 #include "GameFiles.h"
 
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/ScriptLimits.h"
 #include "War3MapCore/Text/TextUtil.h"
 
@@ -15,7 +16,7 @@ using Found = Result<std::optional<std::string>>;
 Found ReadLoose(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
     std::string text{std::istreambuf_iterator<char>(file), {}};
-    if (!file) return Found::Failure("Map.Match", "MATCH_GAME_FILE", "游戏目录里的 " + path.filename().string() + " 读不出来。");
+    if (!file) return Found::Failure("Map.Match", "MATCH_GAME_FILE", "游戏目录里的 " + IO::PathUtf8(path.filename()) + " 读不出来。");
     return Found::Success(std::move(text));
 }
 } // namespace

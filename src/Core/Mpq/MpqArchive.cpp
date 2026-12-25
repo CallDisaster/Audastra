@@ -1,3 +1,4 @@
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/ProjectSaveControl.h"
 
@@ -441,7 +442,7 @@ Result<MpqArchive> MpqArchive::OpenReadOnly(const std::filesystem::path& archive
         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (handle == INVALID_HANDLE_VALUE) {
         return Result<MpqArchive>::Failure(
-            "Mpq", "OPEN_FAILED", "cannot open archive: " + archivePath.string());
+            "Mpq", "OPEN_FAILED", "cannot open archive: " + IO::PathUtf8(archivePath));
     }
     auto result = OpenReadOnlyHandle(handle, archivePath);
     CloseHandle(handle);
@@ -1309,7 +1310,7 @@ Status MpqArchive::ExtractTo(
     std::filesystem::create_directories(outDir, ec);
     if (ec) {
         return Status::Failure("Mpq", "EXTRACT_MKDIR_FAILED",
-                               "cannot create output directory: " + ec.message());
+                               "cannot create output directory: " + IO::SystemErrorText(ec));
     }
     for (const std::string& name : names) {
         const BlockEntry* block = impl_->FindBlock(name);
@@ -1335,7 +1336,7 @@ Status MpqArchive::ExtractTo(
         if (!out) {
             status.diagnostics.push_back(Diagnostic{
                 DiagnosticSeverity::Warning, "Mpq", "EXTRACT_WRITE_FAILED",
-                "cannot write extracted file: " + outPath.string()});
+                "cannot write extracted file: " + IO::PathUtf8(outPath)});
             continue;
         }
         out.write(reinterpret_cast<const char*>(data.value->data()),

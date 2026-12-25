@@ -36,7 +36,7 @@ Result<WorkspaceSnapshot> Scan(const std::filesystem::path& requestedRoot, const
         return Result<WorkspaceSnapshot>::Failure(
             "Workspace",
             "WORKSPACE_NOT_DIRECTORY",
-            "Workspace root is not an accessible directory: " + requestedRoot.string());
+            "Workspace root is not an accessible directory: " + IO::PathUtf8(requestedRoot));
     }
 
     WorkspaceSnapshot snapshot;
@@ -51,7 +51,7 @@ Result<WorkspaceSnapshot> Scan(const std::filesystem::path& requestedRoot, const
         return Result<WorkspaceSnapshot>::Failure(
             "Workspace",
             "WORKSPACE_ENUMERATION_FAILED",
-            "Unable to enumerate workspace: " + error.message());
+            "Unable to enumerate workspace: " + IO::SystemErrorText(error));
     }
 
     // 先按枚举顺序列出文件，再并行散列；失败按原来的逐个顺序判定（先到的文件、先散列后大小再时间）。
@@ -70,7 +70,7 @@ Result<WorkspaceSnapshot> Scan(const std::filesystem::path& requestedRoot, const
             stopped.emplace(Result<WorkspaceSnapshot>::Failure(
                 "Workspace",
                 "WORKSPACE_ENUMERATION_FAILED",
-                "Unable to enumerate workspace: " + error.message()));
+                "Unable to enumerate workspace: " + IO::SystemErrorText(error)));
             break;
         }
 
@@ -85,7 +85,7 @@ Result<WorkspaceSnapshot> Scan(const std::filesystem::path& requestedRoot, const
             stopped.emplace(Result<WorkspaceSnapshot>::Failure(
                 "Workspace",
                 "WORKSPACE_SYMLINK_REJECTED",
-                "Workspace contains a symbolic link or junction: " + relative.string()));
+                "Workspace contains a symbolic link or junction: " + IO::PathUtf8(relative)));
             break;
         }
         if (!iterator->is_regular_file(error)) {
@@ -95,7 +95,7 @@ Result<WorkspaceSnapshot> Scan(const std::filesystem::path& requestedRoot, const
             stopped.emplace(Result<WorkspaceSnapshot>::Failure(
                 "Workspace",
                 "WORKSPACE_FILE_STATUS_FAILED",
-                "Unable to read workspace entry status: " + relative.string()));
+                "Unable to read workspace entry status: " + IO::PathUtf8(relative)));
             break;
         }
 
@@ -135,13 +135,13 @@ Result<WorkspaceSnapshot> Scan(const std::filesystem::path& requestedRoot, const
             return Result<WorkspaceSnapshot>::Failure(
                 "Workspace",
                 "WORKSPACE_FILE_SIZE_FAILED",
-                "Unable to read file size: " + entry.file.relativePath.string());
+                "Unable to read file size: " + IO::PathUtf8(entry.file.relativePath));
         }
         if (entry.timeFailed) {
             return Result<WorkspaceSnapshot>::Failure(
                 "Workspace",
                 "WORKSPACE_FILE_TIME_FAILED",
-                "Unable to read file timestamp: " + entry.file.relativePath.string());
+                "Unable to read file timestamp: " + IO::PathUtf8(entry.file.relativePath));
         }
         entry.file.sha256 = std::move(*entry.hash->value);
         snapshot.files.push_back(std::move(entry.file));
@@ -233,7 +233,7 @@ Result<MpqWorkspace> MpqWorkspace::OpenReadOnly(
         return Result<MpqWorkspace>::Failure(
             "Workspace",
             "MPQ_NOT_FOUND",
-            "MPQ workspace does not exist: " + archive.string());
+            "MPQ workspace does not exist: " + IO::PathUtf8(archive));
     }
     // 允许事务以 rename 替换路径，但后续读取必须再确认路径仍指向原文件对象。
     state->lease = CreateFileW(state->path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,

@@ -22,7 +22,7 @@ Result<Services::TriggerCodeIdentityContext> McpWorkspace::CodeIdentityContext()
     auto references = AuxiliaryReferences(); context.completeScriptSources = references.completeTriggerSource;
     context.opaqueScriptSources = references.opaqueScriptSources;
     if (mapDataSource_) for (const auto& file : mapDataSource_->Snapshot().files)
-        if (file.relativePath.generic_string() == "war3map.lua") context.target = Services::TriggerCodeScriptTarget::Lua;
+        if (IO::GenericPathUtf8(file.relativePath) == "war3map.lua") context.target = Services::TriggerCodeScriptTarget::Lua;
     const auto epoch = toolEpoch_;
     context.verify = [this, epoch, owner = *objects.value] {
         (void)owner;
@@ -39,12 +39,12 @@ template<class T, class U> Result<T> Failed(const U& source) { return {{}, sourc
 Services::AuxiliaryReferenceContext McpWorkspace::AuxiliaryReferences() const {
     Services::AuxiliaryReferenceContext refs{&VisibleDocument(), true, {}};
     if (mapDataSource_) for (const auto& file : mapDataSource_->Snapshot().files)
-        Services::ObserveAuxiliaryScriptSource(refs, file.relativePath.generic_string(), true);
+        Services::ObserveAuxiliaryScriptSource(refs, IO::GenericPathUtf8(file.relativePath), true);
     else refs.opaqueScriptSources.push_back("地图数据来源尚未捕获");
     refs.readScript = [this](const std::string& name) -> Result<std::vector<std::byte>> {
         if (!mapDataSource_) return Result<std::vector<std::byte>>::Failure("MapData.Auxiliary", "AUX_SCRIPT_REFERENCES_UNKNOWN", "目录来源未捕获。");
         const auto& snapshot = mapDataSource_->Snapshot();
-        for (const auto& file : snapshot.files) if (file.relativePath.generic_string() == name) {
+        for (const auto& file : snapshot.files) if (IO::GenericPathUtf8(file.relativePath) == name) {
             auto read = Script::CaptureReadOnlyScriptSource(snapshot.root / file.relativePath, true, kScriptBytes);
             if (!read.Succeeded()) return {{}, read.diagnostics};
             if (read.value->binding.sha256 != file.sha256 || read.value->binding.bytes != file.size) break;

@@ -1,6 +1,7 @@
 #include "LuaScriptSection.h"
 #include "LuaSectionOutput.h"
 
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Plugins/OfficialLua.h"
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
 
@@ -27,7 +28,7 @@ Diagnostic Failure(const LuaSectionSource& source, std::string message) {
     Diagnostic diagnostic{DiagnosticSeverity::Error, "Script.Sections", "PLUGIN_SCRIPT_SECTION_FAILED",
         Plugins::PluginMention(source.pluginId) + "的脚本段“" + source.sectionId + "”没有生成出来：" + std::move(message)
             + "这次不能保存；按插件的设置检查一遍，或者重新解压编辑器。",
-        OriginSpan{source.member, 0, 0, {}}};
+        OriginSpan{IO::PathFromUtf8(source.member), 0, 0, {}}};
     return diagnostic;
 }
 

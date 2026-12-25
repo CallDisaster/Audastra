@@ -36,7 +36,7 @@ bool IsMemberPath(const std::filesystem::path& path, const std::string& memberNa
         });
         return text;
     };
-    const auto normalized = lower(path.generic_string()), member = lower(memberName);
+    const auto normalized = lower(IO::GenericPathUtf8(path)), member = lower(memberName);
     return normalized == member || normalized == "map/" + member;
 }
 }

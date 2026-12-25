@@ -1,4 +1,5 @@
 #include "AnimationInternal.h"
+#include "War3MapCore/IO/PathText.h"
 #include "AnimationParticles.h"
 #include "AnimationPrem.h"
 #include "AnimationPoseWarnings.h"
@@ -926,7 +927,7 @@ Result<std::shared_ptr<const AnimationFrame>> ModelAnimationService::PrepareFram
                             return Status{{Diagnostic{DiagnosticSeverity::Error,"Render.Animation",CodeName(issue.error),
                                 spec.hostKey+" material="+std::to_string(issue.materialIndex)+" layer="+std::to_string(issue.layerIndex)+
                                 " sourceFrame="+std::to_string(issue.sourceFrame)+" TEXS/原值="+std::to_string(issue.sourceValueBits)+
-                                "："+CodeMessage(issue.error),OriginSpan{spec.model.modelPath,issue.sourceByteOffset,4,{}}}}};
+                                "："+CodeMessage(issue.error),OriginSpan{IO::PathFromUtf8(spec.model.modelPath),issue.sourceByteOffset,4,{}}}}};
                         }
                     }
                     return AnimationFailure(CodeName(receipt.error),scene.specs[link.requestIndex].hostKey+"："+CodeMessage(receipt.error));

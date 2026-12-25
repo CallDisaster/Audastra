@@ -1,3 +1,4 @@
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Trigger/UiCallbackActions.h"
 
 #include "War3MapCore/Trigger/TriggerDataText.h"
@@ -184,7 +185,7 @@ UiJassDeclarationScan ScanUiJassRoots(std::span<const std::filesystem::path> roo
             std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             if (extension == ".j") paths.push_back(it->path());
         }
-        if (error) { stop("ui.callback.scan-failed", "读取函数库 J 目录失败：" + error.message(), root); return scan; }
+        if (error) { stop("ui.callback.scan-failed", "读取函数库 J 目录失败：" + IO::SystemErrorText(error), root); return scan; }
         std::sort(paths.begin(), paths.end());
         for (const auto& path : paths) {
             if (!seen.insert(path.lexically_normal()).second) continue;

@@ -1,3 +1,4 @@
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Script/ClassicLuaEntryPipeline.h"
 #include "War3MapCore/Script/ClassicLuaCompatibility.h"
 #include "War3MapCore/ScriptLimits.h"
@@ -64,7 +65,7 @@ bool CheckNoPragmas(PipelineResult& result, std::span<const Jass::JassSource> so
             auto tokens = Jass::detail::LexJassBounded(source.text, {}, budget.RemainingTokens(), &budget);
             if (!tokens.Succeeded()) {
                 for (auto& diagnostic : tokens.diagnostics) {
-                    if (diagnostic.origin) diagnostic.origin->source = source.name;
+                    if (diagnostic.origin) diagnostic.origin->source = IO::PathFromUtf8(source.name);
                     result.diagnostics.push_back(std::move(diagnostic));
                 }
                 Fail(result, "CLASSIC_LUA_ENTRY_PRAGMA_CHECK_INCOMPLETE", "最终检查开关核验未完整执行");
@@ -75,7 +76,7 @@ bool CheckNoPragmas(PipelineResult& result, std::span<const Jass::JassSource> so
                 budget.PollOccasionally(token.offset);
                 if (token.kind != Jass::detail::TokenKind::Pragma) continue;
                 Fail(result, "CLASSIC_LUA_ENTRY_PRAGMA_UNSUPPORTED", "经典 Lua 原生入口及基础库不能通过 //# 注释改变最终检查规则");
-                result.diagnostics.back().origin = OriginSpan{source.name, token.offset, token.text.size(), {}};
+                result.diagnostics.back().origin = OriginSpan{IO::PathFromUtf8(source.name), token.offset, token.text.size(), {}};
                 return false;
             }
         }

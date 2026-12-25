@@ -2,6 +2,7 @@
 
 #include "War3MapCore/EditorSession.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/MapDocument.h"
 
 #include <algorithm>
@@ -16,7 +17,7 @@ inline Result<std::vector<BinaryFilePatch>> BindMapDataPatchSources(const MapDoc
     const MapDocument& current, const WorkspaceSnapshot& source, std::span<const MapDataKind> kinds,
     std::string summary) {
     const auto lower = [](const std::filesystem::path& input) {
-        auto value = input.generic_string();
+        auto value = IO::GenericPathUtf8(input);
         std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
             return static_cast<char>(std::tolower(c));
         });

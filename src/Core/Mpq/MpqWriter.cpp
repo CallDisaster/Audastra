@@ -1,3 +1,4 @@
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Mpq/MpqWriter.h"
 
 #include "War3MapCore/Mpq/MpqArchive.h"
@@ -468,7 +469,7 @@ Status WriteMpqArchive(
     if (handle == INVALID_HANDLE_VALUE) {
         return Status::Failure(
             "Mpq", "OUTPUT_CREATE_EXCLUSIVE_FAILED",
-            "output must not exist and must be exclusively creatable: " + outPath.string());
+            "output must not exist and must be exclusively creatable: " + IO::PathUtf8(outPath));
     }
     auto status = WriteMpqArchiveToHandle(handle, files, leadingHeader, sectorShift);
     if (!status.Succeeded()) {

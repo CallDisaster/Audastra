@@ -1,3 +1,4 @@
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Services/AuxiliaryTransaction.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Text/TextUtil.h"
@@ -38,7 +39,7 @@ Result<std::shared_ptr<const MapDocument>> Replay(const MapDocument& original,
     return R::Success(std::make_shared<const MapDocument>(replay.Snapshot()));
 }
 std::string LowerPath(const std::filesystem::path& path) {
-    return Text::LowerAscii(path.generic_string());
+    return Text::LowerAscii(IO::GenericPathUtf8(path));
 }
 bool IsPath(const std::filesystem::path& path, std::string_view member) {
     const auto value = LowerPath(path);
@@ -157,7 +158,7 @@ Result<AuxiliaryPatch> AuxiliaryTransactionSnapshot::Seal(const WorkspaceSnapsho
             if (!sha.Succeeded()) return {{}, sha.diagnostics};
             const auto file = std::find_if(bound.begin(), bound.end(), [&](const auto* value) {
                 const auto index = static_cast<std::size_t>(std::find(bound.begin(), bound.end(), value) - bound.begin());
-                return !matched.contains(index) && Canonical(value->relativePath.generic_string()) == Canonical(input.name)
+                return !matched.contains(index) && Canonical(IO::GenericPathUtf8(value->relativePath)) == Canonical(input.name)
                     && value->size == input.data.size() && value->sha256 == *sha.value;
             });
             if (file == bound.end()) return R::Failure("MapData.AuxiliaryTransaction", "AUX_TRANSACTION_SOURCE_STALE", "地图数据原字节不属于目录快照。");

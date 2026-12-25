@@ -1,3 +1,4 @@
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Services/CodeCheck.h"
 #include "War3MapCore/Jass/VJass.h"
 #include "War3MapCore/Jass/Preprocessor.h"
@@ -92,7 +93,7 @@ void AppendJassDiagnostics(CodeCheckResult& result, const std::vector<Diagnostic
             // K1 的 origin 是原字节范围；不从可能已摘要的显示名称反推身份。
             const auto name = Utf8Path(diagnostic.origin->source);
             auto found = std::find_if(sources.begin(), sources.end(), [&](const auto& source) {
-                return name == source.name || diagnostic.origin->source == std::filesystem::path(source.name);
+                return name == source.name || diagnostic.origin->source == IO::PathFromUtf8(source.name);
             });
             if (found != sources.end()) {
                 output.source = found->name;
@@ -249,7 +250,7 @@ CodeCheckResult CheckCode(const CodeCheckRequest& request, std::stop_token cance
             return result;
         }
         std::size_t total = request.source.text.size() + request.prefix.size() + request.suffix.size();
-        std::set<std::filesystem::path> declarationNames{std::filesystem::path(request.source.name).lexically_normal()};
+        std::set<std::filesystem::path> declarationNames{IO::PathFromUtf8(request.source.name).lexically_normal()};
         for (const auto* collection : {&request.context.declarations, &request.context.includes}) {
             for (const auto& source : *collection) {
                 budget.Poll();
@@ -257,7 +258,7 @@ CodeCheckResult CheckCode(const CodeCheckRequest& request, std::stop_token cance
                     Fail(result, "CODE_CHECK_INPUT_BUDGET", "冻结声明/包含文件无效或累计文本超过预算。");
                     return result;
                 }
-                if (!declarationNames.insert(std::filesystem::path(source.name).lexically_normal()).second) {
+                if (!declarationNames.insert(IO::PathFromUtf8(source.name).lexically_normal()).second) {
                     Fail(result, "CODE_CHECK_SOURCE_AMBIGUOUS", "主正文、冻结声明或包含的来源名重复，不能可靠定位错误。");
                     return result;
                 }

@@ -97,7 +97,7 @@ Result<std::vector<std::byte>> ReadBytes(const std::filesystem::path& path) {
     return Result<std::vector<std::byte>>::Failure("MCP",
         size ? "MCP_SOURCE_SIZE_FAILED" : read ? "MCP_SOURCE_READ_FAILED" : "MCP_SOURCE_OPEN_FAILED",
         (size ? "无法读取地图成员长度：" : read ? "无法完整读取地图成员：" : "无法只读打开地图成员：")
-            + path.string());
+            + IO::PathUtf8(path));
 }
 
 template <typename T>
@@ -115,7 +115,7 @@ Result<T> FailureFrom(const Result<U>& source) {
 }
 
 bool ArchiveExtension(const std::filesystem::path& path) {
-    std::string extension = path.extension().string();
+    std::string extension = IO::PathUtf8(path.extension());
     std::transform(extension.begin(), extension.end(), extension.begin(),
         [](unsigned char character) {
             return static_cast<char>(std::tolower(character));

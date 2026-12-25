@@ -1,3 +1,4 @@
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Services/MapTestService.h"
 
 #include "War3MapCore/Hash.h"
@@ -246,7 +247,7 @@ Result<MapTestLaunchPlan> BuildMapTestLaunchPlan(const MapTestArtifact& artifact
     if (extension != L".w3x" && extension != L".w3m")
         return Fail<MapTestLaunchPlan>("MAP_TEST_FORMAT", "测试副本必须是w3x或w3m地图。");
     // 经典客户端的-loadfile需要短相对路径；每次任务独占，绝不覆盖旧WorldEditTestMap。
-    const auto identity = Sha256Text(workspace.generic_string() + "\n" + artifact.testMapSha256);
+    const auto identity = Sha256Text(IO::GenericPathUtf8(workspace) + "\n" + artifact.testMapSha256);
     if (!identity.Succeeded()) { Result<MapTestLaunchPlan> result; result.diagnostics = identity.diagnostics; return result; }
     const auto folder = artifact.gameFolder.empty() ? identity.value->substr(0, 16) : artifact.gameFolder;
     if (folder.size() != 16 || folder.find_first_not_of("0123456789abcdef") != folder.npos)

@@ -1,3 +1,4 @@
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
 
 #include "War3MapCore/Plugins/PluginManifest.h"
@@ -42,7 +43,7 @@ std::optional<std::string> ReadOne(std::string_view pluginId, const nlohmann::js
     }
     out.code = *code;
     out.message = *message;
-    if (const auto member = text("member")) out.origin = OriginSpan{*member, 0, 0, {}};
+    if (const auto member = text("member")) out.origin = OriginSpan{IO::PathFromUtf8(*member), 0, 0, {}};
     return std::nullopt;
 }
 

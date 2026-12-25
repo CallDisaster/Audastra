@@ -3,6 +3,7 @@
 #include "EditorProject.h"
 #include "ProjectObjectCatalog.h"
 #include "ObjectNames.h"
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Services/PlacementCreation.h"
 #include "War3MapCore/MapDocument.h"
 #include "War3MapCore/MapData/TerrainEditing.h"
@@ -308,7 +309,7 @@ public:
                 origin.sourceId = lni ? "map-effective-lni" : "map-effective-native";
                 origin.sourcePath = std::string(lni ? ObjectData::LniFileName(type_) : ObjectData::NativeFileName(type_));
                 if (modification.origin) {
-                    if (!modification.origin->source.empty()) origin.sourcePath = modification.origin->source.generic_string();
+                    if (!modification.origin->source.empty()) origin.sourcePath = IO::GenericPathUtf8(modification.origin->source);
                     origin.byteOffset = modification.origin->offset;
                     if (!modification.origin->fingerprint.empty()) origin.sourceId += ":" + modification.origin->fingerprint;
                 }

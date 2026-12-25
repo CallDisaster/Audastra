@@ -362,7 +362,7 @@ int RunMapTest(int argc, wchar_t** argv) {
                 && std::filesystem::copy_file(*taken.value, event.screenshot, std::filesystem::copy_options::overwrite_existing, copied);
             if (saved) std::filesystem::remove(*taken.value, ignored);
             if (!saved) shotFailed = true;
-            std::cout << "[" << elapsed() << "s] screenshot=" << (saved ? "true" : "false") << " output=" << event.screenshot.string()
+            std::cout << "[" << elapsed() << "s] screenshot=" << (saved ? "true" : "false") << " output=" << War3Map::IO::PathUtf8(event.screenshot)
                 << (copied ? " copy_error=" + copied.message() : std::string{}) << std::endl;
         }
         if (exitStarted && !inputFailed && exitStep < exitPlan.size() && elapsed() >= exitNextDue && receipt.lease->IsActive()) {

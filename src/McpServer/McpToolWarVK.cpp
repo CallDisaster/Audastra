@@ -1,6 +1,7 @@
 #include "McpToolInternal.h"
 
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Text/TextUtil.h"
 
 #include <QFile>
@@ -81,19 +82,19 @@ Status RequireOrdinaryPath(const std::filesystem::path& path, bool directory) {
     if (attributes == INVALID_FILE_ATTRIBUTES) {
         return Status::Failure(
             "MCP", "MCP_WARVK_ARTIFACT_MISSING",
-            "找不到固定 WarVK 生成物：" + path.string());
+            "找不到固定 WarVK 生成物：" + IO::PathUtf8(path));
     }
     if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
         return Status::Failure(
             "MCP", "MCP_WARVK_REPARSE_FORBIDDEN",
             "WarVK 生成物路径禁止符号链接、junction 或其他 reparse point：" +
-                path.string());
+                IO::PathUtf8(path));
     }
     const bool isDirectory = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     if (isDirectory != directory) {
         return Status::Failure(
             "MCP", "MCP_WARVK_ARTIFACT_KIND_MISMATCH",
-            "WarVK 生成物文件/目录类型不符合固定清单：" + path.string());
+            "WarVK 生成物文件/目录类型不符合固定清单：" + IO::PathUtf8(path));
     }
     return Status::Ok();
 }
@@ -130,7 +131,7 @@ Result<VerifiedWarVKModule> LoadPinnedWarVKModule(
             *digest.value != artifact.sha256) {
             return Result<VerifiedWarVKModule>::Failure(
                 "MCP", "MCP_WARVK_ARTIFACT_HASH_MISMATCH",
-                "WarVK 固定生成物长度或 SHA-256 不匹配：" + path.string());
+                "WarVK 固定生成物长度或 SHA-256 不匹配：" + IO::PathUtf8(path));
         }
     }
 
@@ -166,8 +167,8 @@ Result<VerifiedWarVKModule> LoadPinnedWarVKModule(
             result.diagnostics = ordinary.diagnostics;
             return result;
         }
-        const std::string relative = iterator->path()
-            .lexically_relative(generatedDirectory).generic_string();
+        const std::string relative = IO::GenericPathUtf8(
+            iterator->path().lexically_relative(generatedDirectory));
         if (iterator->is_directory()) {
             if (relative != "mapui") {
                 return Result<VerifiedWarVKModule>::Failure(

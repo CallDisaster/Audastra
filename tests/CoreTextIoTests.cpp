@@ -1,3 +1,4 @@
+#include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/IO/SharedFile.h"
 #include "War3MapCore/Text/TextFile.h"
@@ -88,6 +89,16 @@ void TestFileBytes() {
         "path UTF-8 encoding");
 }
 
+// 提示里的路径是 UTF-8：以前按系统编码写，中文成了乱码；系统编码里没有的字直接抛异常，连提示都出不来。
+void TestPathsInMessages() {
+    ScratchDirectory scratch;
+    const auto missing = scratch.Path() / L"没有这个文件 \xD55C\xAE00 \xD83D\xDE00.bin";
+    const auto hash = War3Map::Sha256File(missing);
+    Require(!hash.Succeeded() && hash.diagnostics.size() == 1, "hash of a missing file succeeded");
+    Require(hash.diagnostics.front().message.find(War3Map::IO::PathUtf8(missing)) != std::string::npos, "message does not carry the path as UTF-8");
+    Require(War3Map::IO::SystemErrorText(std::error_code(5, std::system_category())) == "Windows 错误 5", "system error text is not plain");
+}
+
 void TestSharedFile() { // 开着的时候，别人照样能删、能换；这里读到的还是打开时的那一份
     using namespace War3Map::IO;
     ScratchDirectory scratch;
@@ -146,6 +157,7 @@ int main() {
         TestText();
         TestTextFile();
         TestFileBytes();
+        TestPathsInMessages();
         TestSharedFile();
         std::cout << "Core text and file byte tests passed\n";
         return 0;

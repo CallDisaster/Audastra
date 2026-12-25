@@ -1,4 +1,5 @@
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/ProjectSaveControl.h"
 
 #include <Windows.h>
@@ -312,7 +313,7 @@ Result<std::string> Sha256File(const std::filesystem::path& path, const ProjectS
         return Result<std::string>::Failure(
             "Hash",
             "FILE_OPEN_FAILED",
-            "Unable to open file for SHA-256: " + path.string());
+            "Unable to open file for SHA-256: " + IO::PathUtf8(path));
     }
 
     constexpr std::size_t kChunkSize = 1024 * 1024;
@@ -333,7 +334,7 @@ Result<std::string> Sha256File(const std::filesystem::path& path, const ProjectS
         return Result<std::string>::Failure(
             "Hash",
             "FILE_READ_FAILED",
-            "I/O error while hashing file: " + path.string());
+            "I/O error while hashing file: " + IO::PathUtf8(path));
     }
     return result;
 }

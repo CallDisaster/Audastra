@@ -1,5 +1,6 @@
 #include "LuaTemplateSlkBridge.h"
 
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/MapData/MapAuxiliary.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/Script/SlkDataset.h"
@@ -378,7 +379,7 @@ std::string PushSlkData(lua_State* lua, const LuaTemplateSlkSources& sources,
         } else {
             const auto gameTypesPath = sources.w3x2lniRoot / "plugin" / "w3x2lni" / "data" / dataset.dataSetId / "prebuilt" / "metadata.ini";
             auto readTypes = ReadGameTypes(gameTypesPath);
-            if (!readTypes) return "无法读取游戏字段类型表 " + gameTypesPath.generic_string() + "，模板不能确定物编字段的存储类型。";
+            if (!readTypes) return "无法读取游戏字段类型表 " + IO::GenericPathUtf8(gameTypesPath) + "，模板不能确定物编字段的存储类型。";
             gameTypes = std::move(*readTypes);
         }
         std::optional<MapData::StringTableDocument> strings;

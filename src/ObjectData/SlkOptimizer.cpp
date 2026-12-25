@@ -200,7 +200,8 @@ std::optional<std::size_t> TableFor(const FamilyData& family, const ObjectFieldD
     for (std::size_t index = 0; index < family.tables.size(); ++index) {
         const auto& [path, table] = family.tables[index];
         if (!table.columns.contains(std::string(column))) continue;
-        const auto stem = LowerAscii(std::filesystem::path(path).stem().string());
+        const auto file = std::string_view(path).substr(path.find_last_of("\\/") + 1);
+        const auto stem = LowerAscii(file.substr(0, file.rfind('.')));
         if (stem == LowerAscii(definition.sourceTable)) return index;
         if (!any) any = index;
     }

@@ -113,7 +113,7 @@ Result<ArchiveExpandReceipt> ExpandArchive(const std::filesystem::path& source, 
         std::error_code renameError;
         std::filesystem::rename(staging.Path(), target, renameError);
         if (renameError)
-            return Fail({}, "ARCHIVE_EXPAND_PUBLISH_FAILED", "临时目录无法改名为目标目录：" + renameError.message());
+            return Fail({}, "ARCHIVE_EXPAND_PUBLISH_FAILED", "临时目录无法改名为目标目录：" + IO::SystemErrorText(renameError));
         staging.Commit();
         receipt.directory = target;
         receipt.triggerPairPresent = wtg && wct;

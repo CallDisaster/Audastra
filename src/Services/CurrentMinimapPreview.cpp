@@ -1,3 +1,4 @@
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Services/MinimapPreview.h"
 #include "War3MapCore/Services/ObjectCatalogSources.h"
 #include "War3MapCore/Render/ClassicMinimapObjectAssets.h"
@@ -388,7 +389,7 @@ Result<MinimapPreview> OpenCurrentMinimapPreview(const std::filesystem::path &pa
             return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
         }))
         return Result<MinimapPreview>::Failure("Minimap.Preview", "MINIMAP_PREVIEW_IDENTITY", "需要小写完整SHA-256。");
-    const auto extension = Text::LowerAscii(path.extension().string());
+    const auto extension = Text::LowerAscii(IO::PathUtf8(path.extension()));
     if (extension != ".w3x" && extension != ".w3m")
         return Result<MinimapPreview>::Failure("Minimap.Preview", "MINIMAP_PREVIEW_SOURCE_TYPE", "来源须为地图归档。");
     auto archive = MapArchiveSession::OpenMinimapAudit(path);

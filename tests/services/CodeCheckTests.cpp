@@ -46,6 +46,18 @@ void CheckSemanticsAndActualIndex() {
     Require(syntax.Succeeded() && !syntax.semanticChecked && !syntax.contextComplete
         && syntax.reason == request.context.reason, "Partial context falsely claimed semantic proof");
 }
+// 名字是中文的来源：以前按系统编码读，奇数个字就抛异常，检查做不下去。
+void CheckChineseSourceNames() {
+    auto request = Full("function Test takes nothing returns nothing\ncall MissingNative()\nendfunction\n");
+    request.source.name = "触发器/图.j";
+    request.context.declarations.push_back({"触发器/另一张图.j", "native OtherApi takes nothing returns nothing\n"});
+    const auto checked = CheckCode(request);
+    Require(checked.completed && !checked.Succeeded() && std::any_of(checked.diagnostics.begin(), checked.diagnostics.end(), [](const auto& diagnostic) {
+        return diagnostic.source == "触发器/图.j" && diagnostic.line == 2 && diagnostic.originMapped;
+    }), "a source with a Chinese name was not checked or lost its line");
+    request.context.declarations.back().name = "触发器/图.j";
+    Require(Has(CheckCode(request), "CODE_CHECK_SOURCE_AMBIGUOUS"), "two sources of the same Chinese name were accepted");
+}
 void CheckOriginsAndGeneratedContext() {
     auto request = Full("function Test takes nothing returns nothing\ncall MissingNative()\nendfunction\n");
     request.prefix = "globals\ninteger value = 0\nendglobals\n";
@@ -230,7 +242,7 @@ void CheckDisabledDraftIsActuallyParsed() {
 }
 int main() {
     try {
-        CheckSemanticsAndActualIndex(); CheckOriginsAndGeneratedContext(); CheckVJassLuaAndHardStops();
+        CheckSemanticsAndActualIndex(); CheckChineseSourceNames(); CheckOriginsAndGeneratedContext(); CheckVJassLuaAndHardStops();
         CheckDeclarationMessagesUseAuthorLocations();
         CheckVJassRequiresInPartialContext();
         CheckDisabledDraftIsActuallyParsed();

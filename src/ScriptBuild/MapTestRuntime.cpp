@@ -60,7 +60,7 @@ Result<ProgramFile> ParseScript(std::string_view text, std::string_view name) {
         const auto line = 1 + std::count(text.begin(), text.begin() + (std::min)(offset, text.size()), '\n');
         auto result = Failure<ProgramFile>("MAP_TEST_SCRIPT_MALFORMED", std::string(name) + ":"
             + std::to_string(line) + "（字节 " + std::to_string(offset + bomBytes) + "）" + std::move(detail));
-        result.diagnostics.back().origin = OriginSpan{std::filesystem::path(name), offset + bomBytes, 1, {}};
+        result.diagnostics.back().origin = OriginSpan{IO::PathFromUtf8(name), offset + bomBytes, 1, {}};
         return result;
     };
     const auto control = text.find_first_of(std::string_view("\0\x1a", 2));
@@ -74,7 +74,7 @@ Result<ProgramFile> ParseScript(std::string_view text, std::string_view name) {
         auto result = Failure<ProgramFile>("MAP_TEST_SCRIPT_BUDGET", std::string(name) + " 的词法记号超过有界检查预算，读取已停止。");
         for (auto& diagnostic : bounded.diagnostics) {
             if (diagnostic.origin) {
-                diagnostic.origin->source = std::filesystem::path(name);
+                diagnostic.origin->source = IO::PathFromUtf8(name);
                 diagnostic.origin->offset += bomBytes;
             }
         }
@@ -702,7 +702,7 @@ private:
 };
 
 Status CheckRuntimePe(const std::filesystem::path& path, bool dll, bool initialize) {
-    const auto name = path.filename().string();
+    const auto name = IO::PathUtf8(path.filename());
     if (!OrdinaryAbsoluteFile(path))
         return Status::Failure("Map.Test.Runtime", "MAP_TEST_RUNTIME_MISSING", name + " 缺失、不是普通绝对文件或经重解析目录；检查路径：" + IO::PathUtf8(path));
     const auto bytes = IO::ReadFileBytes(path, kPeBudget);

@@ -2,6 +2,7 @@
 #include "War3MapCore/DiagnosticTrace.h"
 #include "War3MapCore/Game/SoundInfoTables.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/Resources/ImportTable.h"
 #include "War3MapCore/Text/SlkCells.h"
 #include "War3MapCore/Text/TextUtil.h"
@@ -37,11 +38,11 @@ Result<std::filesystem::path> ResolveArchivePath(
     }
     if (strict && ec && ec != std::errc::no_such_file_or_directory) {
         return PathResult::Failure("Game.DataSource", "archive-path-error",
-            "无法检查游戏归档: " + direct.string() + ": " + ec.message());
+            "无法检查游戏归档: " + IO::PathUtf8(direct) + ": " + IO::SystemErrorText(ec));
     }
     if (strict && std::filesystem::exists(directStatus)) {
         return PathResult::Failure("Game.DataSource", "archive-not-file",
-            "游戏归档路径存在但不是普通文件: " + direct.string());
+            "游戏归档路径存在但不是普通文件: " + IO::PathUtf8(direct));
     }
     if (strict && !std::filesystem::exists(directStatus)) {
         // status 会把悬空链接当作不存在；严格来源仍须拒绝这个存在却不可读的入口。
@@ -50,7 +51,7 @@ Result<std::filesystem::path> ResolveArchivePath(
         if (std::filesystem::exists(linkStatus) ||
             (linkError && linkError != std::errc::no_such_file_or_directory)) {
             return PathResult::Failure("Game.DataSource", "archive-path-error",
-                "游戏归档入口存在但不可读取: " + direct.string());
+                "游戏归档入口存在但不可读取: " + IO::PathUtf8(direct));
         }
     }
     // 回退：遍历目录做大小写不敏感匹配。
@@ -58,19 +59,19 @@ Result<std::filesystem::path> ResolveArchivePath(
     for (char& c : target) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     ec.clear();
     for (std::filesystem::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
-        std::string name = it->path().filename().string();
+        std::string name = IO::PathUtf8(it->path().filename());
         for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         if (name == target) {
             if (it->is_regular_file(ec)) return PathResult::Success(it->path());
             if (strict) {
                 return PathResult::Failure("Game.DataSource", "archive-path-error",
-                    "无法读取游戏归档文件: " + it->path().string() + ": " + ec.message());
+                    "无法读取游戏归档文件: " + IO::PathUtf8(it->path()) + ": " + IO::SystemErrorText(ec));
             }
         }
     }
     if (strict && ec) {
         return PathResult::Failure("Game.DataSource", "archive-path-error",
-            "无法枚举游戏归档目录: " + root.string() + ": " + ec.message());
+            "无法枚举游戏归档目录: " + IO::PathUtf8(root) + ": " + IO::SystemErrorText(ec));
     }
     return PathResult::Success({});
 }
@@ -188,7 +189,7 @@ Result<GameDataSource> GameDataSource::MountImpl(const std::filesystem::path& wa
     if (!std::filesystem::is_directory(war3Root, ec)) {
         return Result<GameDataSource>::Failure(
             "Game.DataSource", "root-not-directory",
-            "魔兽争霸3 路径不是有效目录: " + war3Root.string());
+            "魔兽争霸3 路径不是有效目录: " + IO::PathUtf8(war3Root));
     }
 
     GameDataSource source;
@@ -212,7 +213,7 @@ Result<GameDataSource> GameDataSource::MountImpl(const std::filesystem::path& wa
             source.archiveNames_.emplace_back(*it);
         } else if (strict) {
             auto failure = Result<GameDataSource>::Failure(
-                "Game.DataSource", "archive-open-failed", "无法打开存在的游戏归档: " + path.string());
+                "Game.DataSource", "archive-open-failed", "无法打开存在的游戏归档: " + IO::PathUtf8(path));
             failure.diagnostics.insert(failure.diagnostics.end(),
                 opened.diagnostics.begin(), opened.diagnostics.end());
             return failure;

@@ -1,4 +1,5 @@
 #include "ExternalProcess.h"
+#include "War3MapCore/IO/PathText.h"
 
 #include <fstream>
 #include <sstream>
@@ -162,7 +163,7 @@ ProcessOutcome RunProcess(const ProcessRequest& request) {
     Handle input(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, 0, nullptr));
     if (!log || input.value == INVALID_HANDLE_VALUE || !CreatePipe(&readPipe.value, &writePipe.value, &inherit, 0) ||
         !SetHandleInformation(readPipe.value, HANDLE_FLAG_INHERIT, 0)) {
-        outcome.error = "无法创建输出文件：" + request.outputFile.string();
+        outcome.error = "无法创建输出文件：" + IO::PathUtf8(request.outputFile);
         return outcome;
     }
     std::wstring commandLine = QuoteArgument(request.executable.wstring());
@@ -196,7 +197,8 @@ ProcessOutcome RunProcess(const ProcessRequest& request) {
         CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, environment.data(),
         request.workingDirectory.empty() ? nullptr : request.workingDirectory.c_str(), &startup.StartupInfo, &process);
     if (!created) {
-        outcome.error = "无法启动 " + request.executable.string() + "（错误 " + std::to_string(GetLastError()) + "）";
+        const auto error = GetLastError();
+        outcome.error = "无法启动 " + IO::PathUtf8(request.executable) + "（Windows 错误 " + std::to_string(error) + "）";
         return outcome;
     }
     Handle processHandle(process.hProcess);
@@ -295,7 +297,7 @@ ProcessOutcome RunProcess(const ProcessRequest& request) {
 #else
 ProcessOutcome RunProcess(const ProcessRequest& request) {
     ProcessOutcome outcome;
-    outcome.error = "外部编译器只支持 Windows：" + request.executable.string();
+    outcome.error = "外部编译器只支持 Windows：" + IO::PathUtf8(request.executable);
     return outcome;
 }
 #endif
