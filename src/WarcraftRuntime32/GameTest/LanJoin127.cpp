@@ -77,6 +77,7 @@ int __fastcall MainMenu(void* screen, void* edx, int* event) {
     const int result = originalMenu(screen, edx, event);
     if (kind == kMenuReady && current == MatchStage::Starting) {
         ShortenIdle127();
+        AllowLargeMaps127();
         Reach(MatchStage::Menu);
         Ask(originalMenu, screen, kOpenLan);
     }

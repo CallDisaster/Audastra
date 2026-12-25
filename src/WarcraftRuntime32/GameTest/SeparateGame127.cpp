@@ -21,10 +21,16 @@ struct FileName { std::uintptr_t pointerRva, textRva; const char* text; };
 constexpr FileName kReplayDraft{0xB69450, 0x986804, "TempReplay.w3g"};         // 对局时一直写着的录像
 constexpr FileName kReplayFinal{0xB69454, 0x98534C, "Replay\\LastReplay.w3g"}; // 一局结束时先删掉它，再把上面那个改成这个名字
 constexpr char kRunningEvent[] = "Warcraft III Game Application";
+// 联机时大于 8 MB 的图不收，分两处：主机报来的大小，和读自己那份地图算校验。cmp eax,800000h 后面的四个字节就是上限。
+struct SizeLimit { std::uintptr_t rva; unsigned char code[11]; };
+constexpr SizeLimit kMapSizeLimits[]{
+    {0x85F9B6, {0x3d, 0x00, 0x00, 0x80, 0x00, 0x0f, 0x87, 0x6e, 0x01, 0x00, 0x00}},
+    {0x84F530, {0x3d, 0x00, 0x00, 0x80, 0x00, 0x0f, 0x87, 0x95, 0x00, 0x00, 0x00}}};
 
 std::atomic<bool> installed{false};
 std::atomic<std::uint16_t> broadcastPort{0};
 volatile DWORD* idleSleep = nullptr;
+std::uintptr_t gameBase = 0;
 
 decltype(&CreateEventA) originalCreateEvent = nullptr;
 HANDLE WINAPI OwnEvent(LPSECURITY_ATTRIBUTES attributes, BOOL manual, BOOL initial, LPCSTR name) {
@@ -115,6 +121,7 @@ bool InstallSeparateGame127(HMODULE game, const OwnLua::GameImage127& image, con
         error = "换不了 Game.dll 导入的函数：" + std::to_string(GetLastError());
         return false;
     }
+    gameBase = image.Base();
     // 第二个名字指向一个不存在的文件：一局结束时游戏删它、再把空设备改名成它，两步都落空。
     Rename(image.Base(), kReplayDraft, "NUL");
     Rename(image.Base(), kReplayFinal, "Replay\\AudastraTest.tmp");
@@ -133,6 +140,19 @@ bool InstallSeparateGame127(HMODULE game, const OwnLua::GameImage127& image, con
 void ShortenIdle127() {
     // 只认得 50：别的工具已经改过就不动它。
     if (idleSleep && *idleSleep == 50) *idleSleep = 20;
+}
+
+void AllowLargeMaps127() {
+    constexpr std::uint32_t largest = 0x7fffffff;
+    for (const auto& limit : kMapSizeLimits) {
+        auto* code = reinterpret_cast<unsigned char*>(gameBase + limit.rva);
+        if (!gameBase || std::memcmp(code, limit.code, sizeof(limit.code)) != 0) continue; // 别的工具已经放开过，按它的来
+        DWORD protection = 0;
+        if (!VirtualProtect(code + 1, sizeof(largest), PAGE_EXECUTE_READWRITE, &protection)) continue;
+        std::memcpy(code + 1, &largest, sizeof(largest));
+        VirtualProtect(code + 1, sizeof(largest), protection, &protection);
+        FlushInstructionCache(GetCurrentProcess(), code + 1, sizeof(largest));
+    }
 }
 
 std::uint16_t BroadcastPort127() noexcept { return broadcastPort; }
