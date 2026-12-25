@@ -284,8 +284,7 @@ Result<TerrainBlockStrokeCandidate> PrepareTerrainBlockPasteStroke(const Terrain
             budget.Work(); const auto index = std::size_t(y) * source.header.width + x;
             const auto oldSlot = source.vertices[index].CliffTextureIndex(), newSlot = candidate.terrain.vertices[index].CliffTextureIndex();
             if (oldSlot == newSlot || (oldSlot < 15 && newSlot < 15)) continue;
-            // 与正式G0/G1捕获及保存门共享同一哨兵资格；不能先接受交互粘贴，
-            // 再让保存才发现slot15一侧并不平坦。完整3x3查询提前收取双侧工作。
+            // 粘贴不做原版刷子的材质传播，没选材质的一侧必须平坦。完整3x3查询提前收取双侧工作。
             budget.Work(32);
             if (!IsNativeTerrainCliffSentinelTransition(source, candidate.terrain, index))
                 Fail("TERRAIN_BLOCK_CLIFF_SENTINEL", "粘贴的未选悬崖材质过渡不在原版保存已支持的完整平坦邻域内，整笔未修改。");

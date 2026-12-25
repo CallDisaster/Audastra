@@ -27,6 +27,22 @@ enum class TerrainNativeStage { Before, After };
 // CaptureWaterBrushRules仅捕获编辑规则，不建立保存资格。
 class TerrainPathingResources {
 public:
+    // 活着的时候，这个线程上的规则捕获共用打开的游戏归档：重放几十笔，不必每笔重开五个大包。
+    // 它只省时间，不当凭据：来源后来有没有变，由复核重新从磁盘打开来看，所以复核之前要先放掉它。
+    class SharedGameArchives {
+    public:
+        SharedGameArchives();
+        ~SharedGameArchives();
+        SharedGameArchives(const SharedGameArchives&) = delete;
+        SharedGameArchives& operator=(const SharedGameArchives&) = delete;
+
+    private:
+        friend class TerrainPathingResources;
+        struct State;
+        static State*& Current() noexcept;
+        std::unique_ptr<State> state_;
+        State* outer_ = nullptr;
+    };
     // 只读显示/查询适配：回调须读取宿主冻结的同一地图/会话覆盖，缺失项才回退gameRoot。
     // 复用原生profile加载与来源owner；不读取DOO/水表，不建立任何地图保存资格。
     using HeightSourceReader = std::function<Result<std::vector<ArchiveExactMember>>(
@@ -116,6 +132,8 @@ public:
     // 所有地图依赖均核对原始SHA/存在性，游戏winner/absence及预算与回读共用。
     [[nodiscard]] Status VerifySourceInputs(const MapArchiveSession& source, std::size_t maximumBytes) const;
     [[nodiscard]] Status VerifySourceInputs(const WorkspaceSnapshot& source, std::size_t maximumBytes) const;
+    // 两份水刷规则读的来源逐项相同时为真：同一时刻核过其中一份，另一份的结论也一样，不用再读一遍游戏归档。
+    [[nodiscard]] bool SameSourceInputs(const TerrainPathingResources& other) const noexcept;
     [[nodiscard]] std::size_t SourceBytes() const noexcept {
         return sourceBytes_ + (nativeSourceResources_ ? nativeSourceResources_->SourceBytes() : 0);
     }
@@ -218,6 +236,7 @@ private:
         bool mapPresent = false;
         bool mapOnly = false;
         bool gameAbsent = false;
+        bool operator==(const Dependency&) const = default;
     };
     std::vector<Dependency> dependencies_;
     std::shared_ptr<TerrainPathingResources> nativeSourceResources_;

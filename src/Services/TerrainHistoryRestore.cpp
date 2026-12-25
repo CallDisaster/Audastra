@@ -410,11 +410,12 @@ Result<TerrainReplayCandidate> TerrainPathingSave::RestoreHistoryJournal(const M
         const auto finished = TerrainReplayDetail::FinishDraft(*candidate.value, expected, *preparation.value);
         if (!finished.Succeeded()) return HistoryFailure(finished.diagnostics);
     }
-    for (std::size_t i = 0; i < candidate.value->waterOwners.size(); ++i) {
-        const auto& resourceSource = i < prefixOwnerCount ? historicalResources : physicalResources;
-        const auto checked = candidate.value->sessionOwners[i]
-            ? candidate.value->sessionOwners[i]->Verify(candidate.value->waterOwners[i], MapData::TerrainSavePlanLimits{}.maximumBytes)
-            : resourceSource.verify(candidate.value->waterOwners[i], MapData::TerrainSavePlanLimits{}.maximumBytes);
+    const std::span owners(candidate.value->waterOwners);
+    const std::span sessions(candidate.value->sessionOwners);
+    for (const bool before : {true, false}) {
+        const auto checked = TerrainReplayDetail::VerifyOwners(before ? historicalResources : physicalResources,
+            before ? owners.first(prefixOwnerCount) : owners.subspan(prefixOwnerCount),
+            before ? sessions.first(prefixOwnerCount) : sessions.subspan(prefixOwnerCount));
         if (!checked.Succeeded()) return HistoryFailure(checked.diagnostics);
     }
     for (std::size_t i = 0; i < candidate.value->resizeOwners.size(); ++i) {

@@ -4,6 +4,7 @@
 #include "War3MapCore/MapData/TerrainClassicDoodads.h"
 #include "War3MapCore/MapData/TerrainStrokeIntent.h"
 #include "War3MapCore/MapData/TerrainStrokeJournal.h"
+#include "War3MapCore/MapData/TerrainWorkBudget.h"
 
 #include <algorithm>
 
@@ -65,7 +66,7 @@ Result<TerrainDoodadsJournalCost> MeasureTerrainDoodadsJournalEdit(
     if (!codec.Succeeded() || !codec.value) return {{}, codec.diagnostics};
     // codec的四树/十wire峰值同时覆盖正常EditDoodads再次writer/解析以及
     // 原生事务两份历史wire；32次wire访问涵盖探测布局、往返、SHA和最小delta。
-    if (maximumWork > kMaximumBytes || maximumWork < 4096 || beforeBytes > (maximumWork - 4096) / 32
+    if (maximumWork > kTerrainStepMaximumWork || maximumWork < 4096 || beforeBytes > (maximumWork - 4096) / 32
         || afterBytes > (maximumWork - 4096) / 32 - beforeBytes)
         return Output::Failure(kSubsystem, "TERRAIN_JOURNAL_BUDGET", "普通DOO完整codec、散列和命令超过剩余累计工作预算。");
     return Output::Success({*codec.value, 4096 + beforeBytes + afterBytes, 4096 + (beforeBytes + afterBytes) * 32});

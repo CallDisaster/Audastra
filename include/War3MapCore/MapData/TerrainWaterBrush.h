@@ -77,10 +77,13 @@ struct TerrainWaterSpecialDoodadShape {
 
 struct TerrainWaterBrushLimits {
     // 只能收紧；候选副本、marker/访问位、DFS 栈与脏块列表均在分配前计量。
+    // 工作量是保守计数（跟着地面升降的每个地物预收4096），只防失控，不该挡住正常的一笔。
     std::size_t maximumCandidateBytes = 256u * 1024u * 1024u;
-    std::size_t maximumWork = 16u * 1024u * 1024u;
+    std::size_t maximumWork = 512u * 1024u * 1024u;
     std::size_t maximumPoints = 65536;
-    std::uint32_t maximumRecursionDepth = 254; // 不跨过原临时 byte marker 的回绕点。
+    // 原版不限层数，只有顶点上的标记截成一个字节，这里照做。每进一层都改了一个点，所以实际再按全图点数封顶；
+    // 游戏能开的最大地图（480×480）也不到这个数。
+    std::uint32_t maximumRecursionDepth = 1u << 19;
 };
 
 struct TerrainWaterBrushResult {

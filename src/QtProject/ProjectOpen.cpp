@@ -478,11 +478,14 @@ Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(const std::files
         if (!status.Succeeded()) return fail(QObject::tr("工程地图删除条目不能安全应用"));
     }
     if (terrainJournal) {
+        // 每一笔都要从基线地图取规则；先整份核对一次并拦住别人写入，否则大地图的每一笔都要重读几遍整张图。
+        const bool pinned = baseline && baseline->PinSourceForExactCaptures().Succeeded();
         auto restored = baseline
             ? Services::TerrainPathingSave::RestoreJournal(*baseline, *dataDocument, journalSourceTerrain,
                 journalSourcePathing, *terrainJournal, *mapDataEdits, gameRoot)
             : Services::TerrainPathingSave::RestoreJournal(workspace->Snapshot(), *dataDocument, journalSourceTerrain,
                 journalSourcePathing, *terrainJournal, *mapDataEdits, gameRoot);
+        if (pinned) baseline->ReleaseSourceCaptureLease();
         if (restored.Succeeded() && restored.value) {
             // 工厂已复核全部owners及来源；保持同一堆对象，真实回执中的session地址不变。
             terrainReceipts = std::move(restored.value->receipts);

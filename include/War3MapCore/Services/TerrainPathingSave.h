@@ -14,8 +14,10 @@ struct TerrainRealtimeBinding;
 
 struct TerrainReplayLimits {
     // 只能收紧。资源owner保留到最终复核；工作与历史按序列累计，候选另核临时峰值。
-    std::size_t maximumResourceBytes = 128u * 1024u * 1024u;
-    std::size_t maximumWork = 64u * 1024u * 1024u;
+    // 工作量是保守计数；资源按每笔捕获时的峰值累加，捕获本身另有64MiB上限，留下来的每笔只有几十KB。
+    // 两项都要让128笔画得再大也用不完：超了工程就恢复不了地形的撤销记录，只防失控。
+    std::size_t maximumResourceBytes = std::size_t{8} << 30;
+    std::size_t maximumWork = std::size_t{4} << 30;
     std::size_t maximumCandidateBytes = 512u * 1024u * 1024u;
 };
 

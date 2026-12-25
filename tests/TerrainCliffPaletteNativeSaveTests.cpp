@@ -326,9 +326,11 @@ void PaletteCountAndOriginalWpmRemainProtected() {
     Fixture changedVariation; Prepare(changedVariation); Replace(changedVariation, 0, "Cl02");
     auto raw = Take(SerializeMapTerrain(*changedVariation.edits->Terrain()));
     raw[45 + 5] |= std::byte{0xe0}; Check(changedVariation.edits->SetTerrain(raw));
-    const auto unsupported = Take(TerrainSavePlan::PrepareForSave(*changedVariation.archive, *changedVariation.edits, {}));
-    Require(!unsupported.SaveGate().Succeeded(),
-        "palette support cannot authorize a new unsupported cliff variation hidden in the same draft");
+    const auto unusual = Take(TerrainSavePlan::PrepareForSave(*changedVariation.archive, *changedVariation.edits, {}));
+    Require(unusual.SaveGate().Succeeded(), "stock maps carry cliff variations above two; they do not block a palette change");
+    changedVariation.Save("unusual-variation.w3x");
+    Require(Take(changedVariation.archive->ReadMember("war3map.wpm")) == changedVariation.members[1].data
+        && Take(changedVariation.archive->ReadMember("war3map.w3e")) == raw, "the variation is written as it is and pathing stays untouched");
 }
 
 void ChangedPaletteRejectsDuplicateIdsWithoutCleaningHistoricalTables() {

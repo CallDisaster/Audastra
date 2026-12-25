@@ -1,6 +1,7 @@
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/MapData/TerrainEditInspection.h"
 #include "War3MapCore/MapData/TerrainPathingResources.h"
+#include "War3MapCore/MapData/TerrainWorkBudget.h"
 
 #include <bit>
 #include <new>
@@ -154,7 +155,7 @@ Result<MapDataEditSession::PreparedTerrainBoundsEdit> MapDataEditSession::Prepar
     std::size_t maximumBytes, std::size_t maximumWork) const try {
     using Output = Result<PreparedTerrainBoundsEdit>;
     const auto fail = [](const char* code, const char* message) { return Output::Failure("MapData.Edit", code, message); };
-    if (maximumBytes > 512u * 1024u * 1024u || maximumWork > 64u * 1024u * 1024u)
+    if (maximumBytes > 512u * 1024u * 1024u || maximumWork > kTerrainStepMaximumWork)
         return fail("TERRAIN_BOUNDS_LIMITS", "地图范围准备预算只能收紧硬上限。");
     const auto& oldSettings = original_[Index(MapDataKind::Settings)];
     const auto& currentSettings = current_[Index(MapDataKind::Settings)];

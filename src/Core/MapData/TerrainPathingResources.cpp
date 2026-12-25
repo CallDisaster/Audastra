@@ -23,9 +23,12 @@
 #include <charconv>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <new>
+#include <optional>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 namespace War3Map::MapData {
 namespace {
@@ -582,6 +585,22 @@ Status TerrainPathingResources::VerifyWaterBrushDoodads(const DoodadPlacements& 
     return {checked.diagnostics};
 }
 
+struct TerrainPathingResources::SharedGameArchives::State {
+    std::filesystem::path root;
+    std::uint8_t tileset = 0;
+    std::optional<Game::GameDataSource> source;
+};
+
+TerrainPathingResources::SharedGameArchives::State*& TerrainPathingResources::SharedGameArchives::Current() noexcept {
+    thread_local State* current = nullptr;
+    return current;
+}
+
+TerrainPathingResources::SharedGameArchives::SharedGameArchives()
+    : state_(std::make_unique<State>()), outer_(std::exchange(Current(), state_.get())) {}
+
+TerrainPathingResources::SharedGameArchives::~SharedGameArchives() { Current() = outer_; }
+
 Status TerrainPathingResources::CaptureResourceMembers(const MemberReader& reader,
     std::span<const std::string> names, std::size_t requiredCount, const ResourceVisitor& visitor) {
     auto checked = Guard<bool>([&] {
@@ -606,7 +625,10 @@ Status TerrainPathingResources::CaptureResourceMembers(const MemberReader& reade
                 Fail("TERRAIN_PATHING_RESOURCE_BUDGET", "通行表与配置超过保存计划剩余预算。");
             sourceBytes_ += member.bytes.size();
         }
-        std::optional<Game::GameDataSource> game;
+        SharedGameArchives::State own;
+        auto& shared = SharedGameArchives::Current() ? *SharedGameArchives::Current() : own;
+        if (shared.root != gameRoot_ || shared.tileset != tileset_) shared.source.reset();
+        auto& game = shared.source;
         for (std::size_t i = 0; i < captured.size(); ++i) {
             auto& member = captured[i];
             auto bytes = std::move(member.bytes);
@@ -616,7 +638,10 @@ Status TerrainPathingResources::CaptureResourceMembers(const MemberReader& reade
             if (!member.present) {
                 if (gameRoot_.empty())
                     Fail("TERRAIN_PATHING_RESOURCE_MISSING", "资源回退来源未知，不能把未知当缺失：" + names[i]);
-                if (!game) game = Take(Game::GameDataSource::MountStrict(gameRoot_, tileset_));
+                if (!game) {
+                    game = Take(Game::GameDataSource::MountStrict(gameRoot_, tileset_));
+                    shared.root = gameRoot_; shared.tileset = tileset_;
+                }
                 if (i >= requiredCount && !game->HasFile(names[i])) {
                     dependency.gameAbsent = true;
                 } else {
@@ -679,10 +704,10 @@ Result<TerrainPathingResources> TerrainPathingResources::CaptureInputs(const Mem
                 if (oldSlot == newSlot && oldVertex.CliffVariation() == newVertex.CliffVariation()) continue;
                 const bool oldKnown = oldSlot < 15 && oldSlot < before.header.cliffTilesets.size();
                 const bool newKnown = newSlot < 15 && newSlot < after.header.cliffTilesets.size();
-                if ((!oldKnown || !newKnown) && native && !IsNativeTerrainCliffSentinelTransition(before, after, i)
-                    && !IsNativeTerrainRemovedRampSentinelTransition(before, after, i))
+                // 15是没选材质，原版自己取；其余的要么在表里，要么不能当成材质来源。
+                if (native && ((!oldKnown && oldSlot != 15) || (!newKnown && newSlot != 15)))
                     Fail("TERRAIN_NATIVE_CLIFF_SLOT",
-                        "悬崖材质变化需要实际有效旧/新槽；15号哨兵仅由完整原版重建核实：顶点" + std::to_string(i));
+                        "悬崖材质变化需要实际有效的旧/新槽：顶点" + std::to_string(i));
                 // 轻量捕获不为非法槽补造行，也不提前截断既有哨兵重建流程；
                 // 保存门要求两侧有效，因此这一支只能继续转入完整native重建。
                 if (oldKnown) cliffs.insert(before.header.cliffTilesets[oldSlot]);
@@ -1372,6 +1397,14 @@ Status TerrainPathingResources::VerifySourceInputs(const WorkspaceSnapshot& sour
     return VerifyReadbackMembers([&](auto names, const auto& limits) {
         return Guard<std::vector<ArchiveExactMember>>([&] { return DirectoryMembers(source, names, limits); });
     }, maximumBytes, true);
+}
+
+bool TerrainPathingResources::SameSourceInputs(const TerrainPathingResources& other) const noexcept {
+    const auto plain = [](const TerrainPathingResources& value) {
+        return value.waterBrushRules_ && !value.nativeBounds_ && !value.nativeSourceResources_ && !value.nativeCategoryDirectory_;
+    };
+    return plain(*this) && plain(other) && gameRoot_ == other.gameRoot_ && tileset_ == other.tileset_
+        && sourceBytes_ == other.sourceBytes_ && dependencies_ == other.dependencies_;
 }
 
 Status TerrainPathingResources::VerifyReadbackMembers(const MemberReader& reader, std::size_t maximumBytes,

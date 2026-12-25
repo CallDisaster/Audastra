@@ -302,7 +302,9 @@ void UnselectedCliffWaterSavesAndRestoresExactSource() {
     ForeignBitIsKept(foreign.Plan(), *foreign.edits, Take(clean.archive->ReadMember("war3map.wpm")));
 }
 
-void UnsafeCliffSentinelChangesRemainDraftOnly() {
+// 没选过悬崖材质（15号）的顶点改高低、换成实际材质、撤回到没选过，都照常重算通行并保存；
+// 旁边高低不平、挨着地图边界也一样。只有来源用了材质表里没有的槽，才说明是哪个顶点并留作草稿。
+void CliffSentinelChangesSaveWithRebuiltPathing() {
     for (unsigned mode = 0; mode < 5; ++mode) {
         Fixture fixture(false); SeedUnselectedCliffTerrain(fixture);
         const auto parsed = Take(ParseMapTerrain(fixture.members[0].data));
@@ -318,16 +320,35 @@ void UnsafeCliffSentinelChangesRemainDraftOnly() {
         auto after = before;
         after.vertices[center].cliffAndLayerRaw = mode == 2 || mode == 3 ? 0xf1 : 2;
         RefreshTerrainDerived(before, 0, 0, 9, 9); RefreshTerrainDerived(after, 0, 0, 9, 9);
-        fixture.members[0].data = Take(SerializeMapTerrain(before)); fixture.Open("unsafe-sentinel.w3x");
-        Check(fixture.edits->SetTerrainAndPathing(Take(SerializeMapTerrain(after)), fixture.members[1].data));
-        const auto revision = fixture.edits->Revision();
-        const auto plan = fixture.Plan();
-        Require(!plan.SaveGate().Succeeded() && !plan.RebuiltPathing()
-            && std::any_of(plan.SaveGate().diagnostics.begin(), plan.SaveGate().diagnostics.end(), [](const auto& diagnostic) {
-                return diagnostic.code == "MAP_TERRAIN_PATHING_UNVERIFIED";
-            }), "nonflat sentinel, invalid old slot, sentinel-to-sentinel and boundary neighborhoods do not gain native save qualification");
-        Require(fixture.edits->Revision() == revision && fixture.edits->IsDirty(),
-            "rejected sentinel changes remain an intact editable draft");
+        const auto finalTerrain = Take(SerializeMapTerrain(after));
+        fixture.members[0].data = Take(SerializeMapTerrain(before)); fixture.Open("sentinel-source.w3x");
+        Check(fixture.edits->SetTerrainAndPathing(finalTerrain, fixture.members[1].data));
+        const auto saved = [&](const Bytes& terrain, const Bytes& pathing) {
+            return Take(fixture.archive->ReadMember("war3map.w3e")) == terrain
+                && Take(fixture.archive->ReadMember("war3map.wpm")) == pathing;
+        };
+        if (mode == 1) {
+            const auto revision = fixture.edits->Revision();
+            const auto plan = fixture.Plan();
+            Require(!plan.SaveGate().Succeeded() && !plan.RebuiltPathing()
+                && std::any_of(plan.SaveGate().diagnostics.begin(), plan.SaveGate().diagnostics.end(), [](const auto& diagnostic) {
+                    return diagnostic.message.find("顶点" + std::to_string(center)) != std::string::npos;
+                }), "a source slot outside the material table is refused by naming its vertex");
+            Require(fixture.edits->Revision() == revision && fixture.edits->IsDirty(),
+                "the refused change remains an intact editable draft");
+            continue;
+        }
+        fixture.Save("sentinel-changed.w3x");
+        const auto finalPathing = Take(fixture.archive->ReadMember("war3map.wpm"));
+        Require(saved(finalTerrain, finalPathing) && (finalPathing != fixture.members[1].data) == (mode == 3),
+            "the drawn terrain is written as it is and only a changed level changes the pathing");
+        for (std::size_t i = 16; i < finalPathing.size(); ++i)
+            Require((finalPathing[i] & std::byte{0x11}) == (fixture.members[1].data[i] & std::byte{0x11}),
+                "author-owned pathing bits survive beside unselected cliffs");
+        Require(fixture.edits->Undo(), "the saved change remains one undoable command"); fixture.Save("sentinel-undone.w3x");
+        Require(saved(fixture.members[0].data, fixture.members[1].data), "undo and save restore every original byte");
+        Require(fixture.edits->Redo(), "the undone change can be repeated"); fixture.Save("sentinel-again.w3x");
+        Require(saved(finalTerrain, finalPathing), "redo and save reproduce the same map");
     }
 }
 
@@ -662,7 +683,7 @@ int main() {
         ExistingDryRampRemovalSavesAndRebasesUndoRedo();
         ExistingWetRampSavesAndRebasesExactUndoRedo();
         UnselectedCliffWaterSavesAndRestoresExactSource();
-        UnsafeCliffSentinelChangesRemainDraftOnly();
+        CliffSentinelChangesSaveWithRebuiltPathing();
         WaterCrossingAndUndoUseActualSavedPathing();
         NewHasWaterUsesIndependentG0G1AndPreservesSourceProtection();
         OverlappingSavedIntentIsNotRecoveredBySubtractingBits();

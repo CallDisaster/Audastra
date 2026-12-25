@@ -153,16 +153,22 @@ void CheckRealCliffTextureSave(const MapArchiveSession& original,
         invalid.targetCandidate = scenario / ("missing-" + id + "-must-not-exist.w3x");
         reject(std::move(invalid), "TERRAIN_PATHING_PROPERTY_MISSING");
     }
-    auto unknownVariation = before;
-    unknownVariation.vertices[32 * 65 + 32].variationRaw = static_cast<std::uint8_t>(
-        (unknownVariation.vertices[32 * 65 + 32].variationRaw & 0x1f) | (3 << 5));
-    const auto unknownBytes = Take(SerializeMapTerrain(unknownVariation));
-    const auto unknown = Take(MapArchiveSession::Open(Take(source.SaveCandidate(scenario / "unknown-old-variation.w3x",
-        std::array<MemberReplacement, 1>{{{"war3map.w3e", unknownBytes}}})).path));
-    auto invalid = request; invalid.sourceMap = unknown.SourcePath(); invalid.expectedSourceSha256 = unknown.SourceSha256();
-    invalid.expectedTerrainSha256 = Take(Sha256(unknownBytes)); invalid.targetCandidate = scenario / "unknown-variation-must-not-exist.w3x";
-    reject(std::move(invalid), "MAP_TERRAIN_PATHING_UNVERIFIED");
-    invalid = request; invalid.terrainStrokes.front().brush.cliffTexture = 2;
+    // 官方地图里有的悬崖样式超过2：照样能改材质，样式原样留着，通行一个字节不动。
+    auto styled = before; auto styledAfter = after;
+    for (auto* grid : {&styled, &styledAfter}) {
+        auto& vertex = grid->vertices[32 * 65 + 32];
+        vertex.variationRaw = static_cast<std::uint8_t>((vertex.variationRaw & 0x1f) | (5 << 5));
+    }
+    const auto styledBytes = Take(SerializeMapTerrain(styled));
+    const auto styledSource = Take(MapArchiveSession::Open(Take(source.SaveCandidate(scenario / "old-variation.w3x",
+        std::array<MemberReplacement, 1>{{{"war3map.w3e", styledBytes}}})).path));
+    auto accepted = request; accepted.sourceMap = styledSource.SourcePath(); accepted.expectedSourceSha256 = styledSource.SourceSha256();
+    accepted.expectedTerrainSha256 = Take(Sha256(styledBytes)); accepted.targetCandidate = scenario / "old-variation-saved.w3x";
+    const auto styledReadback = Take(MapArchiveSession::Open(Take(SaveMapEditCandidate(accepted)).candidate));
+    Require(Take(styledReadback.ReadMember("war3map.w3e")) == Take(SerializeMapTerrain(styledAfter))
+        && Take(styledReadback.ReadMember("war3map.wpm")) == sourcePathing,
+        "an old variation above two stays as it is while the material changes and pathing keeps every byte");
+    auto invalid = request; invalid.terrainStrokes.front().brush.cliffTexture = 2;
     invalid.targetCandidate = scenario / "outside-palette-must-not-exist.w3x";
     reject(std::move(invalid), "TERRAIN_BRUSH_CLIFF_TEXTURE");
     auto wrongPathing = sourcePathing; wrongPathing[16 + 32 * 4 * 256 + 32 * 4] ^= std::byte{0x02};

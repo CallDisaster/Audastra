@@ -2,6 +2,7 @@
 
 #include "TerrainJournalDelta.h"
 #include "War3MapCore/MapData/TerrainClassicUnits.h"
+#include "War3MapCore/MapData/TerrainWorkBudget.h"
 
 namespace War3Map::MapData {
 namespace {
@@ -22,7 +23,7 @@ Result<TerrainUnitsJournalCost> MeasureTerrainUnitsJournalEdit(
     const auto codec = TerrainClassicUnitsWorkingBytes(beforeBytes, afterBytes,
         std::min(maximumBytes, Detail::JournalDeltaMaximumBytes));
     if (!codec.Succeeded() || !codec.value) return {{}, codec.diagnostics};
-    if (maximumWork > Detail::JournalDeltaMaximumBytes || maximumWork < 4096
+    if (maximumWork > kTerrainStepMaximumWork || maximumWork < 4096
         || beforeBytes > (maximumWork - 4096) / 32 || afterBytes > (maximumWork - 4096) / 32 - beforeBytes)
         return Output::Failure("Terrain.Journal", "TERRAIN_JOURNAL_BUDGET", "完整Units codec、散列和事务超过剩余累计预算。");
     return Output::Success({*codec.value, 4096 + beforeBytes + afterBytes, 4096 + (beforeBytes + afterBytes) * 32});

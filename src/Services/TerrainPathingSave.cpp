@@ -239,6 +239,21 @@ Result<TerrainSessionResources> ResourceSource::CaptureCurrent(const MemberReade
     return TerrainSessionResources::CaptureInputs(reader, std::move(*frozen.value), gameRoot, maximumBytes, copiedBytes);
 }
 
+Status VerifyOwners(const ResourceSource& source, std::span<const MapData::TerrainPathingResources> owners,
+    std::span<const std::shared_ptr<const TerrainSessionResources>> sessions) {
+    constexpr auto maximumBytes = MapData::TerrainSavePlanLimits{}.maximumBytes;
+    std::vector<std::size_t> plain;
+    for (std::size_t i = 0; i < owners.size(); ++i) {
+        if (!sessions[i]) {
+            if (std::any_of(plain.begin(), plain.end(), [&](const auto at) { return owners[i].SameSourceInputs(owners[at]); })) continue;
+            plain.push_back(i);
+        }
+        const auto checked = sessions[i] ? sessions[i]->Verify(owners[i], maximumBytes) : source.verify(owners[i], maximumBytes);
+        if (!checked.Succeeded()) return checked;
+    }
+    return Status::Ok();
+}
+
 Result<std::vector<MapData::TerrainPathingResources>> Replay(const ResourceSource& source,
     MapData::MapDataEditSession& candidate, const MapData::TerrainGridSnapshot& sourceTerrain,
     std::size_t,
@@ -318,6 +333,7 @@ Result<std::vector<MapData::TerrainPathingResources>> Replay(const ResourceSourc
         used += count * element; return true;
     };
     const MapDataQueryBinding document{"terrain-replay", 1, 0, sourceSha};
+    std::optional<MapData::TerrainPathingResources::SharedGameArchives> archives(std::in_place);
     std::size_t strokeIndex = 0;
     for (const auto& stroke : strokes) {
         const auto beforeRevision = candidate.Revision();
@@ -344,7 +360,7 @@ Result<std::vector<MapData::TerrainPathingResources>> Replay(const ResourceSourc
             const auto& edit = *journal->strokes[strokeIndex].ordinaryDoodads;
             const auto available = limits.maximumCandidateBytes - historyBytes;
             const auto cost = MapData::MeasureTerrainDoodadsJournalEdit(edit.beforeBytes, edit.afterBytes,
-                available, limits.maximumWork - work);
+                available, MapData::TerrainStepWork(limits.maximumWork - work));
             if (!cost.Succeeded() || !cost.value
                 || cost.value->workingBytes > available
                 || !reserve(work, limits.maximumWork, cost.value->work)
@@ -360,7 +376,7 @@ Result<std::vector<MapData::TerrainPathingResources>> Replay(const ResourceSourc
             const auto& edit = *journal->strokes[strokeIndex].units;
             const auto available = limits.maximumCandidateBytes - historyBytes;
             const auto cost = MapData::MeasureTerrainUnitsJournalEdit(edit.beforeBytes, edit.afterBytes,
-                available, limits.maximumWork - work);
+                available, MapData::TerrainStepWork(limits.maximumWork - work));
             if (!cost.Succeeded() || !cost.value || cost.value->workingBytes > available
                 || !reserve(work, limits.maximumWork, cost.value->work)
                 || !reserve(historyBytes, limits.maximumCandidateBytes, cost.value->retainedBytes))
@@ -380,7 +396,7 @@ Result<std::vector<MapData::TerrainPathingResources>> Replay(const ResourceSourc
             const auto actualAfter = *currentSettings.value - edit.settings.beforeBytes + edit.settings.afterBytes;
             const auto available = limits.maximumCandidateBytes - historyBytes;
             const auto cost = MapData::MeasureTerrainStartLocationsJournalEdit(edit.units.beforeBytes, edit.units.afterBytes,
-                *currentSettings.value, actualAfter, available, limits.maximumWork - work);
+                *currentSettings.value, actualAfter, available, MapData::TerrainStepWork(limits.maximumWork - work));
             if (!cost.Succeeded() || !cost.value || cost.value->workingBytes > available
                 || !reserve(work, limits.maximumWork, cost.value->work)
                 || !reserve(historyBytes, limits.maximumCandidateBytes, cost.value->retainedBytes))
@@ -533,7 +549,7 @@ Result<std::vector<MapData::TerrainPathingResources>> Replay(const ResourceSourc
                 || !reserve(ownedResources, limits.maximumResourceBytes, resources.value->OwnedCapacityBytes()))
                 return fail("TERRAIN_REPLAY_BUDGET", "范围实际规则的累计捕获或保留量超过重放预算。");
             auto plan = PrepareTerrainBoundsEdit(candidate, document, binding, *resources.value, *stroke.bounds,
-                limits.maximumCandidateBytes - historyBytes, limits.maximumWork - work);
+                limits.maximumCandidateBytes - historyBytes, MapData::TerrainStepWork(limits.maximumWork - work));
             if (!plan.Succeeded() || !plan.value) return {{}, plan.diagnostics};
             if (!reserve(work, limits.maximumWork, plan.value->Plan().PreparationWork())
                 || !reserve(work, limits.maximumWork, plan.value->Plan().RetainedCommandBytes(), 2)
@@ -681,12 +697,9 @@ Result<std::vector<MapData::TerrainPathingResources>> Replay(const ResourceSourc
         ++strokeIndex;
     }
     // 捕获之后可能发生来源变更；全部owners复核到同一实际来源后才返回候选。
-    for (std::size_t i = 0; i < owners.size(); ++i) {
-        const auto checked = capturedSessionOwners[i]
-            ? capturedSessionOwners[i]->Verify(owners[i], MapData::TerrainSavePlanLimits{}.maximumBytes)
-            : source.verify(owners[i], MapData::TerrainSavePlanLimits{}.maximumBytes);
-        if (!checked.Succeeded()) return {{}, checked.diagnostics};
-    }
+    archives.reset();
+    const auto verified = VerifyOwners(source, owners, capturedSessionOwners);
+    if (!verified.Succeeded()) return {{}, verified.diagnostics};
     for (const auto& owner : capturedResizeOwners) {
         const auto checked = source.verifyResize(owner, MapData::TerrainResizeLimits{});
         if (!checked.Succeeded()) return {{}, checked.diagnostics};

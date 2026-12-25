@@ -334,6 +334,26 @@ void PropagationAndDepthBudget() {
         "ordered convergence reaches beyond the one-vertex brush and its immediate neighbor");
 }
 
+void RecolouringRunsAcrossAWholeCliffField() {
+    // 一列高一列低，每一格都是悬崖，全图连成一片。圆刷四角外侧还是旧材质，换材质从那里一路传到底，
+    // 传播深度一千多层，远不止一个字节装得下的数。
+    const auto doodads = EmptyDoodads(); const TerrainStrokePoint point{1024, 1024}; auto grid = Flat();
+    for (std::uint32_t y = 0; y < 33; ++y) for (std::uint32_t x = 0; x < 33; ++x) At(grid, x, y).cliffAndLayerRaw = x % 2 ? 3 : 2;
+    auto brush = Brush(grid, TerrainWaterBrushKind::Shallow, TerrainBrushShape::Circle); brush.size = 2; brush.cliffTexture = 1;
+    const auto original = Bytes(grid); auto limited = grid;
+    TerrainWaterBrushLimits shallow; shallow.maximumRecursionDepth = 254;
+    const auto refused = ApplyTerrainWaterStroke(limited, Rules(), brush, std::span(&point, 1), doodads, {}, shallow);
+    Require(!refused.Succeeded() && refused.diagnostics.front().code == "TERRAIN_WATER_DEPTH_BUDGET" && Bytes(limited) == original,
+        "this field really needs a chain longer than 254 steps");
+    const auto applied = ApplyTerrainWaterStroke(grid, Rules(), brush, std::span(&point, 1), doodads);
+    Require(applied.Succeeded(), "a legal stroke is not refused because of its chain");
+    for (std::uint32_t y = 0; y < 33; ++y) for (std::uint32_t x = 12; x < 33; ++x)
+        Require(At(grid, x, y).CliffTextureIndex() == 1 && At(grid, x, y).CliffLevel() == (x % 2 ? 3 : 2),
+            "every connected cliff takes the new material and keeps its level");
+    TerrainWaterBrushLimits relaxed; ++relaxed.maximumRecursionDepth;
+    Require(!ApplyTerrainWaterStroke(grid, Rules(), brush, std::span(&point, 1), doodads, {}, relaxed).Succeeded(), "callers still cannot relax the limit");
+}
+
 void SpecialDoodadDeletesFirstMiddleAndLast() {
     const TerrainStrokePoint point{1024, 1024};
     for (const auto kind : {TerrainWaterBrushKind::Shallow, TerrainWaterBrushKind::Deep}) {
@@ -609,7 +629,7 @@ int main() {
         War3Map::TerrainFinitePlateauCases::Run();
         OwnedCandidateMatchesApplyAndPreservesInput();
         DryAnchorAndExactCoupling(); WetAnchorExactStepAndFixedStroke(); ExistingRampAnchorsKeepRawBaseAndCompleteGroundSeparate(); WaterLimitsAndOrderedShore();
-        AtomicFailureAndLocalDomain(); PropagationAndDepthBudget(); SpecialDoodadDeletesFirstMiddleAndLast();
+        AtomicFailureAndLocalDomain(); PropagationAndDepthBudget(); RecolouringRunsAcrossAWholeCliffField(); SpecialDoodadDeletesFirstMiddleAndLast();
         SpecialDoodadMultiDeleteUsesCollectedSourceOrder(); SpecialDoodadDuplicateXyUsesCurrentFirstRow();
         SpecialDoodadRepeatedPointsDoNotDeleteTwice(); SpecialDoodadRejectsLateShoreChange();
         SpecialDoodadChecksDoNotExpandProcessing(); OrdinaryDoodadExpansionIsBudgetedBeforeCopy(); SpecialDoodadSourceFactsAndFailuresAreAtomic();
@@ -620,6 +640,6 @@ int main() {
         SpecialRuntimeNoDeletionKeepsRawSource();
         SpecialRuntimeMappingKeepsBudgetsAndAtomicFailures();
         SpecialRuntimeDuplicateXyStillRejectsInvalidSurvivor();
-        std::cout << "TerrainWaterBrush: 23 scenario groups passed\n"; return 0;
+        std::cout << "TerrainWaterBrush: 24 scenario groups passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "TerrainWaterBrush: " << error.what() << '\n'; return 1; }
 }

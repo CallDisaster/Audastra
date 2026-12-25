@@ -67,21 +67,10 @@ struct TerrainNativeRampState {
 [[nodiscard]] Result<TerrainNativeRampState> QueryNativeTerrainRamp(
     const TerrainGridSnapshot& terrain, std::uint8_t maximumCliffLevel, std::uint32_t x, std::uint32_t y);
 
-// slot15 是未选悬崖材质的哨兵，不是第16个材质。只允许其所在侧的四个
-// 相邻地格全平、双侧完整3×3无坡道/边界/未知字段时，与实际有效槽互转。
-// 对称检查保留保存后撤销的能力；它不授予资源来源或WPM保存资格，调用方
-// 仍须核实有效槽的CliffTypes行，并完整生成和核对旧/新通行网格。
+// slot15 是未选悬崖材质的哨兵，不是第16个材质。块粘贴不做原版刷子的材质传播，所以只接受
+// 哨兵所在侧的四个相邻地格全平、双侧完整3×3无坡道/边界/未知字段时与实际有效槽互转。
+// 存盘不受这一条限制：通行不看悬崖材质，原版地图里没选材质的悬崖格很多。
 [[nodiscard]] bool IsNativeTerrainCliffSentinelTransition(
-    const TerrainGridSnapshot& before, const TerrainGridSnapshot& after, std::size_t index) noexcept;
-
-// 完整原版通行重建还可核对被降一级笔刷或水刷移除的干直坡坡脚；普通块粘贴不使用此例外。
-[[nodiscard]] bool IsNativeTerrainRemovedRampSentinelTransition(
-    const TerrainGridSnapshot& before, const TerrainGridSnapshot& after, std::size_t index) noexcept;
-
-// 15号哨兵顶点在平地上只改层级（如高度场整图统一悬崖层）：两侧都是15号、变体不变，且两侧各自的
-// 3×3 邻域（地图边缘只看图内邻点）与本点同层、无坡道。这样不形成悬崖，用不到材质，地图边缘与
-// 边界顶点同样适用。它只允许进入完整原版通行重建，调用方仍须完整生成并核对旧/新通行网格。
-[[nodiscard]] bool IsNativeTerrainFlatSentinelLevelShift(
     const TerrainGridSnapshot& before, const TerrainGridSnapshot& after, std::size_t index) noexcept;
 
 struct TerrainNativePathingInput {

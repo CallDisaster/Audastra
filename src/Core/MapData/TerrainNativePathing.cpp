@@ -398,56 +398,10 @@ bool ValidCliffSentinelVertex(const TerrainGridSnapshot& grid, const TerrainVert
         && (v.CliffTextureIndex() == 15 || v.CliffTextureIndex() < grid.header.cliffTilesets.size());
 }
 
-bool RemovedDryStraightStrip(const TerrainGridSnapshot& dry, const TerrainGridSnapshot& changed,
-    int x, int y, int lowLevel, bool flooded, std::uint16_t waterHeight) noexcept {
-    const int width = int(dry.header.width), height = int(dry.header.height);
-    constexpr std::array directions{std::pair{1, 0}, std::pair{-1, 0}, std::pair{0, 1}, std::pair{0, -1}};
-    for (const auto& [dx, dy] : directions) {
-        // 低、低、高的三点条带；两侧必须是相同台阶，不能借这条规则接受转角或连接坡。
-        for (int position = 0; position < 2; ++position) {
-            bool matches = true;
-            bool fullWater = flooded, footWater = true, loweredMiddle = !flooded;
-            for (int step = 0; step < 3 && matches; ++step) {
-                const int sx = x + (step - position) * dx, sy = y + (step - position) * dy;
-                if (sx < 1 || sy < 1 || sx + 1 >= width || sy + 1 >= height) { matches = false; break; }
-                const auto at = std::size_t(sy) * width + sx;
-                const auto& source = dry.vertices[at];
-                const auto& output = changed.vertices[at];
-                const auto level = lowLevel + (step == 2);
-                const bool dryOutput = !output.HasWater() && output.waterHeightAndFlagsRaw == source.waterHeightAndFlagsRaw;
-                const bool wetOutput = output.HasWater() && output.CliffLevel() == lowLevel - 1;
-                fullWater = fullWater && wetOutput && output.waterHeightAndFlagsRaw == waterHeight;
-                loweredMiddle = loweredMiddle && dryOutput && output.CliffLevel() == level - (step == 1);
-                // 最小浅水笔只淹低端时，原版仍清除三点R位；高端与两侧崖缘退到低层。
-                footWater = footWater && (step == 0
-                    ? wetOutput && (!flooded || output.waterHeightAndFlagsRaw == waterHeight)
-                    : dryOutput && output.CliffLevel() == lowLevel);
-                matches = ValidCliffSentinelVertex(dry, source) && ValidCliffSentinelVertex(changed, output)
-                    && source.IsRamp() && !source.HasWater() && source.CliffLevel() == level
-                    && !output.IsRamp() && output.groundHeightRaw == source.groundHeightRaw;
-                for (const int side : {-1, 1}) {
-                    const auto neighborIndex = std::size_t(sy + side * dx) * width + sx - side * dy;
-                    const auto& neighbor = dry.vertices[neighborIndex];
-                    matches = matches && ValidCliffSentinelVertex(dry, neighbor) && !neighbor.IsRamp()
-                        && !neighbor.HasWater() && neighbor.CliffLevel() == level
-                        && neighbor.groundHeightRaw == source.groundHeightRaw;
-                    if (step == 2 && footWater) {
-                        const auto& movedEdge = changed.vertices[neighborIndex];
-                        footWater = ValidCliffSentinelVertex(changed, movedEdge) && !movedEdge.IsRamp()
-                            && !movedEdge.HasWater() && movedEdge.CliffLevel() == lowLevel
-                            && movedEdge.groundHeightRaw == neighbor.groundHeightRaw
-                            && movedEdge.waterHeightAndFlagsRaw == neighbor.waterHeightAndFlagsRaw;
-                    }
-                }
-            }
-            if (matches && (fullWater || footWater || loweredMiddle)) return true;
-        }
-    }
-    return false;
-}
+} // namespace
 
-bool CliffSentinelTransition(const TerrainGridSnapshot& before, const TerrainGridSnapshot& after,
-    std::size_t index, bool removedRampFoot) noexcept {
+bool IsNativeTerrainCliffSentinelTransition(const TerrainGridSnapshot& before, const TerrainGridSnapshot& after,
+    std::size_t index) noexcept {
     const auto& header = before.header;
     if (header.version != 11 || after.header.version != 11
         || header.width < 3 || header.height < 3 || header.width > 2049 || header.height > 2049
@@ -465,68 +419,15 @@ bool CliffSentinelTransition(const TerrainGridSnapshot& before, const TerrainGri
     const auto x = index % header.width, y = index / header.width;
     if (x == 0 || y == 0 || x + 1 >= header.width || y + 1 >= header.height) return false;
     const auto& sentinel = oldSlot == 15 ? before : after;
-    const auto& foot = sentinel.vertices[index];
-    const auto& output = concrete.vertices[index];
-    const auto level = foot.CliffLevel();
-    const bool flooded = output.HasWater();
-    if (removedRampFoot && (!level || foot.HasWater() || output.CliffLevel() + flooded != level
-        || (!flooded && output.waterHeightAndFlagsRaw != foot.waterHeightAndFlagsRaw)
-        || foot.groundHeightRaw != output.groundHeightRaw))
-        return false;
-    bool oldRamp = false;
+    const auto level = sentinel.vertices[index].CliffLevel();
     for (auto ny = y - 1; ny <= y + 1; ++ny) for (auto nx = x - 1; nx <= x + 1; ++nx) {
         const auto at = ny * header.width + nx;
         // 四个相邻地格全部平等价于其九个角点层级相同；只看轴向四邻会漏掉对角悬崖。
         if (sentinel.vertices[at].CliffLevel() != level) return false;
-        if (!ValidCliffSentinelVertex(sentinel, sentinel.vertices[at])
-            || !ValidCliffSentinelVertex(concrete, concrete.vertices[at]) || concrete.vertices[at].IsRamp())
-            return false;
-        if (!sentinel.vertices[at].IsRamp()) continue;
-        if (!removedRampFoot || !RemovedDryStraightStrip(sentinel, concrete, int(nx), int(ny), level,
-            flooded, output.waterHeightAndFlagsRaw)) return false;
-        oldRamp = true;
+        if (!ValidCliffSentinelVertex(sentinel, sentinel.vertices[at]) || sentinel.vertices[at].IsRamp()
+            || !ValidCliffSentinelVertex(concrete, concrete.vertices[at]) || concrete.vertices[at].IsRamp()) return false;
     }
-    return !removedRampFoot || oldRamp;
-}
-} // namespace
-
-bool IsNativeTerrainCliffSentinelTransition(const TerrainGridSnapshot& before, const TerrainGridSnapshot& after,
-    std::size_t index) noexcept {
-    return CliffSentinelTransition(before, after, index, false);
-}
-
-bool IsNativeTerrainRemovedRampSentinelTransition(const TerrainGridSnapshot& before, const TerrainGridSnapshot& after,
-    std::size_t index) noexcept {
-    return CliffSentinelTransition(before, after, index, true);
-}
-
-bool IsNativeTerrainFlatSentinelLevelShift(const TerrainGridSnapshot& before, const TerrainGridSnapshot& after,
-    std::size_t index) noexcept {
-    const auto& header = before.header;
-    if (header.version != 11 || after.header.version != 11
-        || header.width < 2 || header.height < 2 || header.width > 2049 || header.height > 2049
-        || header.width != after.header.width || header.height != after.header.height
-        || before.vertices.size() != std::size_t(header.width) * header.height
-        || before.vertices.size() != after.vertices.size() || index >= before.vertices.size()) return false;
-    const auto& oldVertex = before.vertices[index];
-    const auto& newVertex = after.vertices[index];
-    if (oldVertex.CliffTextureIndex() != 15 || newVertex.CliffTextureIndex() != 15
-        || oldVertex.CliffVariation() != newVertex.CliffVariation() || oldVertex.CliffLevel() == newVertex.CliffLevel())
-        return false;
-    const std::size_t width = header.width, height = header.height;
-    const std::size_t x = index % width, y = index / width;
-    // 四周地格全平等价于图内3×3角点同层；边界与地图边缘顶点本就不可通行，只是不再排除。
-    const auto flat = [&](const TerrainGridSnapshot& grid, unsigned level) {
-        for (auto ny = y ? y - 1 : y; ny <= std::min(y + 1, height - 1); ++ny)
-            for (auto nx = x ? x - 1 : x; nx <= std::min(x + 1, width - 1); ++nx) {
-                const auto& v = grid.vertices[ny * width + nx];
-                if (unsigned(v.CliffLevel()) != level || v.IsRamp() || v.extendedTextureLayout || v.textureFlagsExtensionRaw
-                    || (v.groundHeightRaw & 0xc000) || v.UnknownWaterFlags() || v.CliffLevel() > 14 || v.CliffVariation() > 2)
-                    return false;
-            }
-        return true;
-    };
-    return flat(before, oldVertex.CliffLevel()) && flat(after, newVertex.CliffLevel());
+    return true;
 }
 
 namespace {

@@ -16,6 +16,14 @@ inline constexpr std::size_t kTerrainParsePeakMaximumBytes = 1024ull * 1024 * 10
         ? kTerrainParsePeakMaximumBytes : planBytes * kTerrainParsePeakScale;
 }
 
+// 一步地形记录（范围、装饰物、单位、起点）的工作量上限。整个重放序列的总预算比它大得多，
+// 把剩余预算交给单步以前先收回到这里，不然单步会当成放宽了自己的上限而拒绝。
+inline constexpr std::size_t kTerrainStepMaximumWork = 64ull * 1024 * 1024;
+
+[[nodiscard]] constexpr std::size_t TerrainStepWork(std::size_t budget) noexcept {
+    return budget < kTerrainStepMaximumWork ? budget : kTerrainStepMaximumWork;
+}
+
 // 一次精确读取地图成员的硬上限（ArchiveExactMemberLimits 的默认总量）。带解析工作的额度可以比它大，
 // 交给读取器之前先收回到这里。
 inline constexpr std::size_t kTerrainExactReadMaximumBytes = 64ull * 1024 * 1024;

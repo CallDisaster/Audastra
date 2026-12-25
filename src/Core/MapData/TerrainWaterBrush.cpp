@@ -95,6 +95,11 @@ struct DirtyBlocks {
     explicit DirtyBlocks(std::size_t count) : present(count) { entries.reserve(count); }
 };
 
+// 一条传播链每进一层都改了一个点，不会比全图的点还长；内存也按这个数计量。
+std::size_t DepthLimit(const TerrainWaterBrushLimits& limits, const TerrainGridSnapshot& terrain) {
+    return std::min<std::size_t>(limits.maximumRecursionDepth, terrain.vertices.size());
+}
+
 class StructuralTransaction {
 public:
     StructuralTransaction(TerrainGridSnapshot& candidate, const TerrainWaterLoadedRules& rules,
@@ -190,6 +195,7 @@ public:
 
 private:
     struct Frame { std::uint32_t x, y, depth; int next = 0, level = 0; std::uint8_t palette = 0; };
+    std::vector<Frame> stack_; // 三种传播轮流用，互不嵌套。
     TerrainGridSnapshot& grid_;
     const TerrainWaterLoadedRules& rules_;
     const StructuralBrush& brush_;
@@ -326,19 +332,19 @@ private:
         marker_[index] = static_cast<std::uint8_t>(depth + 1); return true;
     }
     void CheckDepth(std::uint32_t depth) {
-        if (depth > limits_.maximumRecursionDepth) Reject("TERRAIN_WATER_DEPTH_BUDGET", "水刷有序递归超过深度预算，整笔未修改。");
+        if (depth > DepthLimit(limits_, grid_)) Reject("TERRAIN_WATER_DEPTH_BUDGET", "水刷有序递归超过深度预算，整笔未修改。");
     }
     void LimitRaw(std::uint32_t x, std::uint32_t y) {
         if (!ClampRaw(x, y, 1)) return;
-        std::vector<Frame> stack; stack.reserve(limits_.maximumRecursionDepth); stack.push_back({x, y, 1});
-        while (!stack.empty()) {
+        stack_.assign(1, {x, y, 1});
+        while (!stack_.empty()) {
             Work();
-            auto& frame = stack.back(); if (frame.next == 9) { stack.pop_back(); continue; }
+            auto& frame = stack_.back(); if (frame.next == 9) { stack_.pop_back(); continue; }
             const int slot = frame.next++, dx = slot / 3 - 1, dy = slot % 3 - 1;
             const int nx = int(frame.x) + dx, ny = int(frame.y) + dy;
             if ((dx == 0 && dy == 0) || !Inside(nx, ny)) continue;
             const auto depth = frame.depth + 1; CheckDepth(depth);
-            if (ClampRaw(std::uint32_t(nx), std::uint32_t(ny), depth)) stack.push_back({std::uint32_t(nx), std::uint32_t(ny), depth});
+            if (ClampRaw(std::uint32_t(nx), std::uint32_t(ny), depth)) stack_.push_back({std::uint32_t(nx), std::uint32_t(ny), depth});
         }
     }
     bool CliffCell(int x, int y) {
@@ -363,11 +369,10 @@ private:
         return 0;
     }
     void LimitCliff(std::uint32_t x, std::uint32_t y, int palette) {
-        std::vector<Frame> stack; stack.reserve(limits_.maximumRecursionDepth);
-        stack.push_back({x, y, 1, 0, Read(x, y).CliffLevel()});
-        while (!stack.empty()) {
+        stack_.assign(1, {x, y, 1, 0, Read(x, y).CliffLevel()});
+        while (!stack_.empty()) {
             Work();
-            auto& frame = stack.back(); if (frame.next == 9) { stack.pop_back(); continue; }
+            auto& frame = stack_.back(); if (frame.next == 9) { stack_.pop_back(); continue; }
             const int slot = frame.next++, dx = slot / 3 - 1, dy = slot % 3 - 1;
             const int nx = int(frame.x) + dx, ny = int(frame.y) + dy;
             if (!Inside(nx, ny)) continue;
@@ -379,7 +384,7 @@ private:
             const auto depth = frame.depth + 1; CheckDepth(depth);
             SetCliff(next, target, palette, true); Commit(std::uint32_t(nx), std::uint32_t(ny), next);
             marker_[index] = static_cast<std::uint8_t>(depth);
-            stack.push_back({std::uint32_t(nx), std::uint32_t(ny), depth, 0, target});
+            stack_.push_back({std::uint32_t(nx), std::uint32_t(ny), depth, 0, target});
         }
     }
     void ConvergeCliffs(const DirtyBlocks& blocks, int palette) {
@@ -505,11 +510,10 @@ private:
     }
     void PropagatePalette(std::uint32_t x, std::uint32_t y) {
         if (!marker_[Index(x, y)]) return;
-        std::vector<Frame> stack; stack.reserve(limits_.maximumRecursionDepth);
-        stack.push_back({x, y, 1, 0, 0, Read(x, y).CliffTextureIndex()});
-        while (!stack.empty()) {
+        stack_.assign(1, {x, y, 1, 0, 0, Read(x, y).CliffTextureIndex()});
+        while (!stack_.empty()) {
             Work();
-            auto& frame = stack.back(); if (frame.next == 16) { stack.pop_back(); continue; }
+            auto& frame = stack_.back(); if (frame.next == 16) { stack_.pop_back(); continue; }
             const int slot = frame.next++, cell = slot / 4, corner = slot % 4;
             const int cx = int(frame.x) + cell / 2 - 1, cy = int(frame.y) + cell % 2 - 1;
             if (!CliffCell(cx, cy)) continue;
@@ -520,7 +524,7 @@ private:
             const auto depth = frame.depth + 1; CheckDepth(depth);
             SetCliff(next, next.CliffLevel(), frame.palette, false); Commit(nx, ny, next);
             marker_[index] = static_cast<std::uint8_t>(depth);
-            stack.push_back({nx, ny, depth, 0, 0, frame.palette});
+            stack_.push_back({nx, ny, depth, 0, 0, frame.palette});
         }
     }
     void ApplyCliff(GridPoint center, int target) {
@@ -904,7 +908,7 @@ std::size_t ValidateInputs(const TerrainGridSnapshot& terrain, const TerrainWate
         Reject("TERRAIN_WATER_SPECIAL_DOODAD_FACTS", "装饰物输入不在完整经典往返及本笔预算内。");
     charge(projection.value->placementCount); charge(projection.value->nestedRecordCount);
     add(std::size_t((terrain.header.width - 2) / 4 + 1) * ((terrain.header.height - 2) / 4 + 1), 3 * (sizeof(std::uint32_t) + 1));
-    add(limits.maximumRecursionDepth, 64);
+    add(DepthLimit(limits, terrain), 64);
     charge(shapes.size() * 2);
     std::vector<bool> shapeSeen(shapes.size());
     for (const auto& shape : shapes) {

@@ -820,12 +820,11 @@ void NativeCliffSlotsRequireBoundValidPaletteChanges() {
     Directory directory; Fixture fixture;
     NativeSources(fixture, NativeSettings());
     const auto source = fixture.Write(directory.path / "slot-domain.w3x");
-    for (const std::uint8_t slot : {1, 15}) {
-        // 15号哨兵只新增完整内圈平地能力；边缘没有完整3×3，仍须拒绝。
-        auto after = fixture.grid; after.vertices[slot == 15 ? 0 : 40].cliffAndLayerRaw = static_cast<std::uint8_t>((slot << 4) | 2);
+    {
+        auto after = fixture.grid; after.vertices[40].cliffAndLayerRaw = 0x12; // 表里只有0号
         const auto result = TerrainPathingResources::CaptureNative(source, fixture.grid, after, {}, 1024 * 1024);
         Require(!result.Succeeded() && HasCode(result.diagnostics, "TERRAIN_NATIVE_CLIFF_SLOT"),
-            "out-of-palette and incomplete-edge sentinel slots cannot acquire native save resources");
+            "a slot outside the palette cannot acquire native save resources");
     }
     for (const bool used : {false, true}) {
         auto appended = fixture.grid; appended.header.cliffTilesets.push_back("Cl02");
@@ -872,13 +871,20 @@ void NativeCliffSlotsRequireBoundValidPaletteChanges() {
         Require(!duplicate.Succeeded() && HasCode(duplicate.diagnostics, "TERRAIN_NATIVE_CLIFF_PALETTE_AMBIGUOUS"),
             "a new duplicate rawcode cannot acquire a palette resource owner");
     }
-    fixture.grid.vertices[0].cliffAndLayerRaw = 0xf2;
-    fixture.members[0].data = Take(SerializeMapTerrain(fixture.grid));
-    const auto sentinel = fixture.Write(directory.path / "old-sentinel.w3x");
-    auto resolved = fixture.grid; resolved.vertices[0].cliffAndLayerRaw = 2;
-    const auto oldInvalid = TerrainPathingResources::CaptureNative(sentinel, fixture.grid, resolved, {}, 1024 * 1024);
-    Require(!oldInvalid.Succeeded() && HasCode(oldInvalid.diagnostics, "TERRAIN_NATIVE_CLIFF_SLOT"),
-        "a new valid slot does not legitimize a sentinel with an incomplete edge neighborhood");
+    // 15号是没选类型：地图最边上的也能在它和实际材质之间来回改，真正用到的那一边仍要有材质行。
+    fixture.members.push_back({"TerrainArt/CliffTypes.slk", CliffTable()});
+    for (const bool reverse : {false, true}) {
+        auto before = fixture; auto after = fixture.grid;
+        (reverse ? before.grid : after).vertices[0].cliffAndLayerRaw = 0xf2;
+        before.members[0].data = Take(SerializeMapTerrain(before.grid));
+        const auto edge = before.Write(directory.path / (reverse ? "edge-resolved.w3x" : "edge-cleared.w3x"));
+        const auto captured = Take(TerrainPathingResources::CaptureNative(edge, before.grid, after, {}, 1024 * 1024));
+        Require(Take(captured.GenerateNative(after, 1024 * 1024)) == Bytes(32 * 32, std::byte{0x40}), "an edge vertex keeps its flat pathing");
+        before.members.pop_back();
+        const auto without = before.Write(directory.path / (reverse ? "edge-resolved-no-table.w3x" : "edge-cleared-no-table.w3x"));
+        Require(!TerrainPathingResources::CaptureNative(without, before.grid, after, {}, 1024 * 1024).Succeeded(),
+            "the concrete side still needs its actual cliff row");
+    }
 }
 
 void NativeFlatSentinelTransitionsBindOnlyConcreteResources() {
@@ -946,34 +952,61 @@ void NativeFlatSentinelTransitionsBindOnlyConcreteResources() {
     }
 }
 
-void NativeSentinelTransitionsRequireSafeCompleteFlatNeighborhoods() {
+void SentinelSlotsNeedOnlyTheirOwnRows() {
     Directory directory;
-    for (const bool reverse : {false, true}) for (const unsigned failure : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9}) {
+    // 同一处在“没选类型”（15）和实际材质之间来回改，周围是什么样子都不影响能不能保存；
+    // 通行只看高低、边界、水和地面，把类型和样式全换成最普通的，结果必须逐字节一样。
+    for (const bool reverse : {false, true}) for (const unsigned around : {0, 1, 2, 3, 4, 5, 6}) {
         Fixture fixture; fixture.grid.header.cliffTilesets.push_back("Cl02");
         for (auto& vertex : fixture.grid.vertices) vertex.cliffAndLayerRaw = 0xf2;
         auto after = fixture.grid;
         auto& sentinel = reverse ? after : fixture.grid;
         auto& concrete = reverse ? fixture.grid : after;
-        const std::size_t index = failure == 9 ? 0 : 40;
-        concrete.vertices[index].cliffAndLayerRaw = 0x12;
-        switch (failure) {
-        case 0: sentinel.vertices[50].cliffAndLayerRaw = 0xf3; break; // 对角点使incident cell非平。
-        case 1: fixture.grid.vertices[30].textureAndFlagsRaw |= 0x10; break;
-        case 2: after.vertices[50].textureAndFlagsRaw |= 0x80; break;
-        case 3: fixture.grid.vertices[39].waterHeightAndFlagsRaw |= 0x4000; break;
-        case 4: after.vertices[41].waterHeightAndFlagsRaw |= 0x8000; break;
-        case 5: fixture.grid.vertices[31].groundHeightRaw |= 0x4000; break;
-        case 6: sentinel.vertices[49].variationRaw = 3u << 5; break;
-        case 7: concrete.vertices[49].variationRaw = 3u << 5; break;
-        case 8: sentinel.vertices[48].cliffAndLayerRaw = 0x22; break;
-        default: break;
+        concrete.vertices[around == 6 ? 0 : 40].cliffAndLayerRaw = 0x12;
+        switch (around) {
+        case 0: sentinel.vertices[50].cliffAndLayerRaw = 0xf3; break; // 斜对面高一层，又不带类型
+        case 1: after.vertices[50].textureAndFlagsRaw |= 0x80; break; // 边界
+        case 2: fixture.grid.vertices[39].waterHeightAndFlagsRaw |= 0x4000; break; // 不可进入的地图边缘
+        case 3: sentinel.vertices[49].variationRaw = 3u << 5; break; // 旧图里样式不止0到2
+        case 4: concrete.vertices[49].variationRaw = 7u << 5; break;
+        case 5: for (auto* grid : {&fixture.grid, &after}) for (std::size_t i = 0; i < 81; i += 2) grid->vertices[i].cliffAndLayerRaw = 0xf4; break;
+        default: break; // 地图角上
         }
         fixture.terrain = Take(SerializeMapTerrain(fixture.grid)); fixture.members[0].data = fixture.terrain;
         NativeSources(fixture, NativeSettings()); fixture.members.push_back({"TerrainArt/CliffTypes.slk", CliffTable()});
-        const auto source = fixture.Write(directory.path / (std::string(reverse ? "reverse-" : "forward-") + std::to_string(failure) + ".w3x"));
+        const auto name = std::string(reverse ? "reverse-" : "forward-") + std::to_string(around);
+        const auto source = fixture.Write(directory.path / (name + ".w3x"));
+        const auto captured = Take(TerrainPathingResources::CaptureNative(source, fixture.grid, after, {}, 1024 * 1024));
+        auto plain = fixture; auto plainAfter = after;
+        for (auto* grid : {&plain.grid, &plainAfter}) for (auto& vertex : grid->vertices) {
+            vertex.cliffAndLayerRaw &= 0x0f; vertex.variationRaw &= 0x1f;
+        }
+        plain.terrain = Take(SerializeMapTerrain(plain.grid)); plain.members[0].data = plain.terrain;
+        const auto plainSource = plain.Write(directory.path / (name + "-plain.w3x"));
+        const auto expected = Take(TerrainPathingResources::CaptureNative(plainSource, plain.grid, plainAfter, {}, 1024 * 1024));
+        Require(Take(captured.GenerateNative(fixture.grid, 1024 * 1024)) == Take(expected.GenerateNative(plain.grid, 1024 * 1024))
+            && Take(captured.GenerateNative(after, 1024 * 1024)) == Take(expected.GenerateNative(plainAfter, 1024 * 1024)),
+            "cliff slots and variations never change the native pathing of either side");
+        const std::vector<MemberReplacement> output{{"war3map.w3e", Take(SerializeMapTerrain(after))}};
+        Check(captured.VerifyFrozenOutput(output, {}));
+        const auto saved = Take(MapArchiveSession::Open(Take(source.SaveCandidate(directory.path / (name + "-saved.w3x"), output)).path));
+        Check(captured.VerifyReadback(saved, 1024 * 1024));
+    }
+    // 真正不能存的：表里没有的类型（说得出是哪个顶点），和认不得的字段。
+    for (const unsigned bad : {0, 1, 2}) {
+        Fixture fixture; fixture.grid.header.cliffTilesets.push_back("Cl02");
+        for (auto& vertex : fixture.grid.vertices) vertex.cliffAndLayerRaw = 0xf2;
+        auto after = fixture.grid; after.vertices[40].cliffAndLayerRaw = 0x12;
+        if (bad == 0) after.vertices[48].cliffAndLayerRaw = 0x22;
+        if (bad == 1) after.vertices[41].waterHeightAndFlagsRaw |= 0x8000;
+        if (bad == 2) after.vertices[31].groundHeightRaw |= 0x4000;
+        fixture.terrain = Take(SerializeMapTerrain(fixture.grid)); fixture.members[0].data = fixture.terrain;
+        NativeSources(fixture, NativeSettings()); fixture.members.push_back({"TerrainArt/CliffTypes.slk", CliffTable()});
+        const auto source = fixture.Write(directory.path / ("bad-" + std::to_string(bad) + ".w3x"));
         const auto result = TerrainPathingResources::CaptureNative(source, fixture.grid, after, {}, 1024 * 1024);
-        Require(!result.Succeeded() && HasCode(result.diagnostics, "TERRAIN_NATIVE_CLIFF_SLOT"),
-            "actual cliff rows cannot legitimize a nonflat, ramp, boundary, unknown or incomplete sentinel neighborhood");
+        if (bad == 0) Require(!result.Succeeded() && HasCode(result.diagnostics, "TERRAIN_NATIVE_CLIFF_SLOT")
+            && result.diagnostics.front().message.find("顶点48") != std::string::npos, "a slot outside the table is refused and located");
+        else Require(!result.Succeeded() || !result.value->GenerateNative(after, 1024 * 1024).Succeeded(), "unknown terrain bits stay refused");
     }
 }
 
@@ -1075,7 +1108,7 @@ int main() {
         NativeChangedCliffSlotsBindActualRowsAndWinners();
         NativeCliffSlotsRequireBoundValidPaletteChanges();
         NativeFlatSentinelTransitionsBindOnlyConcreteResources();
-        NativeSentinelTransitionsRequireSafeCompleteFlatNeighborhoods();
+        SentinelSlotsNeedOnlyTheirOwnRows();
         NativeCoreRequiresObjectAdapterForNonemptyPlacements();
         NativeDirectoryCaptureUsesTheSameFrozenResources();
         CliffRefinementRequiresTheSameBlockingOutline();

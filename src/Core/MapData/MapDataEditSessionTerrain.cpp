@@ -1102,8 +1102,8 @@ Status MapDataEditSession::VerifyTerrainCandidateForSave(
     const TerrainPathingResources* resources, const std::vector<std::byte>* restrictions,
     const std::optional<std::vector<std::byte>>* units, bool nativeRebuild,
     const TerrainNativeUnitsProof* nativeUnits, const TerrainNativeDoodadsProof* nativeDoodads) const {
-    const auto reject = [](const char* reason) {
-        return Status::Failure("MapData.Edit", "MAP_TERRAIN_PATHING_UNVERIFIED", reason);
+    const auto reject = [](std::string reason) {
+        return Status::Failure("MapData.Edit", "MAP_TERRAIN_PATHING_UNVERIFIED", std::move(reason));
     };
     if (resizeDraftState_) return reject("扩裁raw inspection不持有typed来源资格；必须从实际来源完整重放后才能保存。");
     // 即使可信范围已经保存且W3E/WPM无净差，也不能让随后raw设置或草稿覆写
@@ -1237,18 +1237,13 @@ Status MapDataEditSession::VerifyTerrainCandidateForSave(
         if (nativeRebuild) {
             // 此内部路径仅跳过“原通行必须不变”的比较；正式计划仍须用真实规则
             // 对完整旧/新输入重算，并逐格核对旧WPM。普通公开保存门不走此分支。
-            // 水刷会从既有悬崖表选槽并生成0..2变体；平地slot15可选材质并在撤销时复原。
-            // 此例外只使用共享的完整邻域检查，未知旧变体不能借覆盖清除后获准保存。
+            // 通行只看层级和坡道，不看悬崖的材质和变体。原版自己的地图里，悬崖格四角都没选材质（15）、变体大于2的点都很多：
+            // 原版按四角、周围两格、最后第0种的次序取材质，刷子也照样改这些点，撤销还会把它们带回来。所以只拦指到表外的材质。
             // 资源owner另核对CliffTypes的真实旧/新行，不能单凭槽位合法授予规则来源。
             if ((cliffChanged || cliffTextureChanged || cliffVariationChanged)
-                && (before.CliffVariation() > 2 || after.CliffVariation() > 2
-                    || ((before.CliffTextureIndex() >= oldHeader.cliffTilesets.size()
-                        || after.CliffTextureIndex() >= newHeader.cliffTilesets.size()
-                        || before.CliffTextureIndex() >= 15 || after.CliffTextureIndex() >= 15)
-                        && !IsNativeTerrainCliffSentinelTransition(*terrainOriginal_, *terrain, index)
-                        && !IsNativeTerrainRemovedRampSentinelTransition(*terrainOriginal_, *terrain, index)
-                        && !IsNativeTerrainFlatSentinelLevelShift(*terrainOriginal_, *terrain, index))))
-                return reject("悬崖修改需要有效槽和0到2变体；未选材质哨兵只允许已核对的完整平地互转、平地整体换层或已移除的干直坡坡脚互转");
+                && after.CliffTextureIndex() != 15 && after.CliffTextureIndex() >= newHeader.cliffTilesets.size())
+                return reject("悬崖修改用到了地图悬崖类型表里没有的类型：顶点("
+                    + std::to_string(index % newHeader.width) + "," + std::to_string(index / newHeader.width) + ")");
             if (before.groundHeightRaw != after.groundHeightRaw
                 && ((before.groundHeightRaw | after.groundHeightRaw) & 0xc000) != 0)
                 return reject("高度修改超出现有14位可写范围，未知wire高度位必须原样保留");

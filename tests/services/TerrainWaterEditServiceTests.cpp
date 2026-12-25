@@ -372,6 +372,73 @@ void AggregateWorkAndHistoryCannotRestartAfterTheFirstCommand() {
     }
 }
 
+// 画了几十笔悬崖和水的工程，重开以后要能一笔笔撤销。每一笔都按读规则时的峰值记账，以前二十来笔就超了累计上限。
+void LongStrokeHistoriesComeBackWhole() {
+    Fixture f;
+    // 单个成员最多读 2 MiB，两张配置各垫到接近上限，四十笔合起来才超得过原来的累计额度。
+    std::size_t padded = 0;
+    for (auto& member : f.members) if (member.name == "UI/WorldEditData.txt" || member.name == "UI/MiscData.txt") {
+        member.data.resize(member.data.size() + 1'900'000, std::byte{'\n'}); ++padded;
+    }
+    Require(padded == 2, "both rule files are padded");
+    f.source = std::make_unique<MapArchiveSession>(Take(MapArchiveSession::Open(
+        Take(WriteVerifiedArchive(f.root / "long-history.w3x", f.members)).path)));
+    std::vector<TerrainStrokeIntent> intents;
+    for (unsigned i = 0; i < 40; ++i) {
+        TerrainStrokeIntent intent;
+        intent.points = {{(4 + i * 7 % 25) * 128.0, (4 + i * 11 % 25) * 128.0}};
+        if (i % 4 == 3) {
+            intent.waterBrush = TerrainWaterStrokeOptions{};
+            intent.waterBrush->randomSeed = i;
+        } else {
+            intent.brush.kind = TerrainBrushKind::CliffLevel;
+            intent.brush.size = 2;
+            intent.brush.levelDelta = i % 4 == 1 ? -1 : 1;
+            intent.brush.seed = i;
+        }
+        intents.push_back(std::move(intent));
+    }
+    const auto replayed = Take(ReplayFixture(f, *f.source, intents));
+    Require(replayed.waterOwners.size() == intents.size()
+        && replayed.waterOwners.front().CaptureBudgetBytes() * intents.size() > 128u * 1024u * 1024u,
+        "forty strokes really pass the former cumulative resource limit");
+    const auto journal = Take(EncodeTerrainStrokeJournal(Take(TerrainPathingSave::CaptureJournal(*f.source, *replayed.session))));
+    const auto restored = Take(TerrainPathingSave::RestoreJournal(*f.source, MapDocument::FromMembers(f.members),
+        f.members[0].data, f.members[1].data, Take(DecodeTerrainStrokeJournal(journal)), *replayed.session, f.game));
+    Require(restored.receipts.size() == intents.size()
+        && Take(SerializeMapTerrain(*restored.session->Terrain())) == Take(SerializeMapTerrain(*replayed.session->Terrain())),
+        "every stroke comes back with its own receipt");
+    for (auto receipt = restored.receipts.rbegin(); receipt != restored.receipts.rend(); ++receipt)
+        Require(restored.session->Replay(*receipt, false).Succeeded(), "each restored stroke can be undone");
+    Require(Take(SerializeMapTerrain(*restored.session->Terrain())) == f.members[0].data, "undoing all of them returns the original terrain");
+}
+
+// 重放时几十笔共用打开的游戏归档，来源相同的规则只核一遍；换了游戏目录、换了规则都不能混过去。
+void SharedArchivesKeepEverySourceApart() {
+    Fixture f;
+    const auto otherGame = f.root / "other-game"; std::filesystem::create_directory(otherGame);
+    Take(WriteVerifiedArchive(otherGame / "war3.mpq", std::vector<MapArchiveMember>{
+        {"fixture.txt", Text("private fixture")}, {"Units/MiscData.txt", Text("[Unrelated]\nValue=1\n")}}));
+    const auto capture = [&](const std::filesystem::path& game) {
+        return Take(TerrainPathingSave::CaptureWaterBrushRules(*f.source, f.grid, *f.edits->Terrain(), {}, game, true, kResourceBudget));
+    };
+    const auto first = capture(f.game), second = capture(otherGame);
+    Require(first.SameSourceInputs(capture(f.game)) && !first.SameSourceInputs(second), "only the same sources count as the same");
+    {
+        const TerrainPathingResources::SharedGameArchives archives;
+        Require(capture(f.game).SameSourceInputs(first) && capture(otherGame).SameSourceInputs(second), "another game folder is opened anew");
+        {
+            const TerrainPathingResources::SharedGameArchives inner;
+            Require(capture(otherGame).SameSourceInputs(second), "a nested scope reads the same sources");
+        }
+        Require(capture(f.game).SameSourceInputs(first), "switching back reads the first folder again");
+    }
+    Require(capture(f.game).SameSourceInputs(first), "nothing stays shared afterwards");
+    const auto native = Take(TerrainPathingSave::CaptureNative(*f.source, f.grid, f.grid, f.game, kResourceBudget));
+    Require(!native.SameSourceInputs(first) && !first.SameSourceInputs(native) && !native.SameSourceInputs(native),
+        "save resources are always verified on their own");
+}
+
 void AnomalousCliffPropagationHasAnExactWholeStrokeBound() {
     Fixture f;
     for (const auto x : {16u, 20u}) {
@@ -1226,6 +1293,8 @@ int main() {
         ReplayAggregateResourceLimitRejectsOnlyTheSequence();
         LargeOrdinaryReplayFitsTheUnchangedDefaultBudgets();
         AggregateWorkAndHistoryCannotRestartAfterTheFirstCommand();
+        LongStrokeHistoriesComeBackWhole();
+        SharedArchivesKeepEverySourceApart();
         AnomalousCliffPropagationHasAnExactWholeStrokeBound();
         OneAnchorAndWholePointSequenceShareCoreCommand();
         OrderedSourceAndOptionsCannotBeSubstituted();

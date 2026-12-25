@@ -43,6 +43,10 @@ struct DraftPreparation {
     const MapData::MapDataEditSession& expected, const DraftPreparation& preparation);
 [[nodiscard]] bool SourceMatches(const MapDocument& original, std::span<const std::byte> terrain,
     std::span<const std::byte> pathing, std::span<const ArchiveExactMember> actual);
+// 核对每笔规则捕获时的来源现在还是原样；sessions与owners逐项对应。
+// 几十笔悬崖和水通常读的是同一份规则，来源逐项相同的只核一次。
+[[nodiscard]] Status VerifyOwners(const ResourceSource& source, std::span<const MapData::TerrainPathingResources> owners,
+    std::span<const std::shared_ptr<const TerrainSessionResources>> sessions);
 [[nodiscard]] Result<std::vector<MapData::TerrainPathingResources>> Replay(const ResourceSource& source,
     MapData::MapDataEditSession& candidate, const MapData::TerrainGridSnapshot& sourceTerrain,
     std::size_t pathingBytes, std::span<const MapData::TerrainStrokeIntent> strokes,
