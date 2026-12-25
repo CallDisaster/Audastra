@@ -830,7 +830,7 @@ void WorldModule::ConnectEditing() {
         if (CurrentTool() == Tool::Scatter) { scatter_->Begin(x, y); return; }
         if (CurrentTool() == Tool::Region) { StartRegionStroke(x, y); return; }
         brushCursor_ = std::array{x, y};
-        if (viewport_->BrushHeld()) { heldStrokes_.push_back({ReadBrushChoice(), {{x, y}}}); UpdateOverlay(); }
+        if (viewport_->BrushHeld()) { heldStrokes_.push_back({ReadBrushChoice(), {{x, y}}}); TrackHeldStrokes(); UpdateOverlay(); }
         else StartTerrainStroke(x, y, ReadBrushChoice());
     });
     connect(viewport_, &WorldViewport::TerrainStrokeMoved, this, [this](double x, double y) {
@@ -850,7 +850,7 @@ void WorldModule::ConnectEditing() {
     connect(viewport_, &WorldViewport::TerrainStrokeCancelled, this, [this] {
         if (scatter_->StrokeActive()) scatter_->Cancel();
         else if (regionStroke_) CancelRegionStroke();
-        else if (HoldingStroke()) heldStrokes_.pop_back();
+        else if (HoldingStroke()) { heldStrokes_.pop_back(); TrackHeldStrokes(); }
         else CancelTerrainStroke();
     });
     connect(viewport_, &WorldViewport::SurfaceHovered, this, [this](double x, double y, double z) {

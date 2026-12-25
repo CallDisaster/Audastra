@@ -256,7 +256,7 @@ void WorldModule::UpdateTerrainBoundsControls() {
 
 void WorldModule::StartTerrainBoundsTask(bool apply) {
     if (!terrainBoundsStatus_ || terrainBoundsWorker_ || terrainResizeWorker_ || project_.savingMap_ || !project_.mapDataUndoStack_
-        || !project_.mapEdits_ || strokeBase_ || waterCommit_) return;
+        || !project_.mapEdits_ || TerrainStrokePending()) return;
     UpdateTerrainBoundsControls();
     if (apply ? !terrainBoundsApply_->isEnabled() : !terrainBoundsRead_->isEnabled()) return;
     std::optional<Rectangle> intent;
@@ -304,7 +304,7 @@ void WorldModule::StartTerrainBoundsTask(bool apply) {
         terrainBoundsStatus_->setProperty("prepareMilliseconds", result->milliseconds);
         const auto current = [&] {
             return !project_.savingMap_ && project_.mapDataUndoStack_ && project_.mapEdits_
-                && !strokeBase_ && !waterCommit_
+                && !TerrainStrokePending()
                 && QtProject::TerrainWaterEditRequestCurrent(project_, *ownedRequest, true);
         };
         if (!current()) result->status = BoundsFailure("WORLD_BOUNDS_EDIT_STALE", "地图或修订已变化，本次范围未提交，请重新读取。");

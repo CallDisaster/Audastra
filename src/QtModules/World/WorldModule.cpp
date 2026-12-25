@@ -306,6 +306,8 @@ WorldModule::WorldModule(QtProject::EditorProject& project, const War3RenderPlug
     // 不跟着走一步，下一次改摆放就对不上修订，得把所有模型重新读一遍。
     for (auto* stack : {project_.mapDataUndoStack_, project_.mapSettingsUndoStack_, project_.soundUndoStack_})
         if (stack) connect(stack, &QUndoStack::indexChanged, this, &WorldModule::RefreshMapEdits);
+    heldStrokesTimer_.setSingleShot(true);
+    connect(&heldStrokesTimer_, &QTimer::timeout, this, &WorldModule::DrawHeldStrokes);
     LoadWarVKLightingSetting();
 }
 
@@ -687,7 +689,7 @@ void WorldModule::Refresh() {
     waterCommitToken_.reset(); terrainPaletteCommitToken_.reset();
     StopTerrainBlockTool(true);
     InvalidateWaterBrushCapture();
-    resumeBrushAfterRender_ = false; DropHeldStrokes();
+    resumeBrushAfterRender_ = false; LoseHeldStrokes();
     // 散布的地形、模型表面与缓存、拖到一半的区域都属于旧地图：换图或重读时关掉。
     ReleaseBrushTools();
     // 同一张地图重新读取时保留当前视角；换图时下面的比较不成立，回到默认游戏视角。
@@ -1433,7 +1435,7 @@ void WorldModule::RefreshMapEdits() {
     const auto source = project_.mapEdits_ ? project_.mapEdits_->Terrain() : nullptr;
     if (source && source != rawTerrain_) {
         strokeBase_.reset(); strokePoints_.clear(); strokeWaterBrush_.reset(); strokeWaterCapture_.reset();
-        DropHeldStrokes(); // 撤销、重做或别处改了地形：还没画上去的几笔不再画
+        if (!askingStrandedUnits_) DropHeldStrokes(); // 撤销、重做或别处改了地形：还没画上去的几笔不再画
         resumeBrushAfterRender_ = resumeBrushAfterRender_ || (terrainToggle_ && terrainToggle_->isChecked());
         if (terrainToggle_ && terrainToggle_->isChecked()) terrainToggle_->setChecked(false);
         else if (viewport_->StrokeActive() && !OwnBrush()) viewport_->SetBrushMode(false);
@@ -1452,7 +1454,8 @@ void WorldModule::RefreshMapEdits() {
 bool WorldModule::StructuralBrushEnforceWaterLimits() const {
     return terrainBlockPasting_ || NextBrushKind() == MapData::TerrainBrushKind::CornerRamp
         || NextBrushKind() == MapData::TerrainBrushKind::StraightRamp
-        || (terrainEnforceWaterLimits_ && terrainEnforceWaterLimits_->isChecked());
+        || (heldStrokes_.empty() ? terrainEnforceWaterLimits_ && terrainEnforceWaterLimits_->isChecked()
+                                 : heldStrokes_.front().choice.waterLimits);
 }
 
 bool WorldModule::WaterBrushCaptureCurrent() const {
@@ -1860,9 +1863,11 @@ bool WorldModule::eventFilter(QObject* watched, QEvent* event) {
     if (watched->objectName() == QStringLiteral("worldToolbar") &&
         (event->type() == QEvent::Resize || event->type() == QEvent::FontChange))
         QTimer::singleShot(0, this, &WorldModule::UpdateToolbarLayout);
-    // 点选期间离开世界页：结束点选，参数保持原值（最小化等系统隐藏不算离开）。
-    if (watched == page_ && event->type() == QEvent::Hide && !event->spontaneous() && MapPicking())
-        mapPick_->Cancel(QtProject::WorldPickBroker::End::Left, mapPick_->Serial());
+    // 离开世界页（最小化等系统隐藏不算）：点选结束，参数保持原值；记下来还没画的笔划放弃，藏着的页面不会再画它们。
+    if (watched == page_ && event->type() == QEvent::Hide && !event->spontaneous()) {
+        if (MapPicking()) mapPick_->Cancel(QtProject::WorldPickBroker::End::Left, mapPick_->Serial());
+        LoseHeldStrokes();
+    }
     if (watched == page_ && event->type() == QEvent::Show && needsRefresh_)
         QTimer::singleShot(0, this, [this] { if (page_ && page_->isVisible() && needsRefresh_) Refresh(); });
     else if (watched == page_ && event->type() == QEvent::Show && objectModelsStale_)

@@ -46,7 +46,7 @@ QString ReportText(const MapData::TerrainHeightfieldReport& report) {
 
 void WorldModule::ImportTerrainHeightfield() {
     if (!page_ || !project_.mapEdits_ || !rawTerrain_ || project_.mapEdits_->Terrain() != rawTerrain_
-        || worker_ || waterCommit_ || project_.savingMap_) {
+        || worker_ || TerrainStrokePending() || project_.savingMap_) {
         terrainBlockStatus_->setText(tr("请等待当前地形显示完成后再导入高度场")); return;
     }
     const auto terrain = rawTerrain_;
@@ -122,7 +122,7 @@ void WorldModule::ImportTerrainHeightfield() {
     connect(sink, &QDoubleSpinBox::valueChanged, &dialog, [&] { refresh(); });
     if (dialog.exec() != QDialog::Accepted || !conversion) return;
     // 模态期间实时工具仍可能改图；换算只依赖网格尺寸和原点，地形对象变化则要求重新导入。
-    if (!page_ || !project_.mapEdits_ || project_.mapEdits_->Terrain() != terrain || worker_ || waterCommit_
+    if (!page_ || !project_.mapEdits_ || project_.mapEdits_->Terrain() != terrain || worker_ || TerrainStrokePending()
         || project_.savingMap_) {
         terrainBlockStatus_->setText(tr("地形已变化或正忙，高度场未导入，请重新导入")); return;
     }

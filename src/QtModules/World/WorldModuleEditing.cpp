@@ -31,6 +31,7 @@
 #include <QComboBox>
 #include <QCheckBox>
 #include <QAction>
+#include <QApplication>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
@@ -39,6 +40,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScopedValueRollback>
 #include <QTimer>
 #include <QThread>
 #include <QUndoStack>
@@ -886,6 +888,7 @@ WorldModule::TerrainBrushChoice WorldModule::ReadBrushChoice() const {
     TerrainBrushChoice choice;
     choice.water = CurrentWaterBrushKind();
     choice.cliffTexture = terrainCliffTexture_->currentIndex();
+    choice.waterLimits = terrainEnforceWaterLimits_->isChecked();
     auto& brush = choice.brush;
     brush.kind = CurrentBrushKind();
     brush.shape = static_cast<MapData::TerrainBrushShape>(std::max(0, terrainShapes_->checkedId()));
@@ -1323,6 +1326,7 @@ void WorldModule::ResolveStrandedUnits(std::shared_ptr<const MapData::TerrainGri
     auto* remove = box.addButton(tr("移除这些单位"), QMessageBox::DestructiveRole);
     auto* undo = box.addButton(tr("撤销这一笔"), QMessageBox::RejectRole);
     box.setDefaultButton(move); box.setEscapeButton(undo);
+    const QScopedValueRollback<bool> asking(askingStrandedUnits_, true);
     box.exec();
     if (!page_ || !project_.mapEdits_ || project_.mapEdits_->Revision() != revision) return; // 期间地图已变化，不再按旧结果处理
     if (box.clickedButton() == undo) {
@@ -1403,10 +1407,14 @@ void WorldModule::UpdateBrushHold() {
         && (resumeBrushAfterRender_ || (terrainToggle_->isChecked() && NeedsStructuralBrushRules() && waterCaptureRequest_));
     if (!ready && !coming) { DropHeldStrokes(); return; }
     viewport_->SetBrushHeld(!ready || !heldStrokes_.empty());
-    if (ready && !heldStrokes_.empty()) QTimer::singleShot(0, this, &WorldModule::DrawHeldStrokes);
+    if (ready && !heldStrokes_.empty()) heldStrokesTimer_.start(0);
 }
 
 void WorldModule::DrawHeldStrokes() {
+    // 保存和准备测试的时候不能改工程；有窗口在等作者回答也先停着，免得把它正在问的地形又改掉
+    if (!heldStrokes_.empty() && (project_.savingMap_ || askingStrandedUnits_ || QApplication::activeModalWidget())) {
+        heldStrokesTimer_.start(100); return;
+    }
     while (viewport_ && viewport_->BrushMode() && !strokeBase_) {
         if (NeedsStructuralBrushRules() && !WaterBrushCaptureCurrent()) { // 和刚画完的种类不同：先读这一种的规则
             viewport_->SetBrushMode(false); QueueWaterBrushCapture(); break;
@@ -1420,19 +1428,32 @@ void WorldModule::DrawHeldStrokes() {
         if (!heldStrokes_.empty()) heldStrokes_.pop_front();
         if (!stroke.finished) break; // 鼠标还按着：往后就是普通的一笔
     }
+    TrackHeldStrokes();
     UpdateBrushHold();
     UpdateOverlay();
 }
 
 void WorldModule::DropHeldStrokes() {
     if (viewport_) viewport_->SetBrushHeld(false); // 还按着的一笔由视口取消
+    heldStrokesTimer_.stop();
     if (heldStrokes_.empty()) return;
-    heldStrokes_.clear();
+    heldStrokes_.clear(); TrackHeldStrokes();
     UpdateOverlay();
 }
 
+void WorldModule::LoseHeldStrokes() {
+    if (!heldStrokes_.empty()) project_.AddDiagnostic(tr("警告"), tr("世界"), QStringLiteral("TERRAIN_STROKES_NOT_DRAWN"),
+        tr("还有 %1 笔没来得及画到地图上，已经放弃。").arg(heldStrokes_.size()));
+    DropHeldStrokes();
+}
+
+void WorldModule::TrackHeldStrokes() {
+    if (heldStrokes_.empty()) heldStrokesToken_.reset();
+    else if (!heldStrokesToken_) heldStrokesToken_ = project_.BeginPendingTerrainCommit();
+}
+
 void WorldModule::EditTerrainTextureSlot(bool cliff, bool append) {
-    if (!project_.mapEdits_ || !project_.mapDataUndoStack_ || strokeBase_ || waterCommit_ || terrainPaletteWorker_ || project_.savingMap_) return;
+    if (!project_.mapEdits_ || !project_.mapDataUndoStack_ || TerrainStrokePending() || terrainPaletteWorker_ || project_.savingMap_) return;
     const auto source = project_.mapEdits_->Terrain();
     if (!source || source != rawTerrain_) return;
     const auto& table = cliff ? source->header.cliffTilesets : source->header.groundTilesets;
@@ -1508,7 +1529,7 @@ void WorldModule::EditTerrainTextureSlot(bool cliff, bool append) {
         if (!page_ || generation != generation_) return;
         page_->setProperty("terrainPalettePending", false);
         const auto current = [&] {
-            return !project_.savingMap_ && project_.mapDataUndoStack_ && !strokeBase_ && !waterCommit_
+            return !project_.savingMap_ && project_.mapDataUndoStack_ && !TerrainStrokePending()
                 && project_.mapEdits_ && project_.mapEdits_->SessionIdentity() == sessionIdentity
                 && project_.mapEdits_->Revision() == before && project_.mapEdits_->Terrain() == source
                 && project_.editRevision_.Generation() == projectGeneration && project_.editRevision_.Revision() == projectRevision

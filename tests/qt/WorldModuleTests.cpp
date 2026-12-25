@@ -50,6 +50,7 @@
 #include "MdxTestModel.h"
 #include "EditorPresentationFixture.h"
 #include "SyntheticObjectCatalogFixture.h"
+#include "../support/OwnGameFolder.h"
 #include "../../src/Render/Scene/ModelSkinInput.h"
 #include "../../src/Render/Particles/ParticleInput.h"
 
@@ -64,7 +65,9 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QDialog>
 #include <QInputDialog>
+#include <QMessageBox>
 #include <QComboBox>
 #include <QLabel>
 #include <QLineEdit>
@@ -898,6 +901,13 @@ private slots:
     void QuickStrokesAreAllDrawn();
     void HeldStrokesFollowTheMouseAndCanBeDropped();
     void UnchangedStrokeLeavesTheBrushReady();
+    void HeldStrokesHoldBackSaving();
+    void HeldStrokesWaitForSavingAndDialogs();
+    void DroppedStrokesReleaseSavingAtOnce_data();
+    void DroppedStrokesReleaseSavingAtOnce();
+    void HeldStrokesWaitForTheStrandedUnitAnswer_data();
+    void HeldStrokesWaitForTheStrandedUnitAnswer();
+    void HeldStrokesAreNotLostToOtherTerrainEdits();
     void TerrainWaterBrushDropsCancelledCommit_data();
     void TerrainWaterBrushDropsCancelledCommit();
     void TerrainTextureSlotUsesSharedTransaction();
@@ -4556,7 +4566,8 @@ void WorldModuleTests::TerrainWaterBrushRejectsChangedGameResources() {
 
 namespace {
 // 连画三笔，每一笔的尺寸都不同，最后一笔换一种笔刷。wait：每一笔都等笔刷恢复了再画。
-void PaintThreeStrokes(const QString& first, const QString& last, bool wait, std::vector<std::byte>& result) {
+// limits：画最后一笔以前改一下“限制水面高度”，前两笔仍按原来勾着的画。
+void PaintThreeStrokes(const QString& first, const QString& last, bool limits, bool wait, std::vector<std::byte>& result) {
     QTemporaryDir directory; QVERIFY(directory.isValid());
     QtProject::EditorProject project;
     Tests::InstallTerrainWaterProject(project, directory.path().toStdWString(), false);
@@ -4568,10 +4579,11 @@ void PaintThreeStrokes(const QString& first, const QString& last, bool wait, std
     auto* other = page->findChild<QToolButton*>(last);
     auto* toggle = page->findChild<QPushButton*>("worldTerrainToggle");
     auto* radius = page->findChild<QSpinBox*>("worldTerrainRadius");
-    QVERIFY(brush && other && toggle && radius);
+    auto* enforce = page->findChild<QCheckBox*>("worldTerrainEnforceWaterLimits");
+    QVERIFY(brush && other && toggle && radius && enforce);
     brush->click(); QTRY_VERIFY(toggle->isEnabled()); toggle->click();
     for (int stroke = 0; stroke < 3; ++stroke) {
-        if (stroke == 2) other->click();
+        if (stroke == 2) { other->click(); if (limits) enforce->click(); }
         if (wait || stroke == 0) QTRY_VERIFY(viewport->BrushMode() && !viewport->BrushHeld());
         radius->setValue(stroke % 2 + 1);
         const double y = 256 + stroke * 256;
@@ -4588,18 +4600,19 @@ void PaintThreeStrokes(const QString& first, const QString& last, bool wait, std
 } // namespace
 
 void WorldModuleTests::QuickStrokesAreAllDrawn_data() {
-    QTest::addColumn<QString>("first"); QTest::addColumn<QString>("last");
-    QTest::newRow("water") << QStringLiteral("worldTerrainBrushShallowWater") << QStringLiteral("worldTerrainBrushShallowWater");
-    QTest::newRow("raise") << QStringLiteral("worldTerrainBrushRaise") << QStringLiteral("worldTerrainBrushRaise");
-    QTest::newRow("water-then-raise") << QStringLiteral("worldTerrainBrushShallowWater") << QStringLiteral("worldTerrainBrushRaise");
-    QTest::newRow("raise-then-water") << QStringLiteral("worldTerrainBrushRaise") << QStringLiteral("worldTerrainBrushDeepWater");
+    QTest::addColumn<QString>("first"); QTest::addColumn<QString>("last"); QTest::addColumn<bool>("limits");
+    QTest::newRow("water") << QStringLiteral("worldTerrainBrushShallowWater") << QStringLiteral("worldTerrainBrushShallowWater") << false;
+    QTest::newRow("raise") << QStringLiteral("worldTerrainBrushRaise") << QStringLiteral("worldTerrainBrushRaise") << false;
+    QTest::newRow("water-then-raise") << QStringLiteral("worldTerrainBrushShallowWater") << QStringLiteral("worldTerrainBrushRaise") << false;
+    QTest::newRow("raise-then-water") << QStringLiteral("worldTerrainBrushRaise") << QStringLiteral("worldTerrainBrushDeepWater") << false;
+    QTest::newRow("water-limit-changed") << QStringLiteral("worldTerrainBrushShallowWater") << QStringLiteral("worldTerrainBrushDeepWater") << true;
 }
 
 void WorldModuleTests::QuickStrokesAreAllDrawn() {
-    QFETCH(QString, first); QFETCH(QString, last);
+    QFETCH(QString, first); QFETCH(QString, last); QFETCH(bool, limits);
     std::vector<std::byte> patient, quick;
-    PaintThreeStrokes(first, last, true, patient); if (QTest::currentTestFailed()) return;
-    PaintThreeStrokes(first, last, false, quick); if (QTest::currentTestFailed()) return;
+    PaintThreeStrokes(first, last, limits, true, patient); if (QTest::currentTestFailed()) return;
+    PaintThreeStrokes(first, last, limits, false, quick); if (QTest::currentTestFailed()) return;
     QVERIFY(patient == quick); // 一笔不漏，次序、尺寸和种类都照落笔时的
 }
 
@@ -6736,6 +6749,7 @@ void WorldModuleTests::ShadowRelationMemoTracksAttachGenerationsAndSessionIdenti
 #include "WorldWarVKLightingCases.h"
 #include "WorldDockCases.h"
 #include "WorldRegionToolCases.h"
+#include "WorldHeldStrokeCases.h"
 
 int main(int argc, char** argv) {
     if (qEnvironmentVariable("FORGE_H1_CAPTURE_DIR").isEmpty()) qputenv("QT_QPA_PLATFORM", "offscreen");

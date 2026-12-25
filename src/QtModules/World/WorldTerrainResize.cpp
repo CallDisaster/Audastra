@@ -112,7 +112,7 @@ void WorldModule::UpdateTerrainResizeControls() {
 
 void WorldModule::StartTerrainResizeTask(TerrainResizeAction action) {
     if (!terrainResizeStatus_ || terrainResizeWorker_ || terrainBoundsWorker_ || project_.savingMap_
-        || !project_.mapDataUndoStack_ || !project_.mapEdits_ || strokeBase_ || waterCommit_) return;
+        || !project_.mapDataUndoStack_ || !project_.mapEdits_ || TerrainStrokePending()) return;
     UpdateTerrainResizeControls();
     const auto* button = action == TerrainResizeAction::Read ? terrainResizeRead_
         : action == TerrainResizeAction::Preview ? terrainResizePreview_ : terrainResizeApply_;
@@ -150,7 +150,7 @@ void WorldModule::StartTerrainResizeTask(TerrainResizeAction action) {
         UpdateTerrainBoundsControls();
         if (!page_ || serial != terrainResizeSerial_ || generation != generation_) { UpdateTerrainResizeControls(); return; }
         const auto current = [&] { return !project_.savingMap_ && project_.mapDataUndoStack_ && project_.mapEdits_
-            && !strokeBase_ && !waterCommit_ && QtProject::TerrainWaterEditRequestCurrent(project_, *owned, true); };
+            && !TerrainStrokePending() && QtProject::TerrainWaterEditRequestCurrent(project_, *owned, true); };
         if (!current()) result->diagnostics = ResizeFailure("WORLD_RESIZE_EDIT_STALE", "地图或修订已变化，本次尺寸未提交。").diagnostics;
         if (!current() || !result->Succeeded() || !result->value) {
             terrainResizeChecked_.reset(); UpdateTerrainResizeControls();

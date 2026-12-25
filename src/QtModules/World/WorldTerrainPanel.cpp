@@ -380,7 +380,9 @@ QWidget* WorldModule::BuildTerrainPage() {
     waterBrush->addWidget(terrainWaterBrushStatus_);
     column->addWidget(terrainWaterBrushSection_);
     connect(terrainEnforceWaterLimits_, &QCheckBox::toggled, this, [this] {
-        CancelTerrainStroke(); InvalidateWaterBrushCapture(); QueueWaterBrushCapture();
+        if (strokeBase_) CancelTerrainStroke(); // 已经松手的几笔照原来的设置画完
+        InvalidateWaterBrushCapture(); QueueWaterBrushCapture();
+        UpdateBrushHold();
     });
 
     terrainRampSection_ = Surface(terrainPalette_);

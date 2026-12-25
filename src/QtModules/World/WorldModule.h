@@ -40,6 +40,7 @@
 
 #include <QObject>
 #include <QPointer>
+#include <QTimer>
 #include <QVector>
 #include <QJsonObject>
 #include <QImage>
@@ -467,6 +468,7 @@ private:
         MapData::TerrainBrush brush; // 锚点和随机数到真正画的时候才定
         std::optional<MapData::TerrainWaterBrushKind> water;
         int cliffTexture = -1; // 悬崖贴图框里选中的序号，-1 是没有可用的
+        bool waterLimits = true; // 勾着“限制水面高度”
     };
     [[nodiscard]] TerrainBrushChoice ReadBrushChoice() const;
     void StartTerrainStroke(double x, double y, const TerrainBrushChoice& choice);
@@ -496,9 +498,13 @@ private:
     void CancelTerrainStroke();
     // 上一笔还在核对、重画、重新读规则的时候画的：先按当时的设置记下来，笔刷一恢复就一笔笔画上去。
     [[nodiscard]] bool HoldingStroke() const { return !heldStrokes_.empty() && !heldStrokes_.back().finished; }
+    // 有一笔正按着、在核对，或者记下来还没画上去：别的操作这时改地形会把它挤掉
+    [[nodiscard]] bool TerrainStrokePending() const { return strokeBase_ || waterCommit_ || !heldStrokes_.empty(); }
     void UpdateBrushHold(); // 笔刷还会不会回来、能不能接着画了，变了就调用
     void DrawHeldStrokes();
     void DropHeldStrokes();
+    void LoseHeldStrokes(); // 不是作者自己放弃的（离开世界页、整页重读）：丢掉以前说一声还有几笔没画上去
+    void TrackHeldStrokes(); // heldStrokes_ 增减以后调用
     void QueueTerrainRender(std::shared_ptr<const MapData::TerrainGridSnapshot> source, bool preview);
     void QueueWaterFrame(std::uint32_t frame);
     void UpdateWaterFrameControl();
@@ -1003,6 +1009,9 @@ private:
     bool resumeBrushAfterRender_ = false;
     struct HeldStroke { TerrainBrushChoice choice; std::vector<MapData::TerrainStrokePoint> points; bool finished = false; };
     std::deque<HeldStroke> heldStrokes_; // 只有最后一笔可能还没松手
+    std::unique_ptr<QObject> heldStrokesToken_; // 有笔划在等，地形操作就还没提交完：保存、关闭、换图、恢复点都等它们
+    QTimer heldStrokesTimer_; // 接着画记下来的笔划
+    bool askingStrandedUnits_ = false; // 从问出来到照回答改完（单位无法落脚）：记下来的笔划先停着，也不因为这次改动丢掉
     bool pushingTerrainStrokeUndo_ = false; // 本笔首个 QUndoStack::indexChanged 不得清除等待最终地形的恢复意图。
     // 镜头只在同一张地图上恢复：启动时来自上次会话，重新读取（如保存后）时来自读取前的视角。
     [[nodiscard]] QString MapKey() const;
