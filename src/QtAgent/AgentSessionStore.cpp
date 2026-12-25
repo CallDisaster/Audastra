@@ -5,7 +5,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonDocument>
+#include <QMutex>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
@@ -167,6 +169,30 @@ QString Title(const QJsonArray& messages) {
     return QStringLiteral("新会话");
 }
 
+// 读过的会话文件：大小和修改时间都没变，就不用再打开。
+struct KnownFile {
+    qint64 size = 0;
+    QDateTime modified;
+    AgentSessionHeading heading; // 读不出来时没有编号，原因在 error
+    QString error;
+};
+struct KnownFiles {
+    QMutex mutex;
+    QHash<QString, KnownFile> files;
+};
+KnownFiles& Known() { static KnownFiles known; return known; }
+// 自己刚存过：同一个时钟刻度里存两次，大小又一样，光比大小和时间看不出来。
+void Forget(const QString& path) {
+    const QMutexLocker lock(&Known().mutex);
+    Known().files.remove(QFileInfo(path).absoluteFilePath());
+}
+
+template <class Row> void NewestFirst(QList<Row>& rows) {
+    std::sort(rows.begin(), rows.end(), [](const Row& left, const Row& right) {
+        return left.updatedAt == right.updatedAt ? left.id < right.id : left.updatedAt > right.updatedAt;
+    });
+}
+
 } // namespace
 
 QString AgentMessageText(const QJsonObject& message) {
@@ -232,6 +258,11 @@ bool IsCompleteAgentTranscript(const QJsonArray& messages) {
     return pending.isEmpty();
 }
 
+QJsonObject ConversationRow(const AgentSessionHeading& heading) {
+    return {{QStringLiteral("id"), heading.id}, {QStringLiteral("title"), heading.title}, {QStringLiteral("updated_at"), heading.updatedAt},
+        {QStringLiteral("provider_id"), heading.providerId}, {QStringLiteral("model_id"), heading.modelId}};
+}
+
 AgentSessionStore::AgentSessionStore(QString directory) : directory_(std::move(directory)) {}
 QString AgentSessionStore::MapHash(const QString& mapIdentity) {
     return QString::fromLatin1(QCryptographicHash::hash(mapIdentity.toUtf8(), QCryptographicHash::Sha256).toHex());
@@ -271,44 +302,78 @@ std::optional<AgentSession> AgentSessionStore::Read(const QString& mapIdentity, 
     return session;
 }
 
-QList<AgentSession> AgentSessionStore::List(const QString& mapIdentity, QString* error, QString* warning) const {
+void AgentSessionStore::Walk(const QString& mapIdentity, QString* error, QString* warning,
+    const std::function<bool(const QFileInfo& file, QString* error)>& read) const {
     if (error != nullptr) error->clear();
     if (warning != nullptr) warning->clear();
-    QList<AgentSession> result;
     const QDir directory(QDir(directory_).filePath(QStringLiteral("sessions/") + MapHash(mapIdentity)));
-    const auto files = directory.entryInfoList({QStringLiteral("*.json")}, QDir::Files | QDir::NoSymLinks, QDir::Name);
-    if (files.size() > kSessionCountBudget) { Error(error, QStringLiteral("本地图会话超过 4096 个，请先归档后再恢复。")); return {}; }
+    // 从最近存过的读起：加起来超过预算时只列较近的，归档几个以后其余的接着出现。
+    const auto files = directory.entryInfoList({QStringLiteral("*.json")}, QDir::Files | QDir::NoSymLinks, QDir::Time);
     qint64 totalBytes = 0;
+    qsizetype found = 0;
     QString firstItemError;
     int skippedInvalid = 0;
+    int older = 0;
     for (const auto& file : files) {
         if (file.size() > kSessionBudget) {
             ++skippedInvalid;
             if (firstItemError.isEmpty()) firstItemError = QStringLiteral("无法读取完整 AI 会话，或文件超过 8 MiB；原文件保留。");
             continue;
         }
-        if (file.size() > kListBudget - totalBytes) { Error(error, QStringLiteral("会话列表超过 64 MiB 读取预算，请先归档较早会话。")); return {}; }
+        if (older > 0 || found >= kSessionCountBudget || file.size() > kListBudget - totalBytes) { ++older; continue; }
         totalBytes += file.size();
         QString itemError;
-        auto session = Read(mapIdentity, file.completeBaseName(), &itemError);
-        if (!session) {
+        if (!read(file, &itemError)) {
             ++skippedInvalid;
             if (firstItemError.isEmpty()) firstItemError = itemError;
             continue;
         }
-        result.append(std::move(*session));
+        ++found;
     }
     // 单个会话文件超限或损坏时不连坐清空同地图其他正常会话；若全部文件均损坏则报告原错误拒绝覆盖。
-    if (result.isEmpty() && skippedInvalid > 0) {
+    if (found == 0 && skippedInvalid > 0) {
         Error(error, firstItemError);
-        return {};
+        return;
     }
-    if (skippedInvalid > 0 && warning != nullptr) {
-        *warning = QStringLiteral("已跳过 %1 个损坏或超限的会话文件（原文件已保留）。").arg(skippedInvalid);
+    if (warning != nullptr) {
+        if (skippedInvalid > 0) *warning = QStringLiteral("已跳过 %1 个损坏或超限的会话文件（原文件已保留）。").arg(skippedInvalid);
+        if (older > 0) *warning += QStringLiteral("这张图的会话太多，较早的 %1 个没有列出；归档几个用不着的，它们就会出现。").arg(older);
     }
-    std::sort(result.begin(), result.end(), [](const AgentSession& left, const AgentSession& right) {
-        return left.updatedAt == right.updatedAt ? left.id < right.id : left.updatedAt > right.updatedAt;
+}
+
+QList<AgentSession> AgentSessionStore::List(const QString& mapIdentity, QString* error, QString* warning) const {
+    QList<AgentSession> result;
+    Walk(mapIdentity, error, warning, [&](const QFileInfo& file, QString* itemError) {
+        auto session = Read(mapIdentity, file.completeBaseName(), itemError);
+        if (session) result.append(std::move(*session));
+        return session.has_value();
     });
+    NewestFirst(result);
+    return result;
+}
+
+QList<AgentSessionHeading> AgentSessionStore::Headings(const QString& mapIdentity, QString* error, QString* warning) const {
+    QList<AgentSessionHeading> result;
+    Walk(mapIdentity, error, warning, [&](const QFileInfo& file, QString* itemError) {
+        const auto path = file.absoluteFilePath();
+        KnownFile known;
+        {
+            const QMutexLocker lock(&Known().mutex);
+            known = Known().files.value(path);
+        }
+        if (known.size != file.size() || known.modified != file.lastModified()) {
+            // 大小和时间是列目录时取的：读的时候正好又存了一次，下次照样对不上，会再读。
+            known = {file.size(), file.lastModified(), {}, {}};
+            if (const auto session = Read(mapIdentity, file.completeBaseName(), &known.error))
+                known.heading = {session->id, session->title, session->updatedAt, session->providerId, session->modelId};
+            const QMutexLocker lock(&Known().mutex);
+            Known().files.insert(path, known);
+        }
+        if (known.heading.id.isEmpty()) { *itemError = known.error; return false; }
+        result.append(known.heading);
+        return true;
+    });
+    NewestFirst(result);
     return result;
 }
 
@@ -352,6 +417,7 @@ bool AgentSessionStore::Save(const AgentSession& session, QString* error, QJsonA
     if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
         Error(error, QStringLiteral("会话无法原子写入，原历史保留。")); return false;
     }
+    Forget(path);
     if (writtenLog != nullptr) *writtenLog = std::move(logToSave);
     return true;
 }

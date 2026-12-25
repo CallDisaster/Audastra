@@ -5,7 +5,10 @@
 #include <QList>
 #include <QString>
 
+#include <functional>
 #include <optional>
+
+class QFileInfo;
 
 namespace War3Map::Agent {
 
@@ -25,8 +28,20 @@ struct AgentSession {
     QJsonObject usageTotals; // 本会话所有请求的用量累计
 };
 
+// 会话列表里的一行。
+struct AgentSessionHeading {
+    QString id;
+    QString title;
+    QString updatedAt;
+    QString providerId;
+    QString modelId;
+};
+
 // 把一次请求的用量加进会话累计：次数、输入总量、缓存命中、缓存写入、输出。
 [[nodiscard]] QJsonObject AddedUsage(QJsonObject totals, const QJsonObject& usage);
+
+// 界面会话列表里的一行。
+[[nodiscard]] QJsonObject ConversationRow(const AgentSessionHeading& heading);
 
 [[nodiscard]] bool IsCompleteAgentTranscript(const QJsonArray& messages);
 [[nodiscard]] bool IsHiddenAgentMessage(const QJsonObject& message);
@@ -41,6 +56,9 @@ public:
     [[nodiscard]] QString SessionPath(const QString& mapIdentity, const QString& id) const;
     [[nodiscard]] QList<AgentSession> List(const QString& mapIdentity, QString* error = nullptr,
         QString* warning = nullptr) const;
+    // 和 List 列出的相同，只有标题这些。文件没变过的不再打开：每轮做完都要刷新列表，一张图的会话加起来可以有几十兆。
+    [[nodiscard]] QList<AgentSessionHeading> Headings(const QString& mapIdentity, QString* error = nullptr,
+        QString* warning = nullptr) const;
     [[nodiscard]] std::optional<AgentSession> Read(const QString& mapIdentity, const QString& id,
         QString* error = nullptr) const;
     [[nodiscard]] std::optional<AgentSession> Create(const QString& mapIdentity, QString* error = nullptr) const;
@@ -53,6 +71,9 @@ public:
         const QString& legacyMapIdentity = {}) const;
 
 private:
+    // 从最近存过的读起，在预算内逐个交给 read；读不出来的计入跳过。
+    void Walk(const QString& mapIdentity, QString* error, QString* warning,
+        const std::function<bool(const QFileInfo& file, QString* error)>& read) const;
     QString directory_;
 };
 

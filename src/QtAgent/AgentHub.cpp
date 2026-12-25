@@ -474,13 +474,14 @@ public:
         listScheduled = false;
         if (!mapConfigured || !foreground) return;
         QString error;
-        const auto sessions = AgentSessionStore(HistoryDirectory()).List(sessionMap, &error);
+        const auto sessions = AgentSessionStore(HistoryDirectory()).Headings(sessionMap, &error);
         if (!error.isEmpty()) return; // 读取失败由前台控制器自己的刷新报告
         QJsonArray rows;
-        for (const auto& session : sessions) rows.append(QJsonObject{{QStringLiteral("id"), session.id},
-            {QStringLiteral("title"), session.title}, {QStringLiteral("updated_at"), session.updatedAt},
-            {QStringLiteral("provider_id"), session.providerId}, {QStringLiteral("model_id"), session.modelId},
-            {QStringLiteral("running"), IsSessionRunning(session.id)}});
+        for (const auto& session : sessions) {
+            auto row = ConversationRow(session);
+            row.insert(QStringLiteral("running"), IsSessionRunning(session.id));
+            rows.append(row);
+        }
         emit q->Event(QJsonObject{{QStringLiteral("type"), QStringLiteral("conversations")}, {QStringLiteral("sessions"), rows},
             {QStringLiteral("map_identity"), mapIdentity},
             {QStringLiteral("selected_id"), foreground->controller->CurrentSessionId()}});

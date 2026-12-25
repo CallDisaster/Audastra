@@ -372,13 +372,14 @@ public:
         if (!store.MigrateLegacy(sessionMap, &error, mapIdentity)) return false;
         // 后台新建的控制器只绑定明确交给它的会话，不自动接管列表里可能正由别的 Agent 持有的会话。
         if (!autoSelectSession) return true;
-        const auto sessions = store.List(sessionMap, &error);
+        const auto sessions = store.Headings(sessionMap, &error);
         if (!error.isEmpty()) return false;
         if (sessions.isEmpty()) return true;
-        auto selected = sessions.front();
-        for (const auto& session : sessions) if (session.id == selectedSessions.value(sessionMap)) { selected = session; break; }
-        currentSession = selected;
-        selectedSessions.insert(sessionMap, selected.id);
+        auto selected = sessions.front().id;
+        for (const auto& session : sessions) if (session.id == selectedSessions.value(sessionMap)) { selected = session.id; break; }
+        currentSession = store.Read(sessionMap, selected, &error);
+        if (!currentSession) return false;
+        selectedSessions.insert(sessionMap, selected);
         return true;
     }
 
@@ -434,7 +435,7 @@ public:
             Publish({{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("text"), error}}); return;
         }
         QString listWarning;
-        const auto sessions = AgentSessionStore(historyDirectory).List(sessionMap, &error, &listWarning);
+        const auto sessions = AgentSessionStore(historyDirectory).Headings(sessionMap, &error, &listWarning);
         if (!error.isEmpty()) {
             Publish({{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("text"), error}}); return;
         }
@@ -445,9 +446,7 @@ public:
             if (!listWarning.isEmpty()) Publish({{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("text"), listWarning}});
         }
         QJsonArray rows;
-        for (const auto& session : sessions) rows.append(QJsonObject{{QStringLiteral("id"), session.id},
-            {QStringLiteral("title"), session.title}, {QStringLiteral("updated_at"), session.updatedAt},
-            {QStringLiteral("provider_id"), session.providerId}, {QStringLiteral("model_id"), session.modelId}});
+        for (const auto& session : sessions) rows.append(ConversationRow(session));
         Publish({{QStringLiteral("type"), QStringLiteral("conversations")}, {QStringLiteral("sessions"), rows},
             {QStringLiteral("map_identity"), mapIdentity},
             {QStringLiteral("selected_id"), currentSession ? currentSession->id : QString()}});

@@ -15,6 +15,7 @@
 #include <QComboBox>
 #include <QAction>
 #include <QInputMethodEvent>
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
@@ -141,6 +142,8 @@ private slots:
     void headerControlsStayVisibleAtNarrowWidths();
     void hiddenHistoryNeverBecomesAssistantText();
     void sessionStorePreservesSeparateConversationsAndMaps();
+    void crowdedMapStillListsTheLatestConversations();
+    void conversationListOnlyRereadsWhatChanged();
     void legacyHistoryMigrationIsReadOnlyAndDoesNotResurrectArchive();
     void controllerRestoresSelectedConversationsWithoutNetwork();
     void contextPopoverUsesActualUsageAndKeyboard();
@@ -1437,6 +1440,82 @@ void AgentWindowTests::sessionStorePreservesSeparateConversationsAndMaps() {
     const QDir archived(QDir(directory.path()).filePath(QStringLiteral("archives/") + AgentSessionStore::MapHash(QStringLiteral("map-a"))));
     QCOMPARE(archived.entryList({QStringLiteral("*.json")}, QDir::Files).size(), 1);
     QVERIFY(!QFile::exists(store.SessionPath(QStringLiteral("map-a"), second->id)));
+}
+
+// 一张图的会话加起来超过读取预算：照样列出最近的，归档一个以后较早的接着出现。
+void AgentWindowTests::crowdedMapStillListsTheLatestConversations() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const AgentSessionStore store(directory.path());
+    const QString map = QStringLiteral("map-a"), text(7 * 1024 * 1024 + 512 * 1024, QLatin1Char('a'));
+    QStringList ids; // 从新到旧
+    for (int age = 0; age < 10; ++age) {
+        auto session = store.Create(map); QVERIFY(session);
+        session->messages = QJsonArray{QJsonObject{{QStringLiteral("role"), QStringLiteral("user")}, {QStringLiteral("content"), text}}};
+        session->updatedAt = QDateTime::currentDateTimeUtc().addDays(-age).toString(Qt::ISODateWithMs);
+        QVERIFY(store.Save(*session));
+        QFile file(store.SessionPath(map, session->id)); QVERIFY(file.open(QIODevice::ReadWrite));
+        QVERIFY(file.setFileTime(QDateTime::currentDateTimeUtc().addDays(-age), QFileDevice::FileModificationTime));
+        ids.append(session->id);
+    }
+    const auto listed = [&](QString& warning) {
+        QString error; QStringList found;
+        for (const auto& session : store.List(map, &error, &warning)) found.append(session.id);
+        return error.isEmpty() ? found : QStringList{error};
+    };
+    QString warning;
+    QCOMPARE(listed(warning), ids.mid(0, 8));
+    QVERIFY2(warning.contains(QStringLiteral("较早的 2 个")), qPrintable(warning));
+    QVERIFY(store.Archive(map, ids.takeFirst())); QVERIFY(store.Archive(map, ids.takeFirst()));
+    QCOMPARE(listed(warning), ids); QVERIFY(warning.isEmpty());
+}
+
+// 会话列表每轮都刷新：文件没变过的不再打开，变过的、坏掉的、归档的照实反映。
+void AgentWindowTests::conversationListOnlyRereadsWhatChanged() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const AgentSessionStore store(directory.path());
+    const QString map = QStringLiteral("map-a");
+    auto older = store.Create(map); QVERIFY(older);
+    auto newer = store.Create(map); QVERIFY(newer);
+    older->title = QStringLiteral("北门"); older->updatedAt = QStringLiteral("2026-01-01T00:00:00.000Z");
+    newer->title = QStringLiteral("南门"); newer->updatedAt = QStringLiteral("2026-01-02T00:00:00.000Z");
+    newer->providerId = QStringLiteral("p"); newer->modelId = QStringLiteral("m");
+    QVERIFY(store.Save(*older) && store.Save(*newer));
+    const auto titles = [&](QString* warning = nullptr) {
+        QString error; QStringList found;
+        for (const auto& heading : store.Headings(map, &error, warning)) found.append(heading.title);
+        return error.isEmpty() ? found : QStringList{error};
+    };
+    QCOMPARE(titles(), (QStringList{QStringLiteral("南门"), QStringLiteral("北门")}));
+    const auto first = store.Headings(map).front();
+    QVERIFY(first.id == newer->id && first.updatedAt == newer->updatedAt && first.providerId == newer->providerId && first.modelId == newer->modelId);
+    // 换掉内容、大小和时间照旧：还是原来那一行，说明没有再打开。
+    const auto path = store.SessionPath(map, older->id);
+    const auto stamp = QFileInfo(path).lastModified();
+    const auto spoil = [&path](const QDateTime& modified) {
+        QFile file(path);
+        const bool written = file.open(QIODevice::ReadWrite) && file.write(QByteArray(static_cast<qsizetype>(file.size()), 'x')) == file.size() && file.flush();
+        return written && file.setFileTime(modified, QFileDevice::FileModificationTime);
+    };
+    QVERIFY(spoil(stamp));
+    QCOMPARE(titles(), (QStringList{QStringLiteral("南门"), QStringLiteral("北门")}));
+    QVERIFY(spoil(stamp.addSecs(5))); // 时间变了：重读，坏掉的跳过并说一声
+    QString warning;
+    QCOMPARE(titles(&warning), QStringList{QStringLiteral("南门")});
+    QVERIFY(warning.contains(QStringLiteral("已跳过 1 个")));
+    warning.clear();
+    QCOMPARE(titles(&warning), QStringList{QStringLiteral("南门")}); // 坏掉的也记着，照样说
+    QVERIFY(warning.contains(QStringLiteral("已跳过 1 个")));
+    // 改名以后大小没变，时间也落在同一个刻度里：自己存的照样重读。
+    const auto renamed = store.SessionPath(map, newer->id);
+    const auto saved = QFileInfo(renamed).lastModified();
+    QVERIFY(store.Rename(map, newer->id, QStringLiteral("东门")));
+    {
+        QFile file(renamed);
+        QVERIFY(file.open(QIODevice::ReadWrite) && file.setFileTime(saved, QFileDevice::FileModificationTime));
+    }
+    QCOMPARE(titles(), QStringList{QStringLiteral("东门")});
+    QVERIFY(store.Archive(map, newer->id));
+    QVERIFY(!titles().front().contains(QStringLiteral("东门")));
 }
 
 void AgentWindowTests::legacyHistoryMigrationIsReadOnlyAndDoesNotResurrectArchive() {
