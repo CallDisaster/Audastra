@@ -107,7 +107,7 @@ RoomMatchCard::RoomMatchCard(RoomSession& room, QWidget* parent) : QFrame(parent
     agree_ = button("roomMatchAgree", tr("同意"));
     begin_ = button("roomMatchBegin", tr("不等没来的，先开始"));
     show_ = button("roomMatchShow", tr("查看"));
-    stop_ = button("roomMatchStop", tr("取消"));
+    stop_ = button("roomMatchStop", tr("取消测试"));
     close_ = button("roomMatchClose", tr("收起"));
     layout->addLayout(buttons);
     auto& matches = room_.Matches();
@@ -135,7 +135,10 @@ void RoomMatchCard::Refresh() {
     caution_->setText(Caution(room_));
     caution_->setVisible(asked);
     QStringList lines;
-    if (!over) for (const auto& player : match.players) lines << QStringLiteral("%1　%2").arg(NameOf(room_, player.member), Doing(match, player));
+    const bool failed = over && match.ending == RoomMatch::Ending::Failed; // 没测成的时候，各人来不了的原因留在这里
+    for (const auto& player : match.players)
+        if (!over || (failed && player.state == State::Unable))
+            lines << QStringLiteral("%1　%2").arg(NameOf(room_, player.member), Doing(match, player));
     const QPointer<QWidget> focus = QApplication::focusWidget();
     people_->setText(lines.join(QLatin1Char('\n')));
     people_->setVisible(!lines.isEmpty());
@@ -150,7 +153,8 @@ void RoomMatchCard::Refresh() {
     begin_->setText(matches.Loading() ? tr("不等没读完图的，先开始") : tr("不等没来的，先开始"));
     for (auto* button : {decline_, agree_, begin_}) button->setEnabled(matches.Able()); // 断线的时候说了也听不到
     stop_->setVisible(matches.MayEnd());
-    stop_->setText(asking ? tr("取消") : tr("结束测试"));
+    // 两种写法一样长：按钮变宽会伸到旁边那个底下，双击“先开始”的第二下就把刚开的这一局结束了。
+    stop_->setText(asking ? tr("取消测试") : tr("结束测试"));
     show_->setVisible(match.stage == Stage::Playing && matches.Open());
     close_->setVisible(over);
     show();

@@ -29,6 +29,7 @@ struct Player {
     std::unique_ptr<QTcpSocket> socket;
     bool open = false, loaded = false;
     bool opens = true, loads = true; // 叫它开游戏时开不开；进去以后读不读得完图
+    bool wrongMap = false;           // 他的魔兽说图不是同一份
     QElapsedTimer last;   // 上一步什么时候到的
     qint64 longest = 0;   // 两步之间最长隔了多久
     std::uint32_t steps = 0;
@@ -42,6 +43,7 @@ struct Player {
         game = {};
         game.name = name.toStdString();
         game.key = key;
+        game.wrongMap = wrongMap;
         loaded = false;
         steps = 0;
         socket = std::make_unique<QTcpSocket>();
@@ -77,7 +79,10 @@ struct Player {
 // 他在聊天下面看到的那张卡片。
 struct Card {
     RoomMatchCard card;
-    explicit Card(const Player& who) : card(who.desk.session) { card.resize(320, card.sizeHint().height()); }
+    explicit Card(const Player& who) : card(who.desk.session) {
+        card.setStyleSheet(QStringLiteral("QPushButton { padding: 4px 12px; border: 1px solid gray; }")); // 和软件里一样，按钮有多宽看字有多长
+        card.resize(320, card.sizeHint().height());
+    }
     [[nodiscard]] bool Shown() const { return !card.isHidden(); }
     [[nodiscard]] QString Text(const char* name) const {
         const auto* label = card.findChild<QLabel*>(QLatin1String(name));
@@ -94,12 +99,12 @@ struct Card {
         button->click();
     }
     // 连按两下：第二下落在同一个地方，那里可能已经换成了别的按钮。
-    void PressTwice(const char* name) {
+    void PressTwice(const char* name, bool atTheEnd = false) {
         const auto* button = card.findChild<QPushButton*>(QLatin1String(name));
         QCoreApplication::processEvents();
-        const auto at = button->mapTo(&card, button->rect().center());
+        const auto at = button->mapTo(&card, atTheEnd ? QPoint(button->width() - 3, button->height() / 2) : button->rect().center());
         Press(name);
-        QCoreApplication::processEvents();
+        QTest::qWait(150); // 两下之间，回话已经到了
         auto* now = card.childAt(at);
         if (!now) return;
         for (const auto type : {QEvent::MouseButtonDblClick, QEvent::MouseButtonRelease}) {
@@ -196,8 +201,8 @@ void RunWhole(const Library& library, Room& room) {
     Require(anna.matches.Able() && anna.matches.Invitable().size() == 2 && !benCard.Shown(), "who may be asked");
     room.Offer(anna, {&anna, &host, &ben});
     benCard.Shows(QStringLiteral("Anna 请你一起测试"), "不参加|同意", "he is asked");
-    annaCard.Shows(QStringLiteral("一起测试：等大家回答"), "取消", "she waits");
-    hostCard.Shows(QStringLiteral("Anna 请你一起测试"), "不参加|同意|取消", "the host may also call it off");
+    annaCard.Shows(QStringLiteral("一起测试：等大家回答"), "取消测试", "she waits");
+    hostCard.Shows(QStringLiteral("Anna 请你一起测试"), "不参加|同意|取消测试", "the host may also call it off");
     Require(!benCard.Text("roomMatchCaution").isEmpty() && annaCard.Text("roomMatchCaution").isEmpty(), "who is warned");
     Require(benCard.Text("roomMatchMap").startsWith(QStringLiteral("Meadow Defense.w3x · ")) && benCard.Text("roomMatchMap").endsWith(QStringLiteral("要装 YDWE 的运行库 · 你坐 玩家 3（青）")), "what he is asked for");
     Require(!benCard.Text("roomMatchCaution").contains(QStringLiteral("程序文件")), "no programs in it");
@@ -217,7 +222,7 @@ void RunWhole(const Library& library, Room& room) {
     Wait([&] { return ben.placed.size() == 2 && room.StateOf(ben) == State::Ready; }, "he comes after all");
     ben.ended.clear();
     ben.placed.pop_back();
-    Wait([&] { return annaCard.Buttons() == "不等没来的，先开始|取消"; }, "she need not wait for the host");
+    Wait([&] { return annaCard.Buttons() == "不等没来的，先开始|取消测试"; }, "she need not wait for the host");
     Require(annaCard.Text("roomMatchPeople").contains(QStringLiteral("Ben　准备好了（yd_jass_api.dll 和发起的人的不是同一版）")), "what he wants everybody to know");
     host.matches.Answer(true);
     Wait([&] { return host.placed.size() == 1; }, "the host has it as well");
@@ -284,7 +289,7 @@ void RunWhole(const Library& library, Room& room) {
     // 同一份再测试一次：不用再传，也还是要再问一次。
     room.Offer(anna, {&anna, &ben});
     Require(!host.matches.Asked() && ben.matches.Asked() && !ben.matches.Agreed(), "asked again");
-    hostCard.Shows(QStringLiteral("Anna 请别人一起测试"), "取消", "the host only looks on");
+    hostCard.Shows(QStringLiteral("Anna 请别人一起测试"), "取消测试", "the host only looks on");
     benCard.Shows(QStringLiteral("Anna 请你一起测试"), "不参加|同意", "the new one is shown again");
     ben.matches.Answer(true);
     room.Playing({&anna, &ben}, 10);
@@ -319,7 +324,7 @@ void RunHostStarts(const Library&, Room& room) {
     Wait([&] { return annaCard.Buttons() == "再试一次" && hostCard.Text("roomMatchPeople").contains(QStringLiteral("Anna　来不了：这边还开着别的测试")); }, "why she cannot come");
     annaCard.Press("roomMatchAgree");
     Wait([&] { return anna.placed.size() == 2 && room.StateOf(anna) == State::Ready; }, "she tries again");
-    host.matches.Begin(); // 不等本
+    hostCard.PressTwice("roomMatchBegin", true); // 不等本；第二下落在按钮原来的边上，不能把刚开的这一局结束了
     room.Playing({&host, &anna}, 10);
     Require(room.StateOf(ben) == State::Missed && ben.placed.empty() && !ben.socket, "it starts without him");
     Require(hostCard.Text("roomMatchPeople").contains(QStringLiteral("Ben　没赶上")), "it says so");
@@ -457,8 +462,23 @@ void RunTroubles(const Library& library, Room& room) {
     room.Playing({&host}, 10);
     end(anna);
 
-    // 都走了以后，谁的房间文件夹里也不留测试地图；取到一半走的也一样。
+    // 每个人的魔兽都说图不是同一份：这一局马上就完了，是谁、为什么还看得到。
     anna.opens = ben.opens = true;
+    anna.wrongMap = host.wrongMap = true;
+    room.Offer(anna, {&anna, &host, &ben});
+    ben.matches.Answer(false);
+    host.matches.Answer(true);
+    Wait([&] { return room.StateOf(host) == State::Ready && annaCard.Buttons() == "不等没来的，先开始|取消测试"; }, "ben stays away");
+    annaCard.Press("roomMatchBegin");
+    Wait([&] { return anna.matches.Current().stage == Stage::Over && ben.matches.Current().stage == Stage::Over; }, "nobody gets in");
+    for (const auto* card : {&annaCard, &benCard}) {
+        card->Shows(QStringLiteral("没测成：没有一个人的魔兽进得来"), "收起", "how it ended");
+        Require(card->Text("roomMatchPeople") == QStringLiteral("Anna　来不了：他的魔兽说这张图和别人的不是同一份\nHost　来不了：他的魔兽说这张图和别人的不是同一份"),
+            "why nobody gets in: " + card->Text("roomMatchPeople").toStdString());
+    }
+    anna.wrongMap = host.wrongMap = false;
+
+    // 都走了以后，谁的房间文件夹里也不留测试地图；取到一半走的也一样。
     room.Offer(anna, {&anna, &host, &ben}, old);
     ben.matches.Answer(true);
     Pass(40);

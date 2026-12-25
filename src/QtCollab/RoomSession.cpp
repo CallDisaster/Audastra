@@ -148,8 +148,9 @@ void RoomSession::MakeBase(std::function<void(std::optional<RoomHost::Base>)> do
             (void)QFile::remove(target);
             ready = QFile::copy(source, target) && matches();
         }
-        for (const auto& old : folder.entryInfoList({QStringLiteral("base-*.w3x")}, QDir::Files))
-            if (old.fileName() != name) (void)QFile::remove(old.absoluteFilePath()); // 正在发给别人的那份删不掉，下次再清
+        // 新的一份做好了才清以前的：没做成的话，房间还在用上一份。正在发给别人的那份也删得掉，他手里开着的照样读得完。
+        if (ready) for (const auto& old : folder.entryInfoList({QStringLiteral("base-*.w3x")}, QDir::Files))
+            if (old.fileName() != name) (void)QFile::remove(old.absoluteFilePath());
         std::optional<RoomHost::Base> base;
         if (ready) base = RoomHost::Base{{QFileInfo(source).fileName().toStdString(), sha, static_cast<std::uint64_t>(QFileInfo(target).size())},
             std::filesystem::path(target.toStdWString()), std::move(identities)};
