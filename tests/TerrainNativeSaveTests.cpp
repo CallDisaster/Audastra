@@ -303,7 +303,8 @@ void UnselectedCliffWaterSavesAndRestoresExactSource() {
 }
 
 // 没选过悬崖材质（15号）的顶点改高低、换成实际材质、撤回到没选过，都照常重算通行并保存；
-// 旁边高低不平、挨着地图边界也一样。只有来源用了材质表里没有的槽，才说明是哪个顶点并留作草稿。
+// 旁边高低不平、挨着地图边界也一样。来源用着材质表里没有的槽（mode 1），换成表里的也能存；
+// 再撤销回去就不存，说明是哪个顶点并留作草稿。
 void CliffSentinelChangesSaveWithRebuiltPathing() {
     for (unsigned mode = 0; mode < 5; ++mode) {
         Fixture fixture(false); SeedUnselectedCliffTerrain(fixture);
@@ -327,17 +328,6 @@ void CliffSentinelChangesSaveWithRebuiltPathing() {
             return Take(fixture.archive->ReadMember("war3map.w3e")) == terrain
                 && Take(fixture.archive->ReadMember("war3map.wpm")) == pathing;
         };
-        if (mode == 1) {
-            const auto revision = fixture.edits->Revision();
-            const auto plan = fixture.Plan();
-            Require(!plan.SaveGate().Succeeded() && !plan.RebuiltPathing()
-                && std::any_of(plan.SaveGate().diagnostics.begin(), plan.SaveGate().diagnostics.end(), [](const auto& diagnostic) {
-                    return diagnostic.message.find("顶点" + std::to_string(center)) != std::string::npos;
-                }), "a source slot outside the material table is refused by naming its vertex");
-            Require(fixture.edits->Revision() == revision && fixture.edits->IsDirty(),
-                "the refused change remains an intact editable draft");
-            continue;
-        }
         fixture.Save("sentinel-changed.w3x");
         const auto finalPathing = Take(fixture.archive->ReadMember("war3map.wpm"));
         Require(saved(finalTerrain, finalPathing) && (finalPathing != fixture.members[1].data) == (mode == 3),
@@ -345,7 +335,20 @@ void CliffSentinelChangesSaveWithRebuiltPathing() {
         for (std::size_t i = 16; i < finalPathing.size(); ++i)
             Require((finalPathing[i] & std::byte{0x11}) == (fixture.members[1].data[i] & std::byte{0x11}),
                 "author-owned pathing bits survive beside unselected cliffs");
-        Require(fixture.edits->Undo(), "the saved change remains one undoable command"); fixture.Save("sentinel-undone.w3x");
+        Require(fixture.edits->Undo(), "the saved change remains one undoable command");
+        if (mode == 1) {
+            const auto revision = fixture.edits->Revision();
+            const auto plan = fixture.Plan();
+            Require(!plan.SaveGate().Succeeded() && !plan.RebuiltPathing()
+                && std::any_of(plan.SaveGate().diagnostics.begin(), plan.SaveGate().diagnostics.end(), [](const auto& diagnostic) {
+                    return diagnostic.message.find("顶点(4,4)") != std::string::npos;
+                }), "going back to a slot outside the material table is refused by naming its vertex");
+            Require(fixture.edits->Revision() == revision && fixture.edits->IsDirty(),
+                "the refused change remains an intact editable draft");
+            Require(fixture.edits->Redo() && !fixture.edits->IsDirty(), "repeating the repair is the saved map again");
+            continue;
+        }
+        fixture.Save("sentinel-undone.w3x");
         Require(saved(fixture.members[0].data, fixture.members[1].data), "undo and save restore every original byte");
         Require(fixture.edits->Redo(), "the undone change can be repeated"); fixture.Save("sentinel-again.w3x");
         Require(saved(finalTerrain, finalPathing), "redo and save reproduce the same map");

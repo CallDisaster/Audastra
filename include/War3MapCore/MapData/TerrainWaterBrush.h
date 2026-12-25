@@ -81,8 +81,8 @@ struct TerrainWaterBrushLimits {
     std::size_t maximumCandidateBytes = 256u * 1024u * 1024u;
     std::size_t maximumWork = 512u * 1024u * 1024u;
     std::size_t maximumPoints = 65536;
-    // 原版不限层数，只有顶点上的标记截成一个字节，这里照做。每进一层都改了一个点，所以实际再按全图点数封顶；
-    // 游戏能开的最大地图（480×480）也不到这个数。
+    // 原版改高低的两段不限层数，只有顶点上的标记截成一个字节；换悬崖类型那一段进门先看标记，传到第 256 层就停。
+    // 这里照做。每进一层都改了一个点，所以实际再按全图点数封顶；游戏能开的最大地图（480×480）也不到这个数。
     std::uint32_t maximumRecursionDepth = 1u << 19;
 };
 

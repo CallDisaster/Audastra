@@ -5,6 +5,7 @@
 #include "TerrainFinitePlateauCases.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <initializer_list>
 #include <iostream>
@@ -314,6 +315,12 @@ void AtomicFailureAndLocalDomain() {
     const auto unknown = Bytes(grid);
     Require(!ApplyTerrainWaterStroke(grid, Rules(), brush, points, doodads).Succeeded() && Bytes(grid) == unknown,
         "later unknown water bit is rejected atomically");
+    grid = Flat(); At(grid, 9, 7).cliffAndLayerRaw = 0x32; brush = Brush(grid);
+    const auto foreign = Bytes(grid);
+    const auto placed = ApplyTerrainWaterStroke(grid, Rules(), brush, std::span(&point, 1), doodads);
+    Require(!placed.Succeeded() && placed.diagnostics.front().code == "TERRAIN_WATER_CLIFF_RESOURCE"
+        && placed.diagnostics.front().message.find("（9,7）") != std::string::npos && Bytes(grid) == foreign,
+        "a cliff type outside the table says where it is");
     grid = Flat(); brush = Brush(grid); At(grid, 1, 1).position[0] += 1;
     const auto inconsistent = Bytes(grid);
     Require(!ApplyTerrainWaterStroke(grid, Rules(), brush, std::span(&point, 1), doodads).Succeeded() && Bytes(grid) == inconsistent,
@@ -334,24 +341,41 @@ void PropagationAndDepthBudget() {
         "ordered convergence reaches beyond the one-vertex brush and its immediate neighbor");
 }
 
-void RecolouringRunsAcrossAWholeCliffField() {
-    // 一列高一列低，每一格都是悬崖，全图连成一片。圆刷四角外侧还是旧材质，换材质从那里一路传到底，
-    // 传播深度一千多层，远不止一个字节装得下的数。
-    const auto doodads = EmptyDoodads(); const TerrainStrokePoint point{1024, 1024}; auto grid = Flat();
-    for (std::uint32_t y = 0; y < 33; ++y) for (std::uint32_t x = 0; x < 33; ++x) At(grid, x, y).cliffAndLayerRaw = x % 2 ? 3 : 2;
-    auto brush = Brush(grid, TerrainWaterBrushKind::Shallow, TerrainBrushShape::Circle); brush.size = 2; brush.cliffTexture = 1;
-    const auto original = Bytes(grid); auto limited = grid;
+void RecolouringStopsWhereTheOriginalStops() {
+    // 一列高一列低，每一格都是悬崖，全图连成一片。圆刷四角外侧还是旧材质，换材质从那里往外传；
+    // 原版的标记只有一个字节，传到第 256 层变回 0，进门一看就不再往下传，所以更远的地方保持原样。
+    // 这是 1.27a 原版编辑器在同样一张图的正中间用 2 号圆刷画一笔浅水、存盘以后，每一行换了类型的顶点数。
+    constexpr std::array<std::size_t, 65> original{
+        41, 41, 41, 40, 40, 41, 41, 42, 42, 42, 43, 45, 45, 46, 48, 48, 48, 47, 47, 45, 46, 46, 47, 47, 48, 48, 48, 47, 47, 45, 43, 44, 46,
+        46, 46, 48, 48, 48, 48, 47, 47, 47, 48, 48, 48, 47, 47, 46, 46, 40, 40, 42, 42, 42, 44, 44, 44, 43, 43, 43, 43, 43, 43, 43, 41};
+    const auto doodads = EmptyDoodads(); const TerrainStrokePoint point{4096, 4096}; auto grid = Flat(65);
+    for (std::uint32_t y = 0; y < 65; ++y) for (std::uint32_t x = 0; x < 65; ++x) At(grid, x, y).cliffAndLayerRaw = x % 2 ? 3 : 2;
+    auto brush = Brush(grid, TerrainWaterBrushKind::Shallow, TerrainBrushShape::Circle, 32, 32); brush.size = 2; brush.cliffTexture = 1;
+    const auto before = Bytes(grid); auto limited = grid;
     TerrainWaterBrushLimits shallow; shallow.maximumRecursionDepth = 254;
     const auto refused = ApplyTerrainWaterStroke(limited, Rules(), brush, std::span(&point, 1), doodads, {}, shallow);
-    Require(!refused.Succeeded() && refused.diagnostics.front().code == "TERRAIN_WATER_DEPTH_BUDGET" && Bytes(limited) == original,
+    Require(!refused.Succeeded() && refused.diagnostics.front().code == "TERRAIN_WATER_DEPTH_BUDGET" && Bytes(limited) == before,
         "this field really needs a chain longer than 254 steps");
     const auto applied = ApplyTerrainWaterStroke(grid, Rules(), brush, std::span(&point, 1), doodads);
     Require(applied.Succeeded(), "a legal stroke is not refused because of its chain");
-    for (std::uint32_t y = 0; y < 33; ++y) for (std::uint32_t x = 12; x < 33; ++x)
-        Require(At(grid, x, y).CliffTextureIndex() == 1 && At(grid, x, y).CliffLevel() == (x % 2 ? 3 : 2),
-            "every connected cliff takes the new material and keeps its level");
+    std::array<std::size_t, 5> levels{};
+    for (std::uint32_t y = 0; y < 65; ++y) {
+        std::size_t recoloured = 0;
+        for (std::uint32_t x = 0; x < 65; ++x) { recoloured += At(grid, x, y).CliffTextureIndex() == 1; ++levels[At(grid, x, y).CliffLevel()]; }
+        Require(recoloured == original[y], ("row " + std::to_string(y) + " has " + std::to_string(recoloured) + " recoloured vertices, the original "
+            + std::to_string(original[y])).c_str());
+    }
+    Require(levels == std::array<std::size_t, 5>{0, 5, 2160, 2060, 0}, "and the same levels");
     TerrainWaterBrushLimits relaxed; ++relaxed.maximumRecursionDepth;
     Require(!ApplyTerrainWaterStroke(grid, Rules(), brush, std::span(&point, 1), doodads, {}, relaxed).Succeeded(), "callers still cannot relax the limit");
+}
+
+void ALongDragFitsTheLargestMap() {
+    // 每个点都要把整张图的标记清几次。按格计的话，480×480 上拖过五百多个点就会整笔被挡下来。
+    auto grid = Flat(481); const auto brush = Brush(grid); std::vector<TerrainStrokePoint> points;
+    for (const auto y : {100, 200, 300}) for (int x = 40; x < 440; ++x) points.push_back({x * 128.0, y * 128.0});
+    const auto applied = ApplyTerrainWaterStroke(grid, Rules(), brush, points, EmptyDoodads());
+    Require(applied.Succeeded() && At(grid, 439, 300).HasWater() && At(grid, 40, 100).HasWater(), "one drag across the whole map is one stroke");
 }
 
 void SpecialDoodadDeletesFirstMiddleAndLast() {
@@ -629,7 +653,7 @@ int main() {
         War3Map::TerrainFinitePlateauCases::Run();
         OwnedCandidateMatchesApplyAndPreservesInput();
         DryAnchorAndExactCoupling(); WetAnchorExactStepAndFixedStroke(); ExistingRampAnchorsKeepRawBaseAndCompleteGroundSeparate(); WaterLimitsAndOrderedShore();
-        AtomicFailureAndLocalDomain(); PropagationAndDepthBudget(); RecolouringRunsAcrossAWholeCliffField(); SpecialDoodadDeletesFirstMiddleAndLast();
+        AtomicFailureAndLocalDomain(); PropagationAndDepthBudget(); RecolouringStopsWhereTheOriginalStops(); ALongDragFitsTheLargestMap(); SpecialDoodadDeletesFirstMiddleAndLast();
         SpecialDoodadMultiDeleteUsesCollectedSourceOrder(); SpecialDoodadDuplicateXyUsesCurrentFirstRow();
         SpecialDoodadRepeatedPointsDoNotDeleteTwice(); SpecialDoodadRejectsLateShoreChange();
         SpecialDoodadChecksDoNotExpandProcessing(); OrdinaryDoodadExpansionIsBudgetedBeforeCopy(); SpecialDoodadSourceFactsAndFailuresAreAtomic();
@@ -640,6 +664,6 @@ int main() {
         SpecialRuntimeNoDeletionKeepsRawSource();
         SpecialRuntimeMappingKeepsBudgetsAndAtomicFailures();
         SpecialRuntimeDuplicateXyStillRejectsInvalidSurvivor();
-        std::cout << "TerrainWaterBrush: 24 scenario groups passed\n"; return 0;
+        std::cout << "TerrainWaterBrush: 25 scenario groups passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "TerrainWaterBrush: " << error.what() << '\n'; return 1; }
 }

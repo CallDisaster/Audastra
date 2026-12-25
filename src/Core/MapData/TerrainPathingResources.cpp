@@ -704,12 +704,11 @@ Result<TerrainPathingResources> TerrainPathingResources::CaptureInputs(const Mem
                 if (oldSlot == newSlot && oldVertex.CliffVariation() == newVertex.CliffVariation()) continue;
                 const bool oldKnown = oldSlot < 15 && oldSlot < before.header.cliffTilesets.size();
                 const bool newKnown = newSlot < 15 && newSlot < after.header.cliffTilesets.size();
-                // 15是没选材质，原版自己取；其余的要么在表里，要么不能当成材质来源。
-                if (native && ((!oldKnown && oldSlot != 15) || (!newKnown && newSlot != 15)))
-                    Fail("TERRAIN_NATIVE_CLIFF_SLOT",
-                        "悬崖材质变化需要实际有效的旧/新槽：顶点" + std::to_string(i));
-                // 轻量捕获不为非法槽补造行，也不提前截断既有哨兵重建流程；
-                // 保存门要求两侧有效，因此这一支只能继续转入完整native重建。
+                // 15是没选材质，原版自己取；其余的要在表里。旧的那一侧不在表里不挡：正是要把它换掉。
+                if (native && !newKnown && newSlot != 15)
+                    Fail("TERRAIN_NATIVE_CLIFF_SLOT", "悬崖修改用到了地图悬崖类型表里没有的类型：顶点("
+                        + std::to_string(i % after.header.width) + "," + std::to_string(i / after.header.width) + ")");
+                // 不为表外的类型补造行。
                 if (oldKnown) cliffs.insert(before.header.cliffTilesets[oldSlot]);
                 if (newKnown) cliffs.insert(after.header.cliffTilesets[newSlot]);
             }

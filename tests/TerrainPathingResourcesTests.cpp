@@ -1005,9 +1005,16 @@ void SentinelSlotsNeedOnlyTheirOwnRows() {
         const auto source = fixture.Write(directory.path / ("bad-" + std::to_string(bad) + ".w3x"));
         const auto result = TerrainPathingResources::CaptureNative(source, fixture.grid, after, {}, 1024 * 1024);
         if (bad == 0) Require(!result.Succeeded() && HasCode(result.diagnostics, "TERRAIN_NATIVE_CLIFF_SLOT")
-            && result.diagnostics.front().message.find("顶点48") != std::string::npos, "a slot outside the table is refused and located");
+            && result.diagnostics.front().message.find("顶点(3,5)") != std::string::npos, "a slot outside the table is refused and located");
         else Require(!result.Succeeded() || !result.value->GenerateNative(after, 1024 * 1024).Succeeded(), "unknown terrain bits stay refused");
     }
+    // 来源里已经有表外的类型：把它换成表里的，就是在修它，不能反过来拦住。
+    Fixture broken; broken.grid.header.cliffTilesets.push_back("Cl02"); broken.grid.vertices[48].cliffAndLayerRaw = 0x22;
+    auto repaired = broken.grid; repaired.vertices[48].cliffAndLayerRaw = 0x12;
+    broken.terrain = Take(SerializeMapTerrain(broken.grid)); broken.members[0].data = broken.terrain;
+    NativeSources(broken, NativeSettings()); broken.members.push_back({"TerrainArt/CliffTypes.slk", CliffTable()});
+    const auto repair = Take(TerrainPathingResources::CaptureNative(broken.Write(directory.path / "repair.w3x"), broken.grid, repaired, {}, 1024 * 1024));
+    Require(repair.GenerateNative(repaired, 1024 * 1024).Succeeded(), "a type outside the table can be replaced");
 }
 
 void NativeCoreRequiresObjectAdapterForNonemptyPlacements() {

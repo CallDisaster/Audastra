@@ -220,7 +220,8 @@ private:
         Work(); auto& vertex = grid_.vertices[Index(x, y)];
         ValidateVertex(vertex, x, y, !brush_.waterKind || brush_.waterAlgorithm == TerrainWaterAlgorithm::NativeRamps);
         if (vertex.CliffTextureIndex() != 15 && vertex.CliffTextureIndex() >= grid_.header.cliffTilesets.size())
-            Reject("TERRAIN_WATER_CLIFF_RESOURCE", "实际处理点的悬崖 palette 不在源 W3E 表中。");
+            Reject("TERRAIN_WATER_CLIFF_RESOURCE", "笔刷碰到的顶点（" + std::to_string(x) + "," + std::to_string(y)
+                + "）用着地图悬崖类型表里没有的类型；先用“悬崖类型”笔刷把那里换掉，再画这一笔。");
         return vertex;
     }
     TerrainVertex& Read(std::uint32_t x, std::uint32_t y) {
@@ -288,7 +289,8 @@ private:
                 for (auto y = y0; y <= std::min(y0 + 4, height_ - 1); ++y) { Work(); operation(x, y); }
         }
     }
-    void ClearMarkers() { Work(marker_.size()); std::fill(marker_.begin(), marker_.end(), 0); }
+    // 整片清零很快，按实际花的时间计；一点要清好几次，按格计的话大图上拖不长。
+    void ClearMarkers() { Work(marker_.size() / 64 + 1); std::fill(marker_.begin(), marker_.end(), 0); }
     std::optional<std::uint16_t> FirstWet(std::uint32_t x, std::uint32_t y) {
         for (int dx = -1; dx <= 1; ++dx) for (int dy = -1; dy <= 1; ++dy)
             if (Inside(int(x) + dx, int(y) + dy)) {
@@ -524,7 +526,8 @@ private:
             const auto depth = frame.depth + 1; CheckDepth(depth);
             SetCliff(next, next.CliffLevel(), frame.palette, false); Commit(nx, ny, next);
             marker_[index] = static_cast<std::uint8_t>(depth);
-            stack_.push_back({nx, ny, depth, 0, 0, frame.palette});
+            // 原版这一段一进门先看标记，标记是层数的低八位：传到第 256 层就停，那个点换了类型，不再往下传。
+            if (marker_[index]) stack_.push_back({nx, ny, depth, 0, 0, frame.palette});
         }
     }
     void ApplyCliff(GridPoint center, int target) {
