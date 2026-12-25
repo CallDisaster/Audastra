@@ -156,8 +156,11 @@ void MarkerEditsOnlyMoveTheRevision() {
     Require(region(0) && edits.LastAppliedEdit().OnlyMarkers() && region(32) && edits.Undo() && edits.LastAppliedEdit().OnlyMarkers(),
         "region edits and their undo are marker edits");
     Require(edits.EditCameras({0,{{1,2,0,0,0,1650,0,70,5000,100,"View"}},{}}).Succeeded() && edits.LastAppliedEdit().OnlyMarkers(), "camera edits too");
+    SoundRecord bell{}; bell.name = "gg_snd_Bell"; bell.filePath = "Sound\\Bell.wav"; bell.eaxSetting = "DefaultEAXON"; bell.pitch = 1; bell.volume = 127;
+    SoundsDocument sounds; sounds.entries.push_back(bell);
+    Require(edits.EditSounds(sounds).Succeeded() && edits.LastAppliedEdit().OnlyMarkers(), "and sound edits");
     const auto start = initial->Binding().editRevision, markers = edits.Revision();
-    Require(markers == start + 4 && edits.OnlyMarkersSince(start) && !edits.OnlyMarkersSince(markers), "several marker edits in a row, and nothing after the last one");
+    Require(markers == start + 5 && edits.OnlyMarkersSince(start) && !edits.OnlyMarkersSince(markers), "several marker edits in a row, and nothing after the last one");
     const auto moved = initial->AtRevision(edits.Snapshot(),edits.Revision());
     Require(moved.Succeeded() && (*moved.value)->Binding().editRevision == edits.Revision() && (*moved.value)->Binding().mapRevision == edits.Revision(),
         "the copy belongs to the current revision");

@@ -302,8 +302,9 @@ WorldModule::WorldModule(QtProject::EditorProject& project, const War3RenderPlug
     });
     for (auto* stack : project_.objectUndoStacks_)
         if (stack) connect(stack, &QUndoStack::indexChanged, this, &WorldModule::ScheduleObjectDataReload);
-    // 地图设置页改玩家起始位置会联动单位摆放，世界视图同样要刷新；声音不影响世界。
-    for (auto* stack : {project_.mapDataUndoStack_, project_.mapSettingsUndoStack_})
+    // 地图设置页改玩家起始位置会联动单位摆放，世界视图同样要刷新。声音不影响画面，但也占一个修订：
+    // 不跟着走一步，下一次改摆放就对不上修订，得把所有模型重新读一遍。
+    for (auto* stack : {project_.mapDataUndoStack_, project_.mapSettingsUndoStack_, project_.soundUndoStack_})
         if (stack) connect(stack, &QUndoStack::indexChanged, this, &WorldModule::RefreshMapEdits);
     LoadWarVKLightingSetting();
 }

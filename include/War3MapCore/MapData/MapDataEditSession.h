@@ -104,7 +104,7 @@ public:
         [[nodiscard]] bool Restoring() const noexcept { return restoring_; } // Replay/Undo/Redo，不能当首次新增。
         [[nodiscard]] bool HasPlacementLineage() const noexcept;
         [[nodiscard]] bool ChangesPlacements() const noexcept;
-        [[nodiscard]] bool OnlyMarkers() const noexcept; // 只改了区域、镜头：地形和摆放一个字节也没有动
+        [[nodiscard]] bool OnlyMarkers() const noexcept; // 只改了区域、镜头、声音：地形和摆放一个字节也没有动
         [[nodiscard]] std::span<const PlacementRowLineage> PlacementLineage() const noexcept;
         // 本次应用方向的原生成员字节；未变化成员返回空，span由回执持有的命令保活。
         [[nodiscard]] std::optional<std::span<const std::byte>> PlacementMemberBytes(MapDataKind kind, bool after) const noexcept;

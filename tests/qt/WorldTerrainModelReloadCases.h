@@ -319,6 +319,40 @@ void WorldModuleTests::MarkerEditsKeepTheRunningModelLoad() {
     QCOMPARE(scene.Complaints(), QStringList{});
 }
 
+// 声音不影响画面，可也占一个修订：改完声音再挪单位，还是只动那一个，不把模型重读一遍；模型还在读的时候改，读着的那份照样用。
+void WorldModuleTests::SoundEditsNeverReloadModels() {
+    PlacementEditScene scene; QVERIFY(scene.Open(QStringLiteral("sounds-and-models.w3x")));
+    scene.page->show();
+    QTRY_VERIFY_WITH_TIMEOUT(scene.player->Ready() && scene.module->Viewport()->HasAnimationScene(), 10000);
+    scene.player->SetPlaying(false);
+    WORLD_TRY_VERIFY(*scene.player, !scene.player->Busy() && !scene.player->InstancesBusy());
+    const auto loading = [&] { return scene.module->PlaybackDiagnosticSnapshot()["model_load"].toObject()["worker_running"].toBool(); };
+    const auto volume = [&](int value) {
+        MapData::SoundRecord bell{}; bell.name = "gg_snd_Bell"; bell.filePath = "Sound\\Bell.wav"; bell.eaxSetting = "DefaultEAXON";
+        bell.pitch = 1; bell.volume = value;
+        MapData::SoundsDocument sounds; sounds.entries.push_back(bell);
+        return scene.Push(scene.project.mapEdits_->EditSounds(sounds).Succeeded());
+    };
+    const auto moves = [&](float x) {
+        if (!scene.Move(x) || loading()) return false;
+        return QTest::qWaitFor([&] { return scene.UpToDate(); }, 10000) && scene.ShownX() == std::vector{x, 96.0f};
+    };
+    QVERIFY(volume(100) && !loading());
+    QCOMPARE(scene.project.soundUndoStack_->count(), 1);
+    QVERIFY(moves(16.0f));
+    scene.project.soundUndoStack_->undo();
+    QVERIFY(moves(24.0f));
+
+    const auto submits = scene.state.rosterSubmits;
+    scene.player->Clear(); // 动画服务没了：下一次修改就整份重读，完成的通知在这中间不分派
+    QVERIFY(scene.Move(32.0f) && loading());
+    QVERIFY(volume(90) && loading());
+    QTRY_VERIFY_WITH_TIMEOUT(scene.UpToDate() && !loading(), 10000);
+    QCOMPARE(scene.ShownX(), (std::vector{32.0f, 96.0f}));
+    QCOMPARE(scene.state.rosterSubmits - submits, std::uint64_t{1}); // 补上现在的修订；重读的话没有这一次
+    QCOMPARE(scene.Complaints(), QStringList{});
+}
+
 // 区域和单位一起选中、一起删，是两步修改、一次通知：画面对得上，不报看不懂的错；撤销、重做、后面的修改也一样。
 void WorldModuleTests::DeletingRegionsWithUnitsIsNoError() {
     PlacementEditScene scene; QVERIFY(scene.Open(QStringLiteral("region-and-unit.w3x")));

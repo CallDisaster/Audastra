@@ -856,6 +856,7 @@ private slots:
     void UndoOfAnEditOlderThanTheSceneIsQuiet();
     void MarkerEditsKeepTheRunningModelLoad_data();
     void MarkerEditsKeepTheRunningModelLoad();
+    void SoundEditsNeverReloadModels();
     void DeletingRegionsWithUnitsIsNoError();
     void TypedRegionNumbersCountWhileModelsReload();
     void PlacementEditsSurviveARebuiltRenderer_data();

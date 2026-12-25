@@ -713,7 +713,7 @@ bool MapDataEditSession::EditReceipt::ChangesPlacements() const noexcept {
 bool MapDataEditSession::EditReceipt::OnlyMarkers() const noexcept {
     return command_ && !command_->changes.empty() && OrdinaryMembersOnly(*command_) && !command_->startsAfter && !command_->nativePathingTouched
         && std::all_of(command_->changes.begin(), command_->changes.end(), [](const auto& change) {
-            return change.kind == MapDataKind::Regions || change.kind == MapDataKind::Cameras;
+            return change.kind == MapDataKind::Regions || change.kind == MapDataKind::Cameras || change.kind == MapDataKind::Sounds;
         });
 }
 bool MapDataEditSession::EditReceipt::HasPlacementLineage() const noexcept {
