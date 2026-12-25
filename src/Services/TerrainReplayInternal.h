@@ -45,7 +45,8 @@ struct Accounting {
 };
 
 // 重放停下来，只是因为哪一层的额度用完：草稿还能完整打开，只是没有撤销。混着别的错误，就是历史和地图对不上，不能放过。
-// 每一层都有自己的额度，错误码统一以 _BUDGET 或 _BUDGET_EXCEEDED 结尾；逐个列名字总会漏，漏了工程就打不开。
+// 每一层都有自己的额度，错误码大多以 _BUDGET 或 _BUDGET_EXCEEDED 结尾，按结尾认；逐个列名字总会漏，漏了工程就打不开。
+// 还有几种 _MEMORY_LIMIT、_BYTE_LIMIT，一张图正常走不到，还没有算进来。
 [[nodiscard]] inline bool OnlyOutOfBudget(std::span<const Diagnostic> diagnostics) {
     bool found = false;
     for (const auto& item : diagnostics) {
