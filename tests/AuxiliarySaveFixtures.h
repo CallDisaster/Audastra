@@ -127,6 +127,25 @@ inline Declarations JassDeclarations() {
     return result;
 }
 
+// 一个触发器，里面只有一个没有参数的动作。动作可以是当前函数库里没有的，用来做触发器读不出来的图。
+inline Trigger::EncodedTriggerDocument PairWithAction(std::string_view action) {
+    Trigger::EncodedTriggerDocument result;
+    const auto raw = [](std::vector<std::byte>& out, const void* data, std::size_t size) {
+        const auto* first = static_cast<const std::byte*>(data);
+        out.insert(out.end(), first, first + size);
+    };
+    const auto numbers = [&](std::vector<std::byte>& out, std::initializer_list<std::int32_t> values) {
+        for (const auto value : values) raw(out, &value, sizeof(value));
+    };
+    const auto text = [&](std::vector<std::byte>& out, std::string_view value) { raw(out, value.data(), value.size()); out.push_back({}); };
+    raw(result.wtg, "WTG!", 4);
+    numbers(result.wtg, {7, 1, 1}); text(result.wtg, "Category");
+    numbers(result.wtg, {0, 2, 0, 1}); text(result.wtg, "Uses library"); text(result.wtg, "");
+    numbers(result.wtg, {0, 1, 0, 0, 0, 1, 1, 2}); text(result.wtg, action); numbers(result.wtg, {1, 0});
+    numbers(result.wct, {1}); text(result.wct, ""); numbers(result.wct, {0, 1, 0});
+    return result;
+}
+
 inline std::vector<MapArchiveMember> SourceMembers(const Trigger::EncodedTriggerDocument& pair) {
     MapData::MapSettings settings; settings.formatVersion = 25; settings.tileset = 'L';
     settings.mapName = "Original S6 structural save"; settings.custom.emplace();

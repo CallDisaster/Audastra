@@ -5678,22 +5678,7 @@ void EditorProjectTests::DataRootCheckUsesInstalledLibraries() {
     write("ui/config", "base\r\n");
     write("ui/base/action.txt", "[DoNothing]\r\ntitle=\"Do nothing\"\r\n");
     write("ui/lib/action.txt", "[LibraryAction]\r\ntitle=\"Library\"\r\n");
-    QByteArray wtg("WTG!");
-    const auto i32 = [](QByteArray& bytes, std::int32_t value) { bytes.append(reinterpret_cast<const char*>(&value), 4); };
-    const auto text = [](QByteArray& bytes, const char* value) { bytes.append(value); bytes.append('\0'); };
-    i32(wtg, 7); i32(wtg, 1); i32(wtg, 1); text(wtg, "Category"); i32(wtg, 0);
-    i32(wtg, 2); i32(wtg, 0); i32(wtg, 1);
-    text(wtg, "Uses library"); text(wtg, "");
-    for (const std::int32_t flag : {0, 1, 0, 0, 0, 1, 1, 2}) i32(wtg, flag);
-    text(wtg, "LibraryAction"); i32(wtg, 1); i32(wtg, 0);
-    QByteArray wct;
-    i32(wct, 1); text(wct, ""); i32(wct, 0); i32(wct, 1); i32(wct, 0);
-    const auto bytes = [](const QByteArray& data) {
-        const auto* start = reinterpret_cast<const std::byte*>(data.constData());
-        return std::vector<std::byte>(start, start + data.size());
-    };
-    const auto wtgBytes = bytes(wtg);
-    const auto wctBytes = bytes(wct);
+    const auto [wtgBytes, wctBytes] = AuxiliarySaveFixtures::PairWithAction("LibraryAction");
     const std::filesystem::path uiRoot(root.path().toStdWString());
 
     // 只按 config 解析时缺库函数，这就是旧检查误报的来源。

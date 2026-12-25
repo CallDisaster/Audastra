@@ -772,6 +772,7 @@ private slots:
     void NativeWorldPlacementBackgroundEvidence();
     void SelectingYdweAsExtraIconDirAdoptsUiRoot();
     void GameFolderAloneOpensAndSavesTriggers();
+    void UnreadTriggersStillSaveObjects();
     void YdweScriptIsAskedAboutOnce();
 
 private:
@@ -10728,6 +10729,38 @@ void NativeWorkbenchTests::GameFolderAloneOpensAndSavesTriggers() {
     QVERIFY(other.project_->uiDataRoot_.empty() && !other.project_->unavailableUiDataRoot_.empty());
     QVERIFY(other.ApplyGameRoot(game, /*announce=*/false));
     QVERIFY(other.project_->ResolveUiDataRoot().empty());
+}
+
+// 没有 YDWE、触发器用到了它的函数：触发器读不出来，只改物编照样存得下，别的成员一个字节不变。
+void NativeWorkbenchTests::UnreadTriggersStillSaveObjects() {
+    QTemporaryDir fixture;
+    QVERIFY(fixture.isValid());
+    const auto game = OwnGameFolder::WriteGame(NativePath(fixture.filePath("game")));
+    auto members = AuxiliarySaveFixtures::SourceMembers(AuxiliarySaveFixtures::PairWithAction("LibraryAction"));
+    auto units = MinimalUnitData(420);
+    const auto unit = Bytes("u001"); // 自己写的游戏目录里只有这个单位
+    std::copy(unit.begin(), unit.end(), units.begin() + 8);
+    members.push_back({"war3map.w3u", units});
+    const auto source = NativePath(fixture.filePath("source.w3x")), saved = NativePath(fixture.filePath("saved.w3x"));
+    QVERIFY(War3Map::WriteVerifiedArchive(source, members).Succeeded());
+    const auto cleanSettings = qScopeGuard([] { QSettings().remove(QStringLiteral("war3/gameRoot")); });
+
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    QVERIFY(window.ApplyGameRoot(game, /*announce=*/false));
+    QVERIFY(window.OpenMapArchivePath(source));
+    QVERIFY(!window.project_->triggerDocument_ && !window.project_->triggerStatus_.isEmpty());
+    QVERIFY(ChangeHealth(window, 640));
+    const bool written = window.SaveMapArchiveToPath(saved);
+    const auto problems = LastMapSaveDiagnostics(*window.project_->diagnosticsModel_);
+    QVERIFY2(written, qPrintable(problems));
+    QVERIFY2(problems.contains(QStringLiteral("SCRIPT_KEPT_TRIGGERS_UNREAD")), qPrintable(problems));
+    const auto opened = War3Map::MapArchiveSession::Open(saved);
+    QVERIFY(opened.Succeeded() && opened.value);
+    for (const auto& member : members) {
+        const auto now = opened.value->ReadMember(member.name);
+        QVERIFY2(now.Succeeded() && now.value, member.name.c_str());
+        QVERIFY2((*now.value == member.data) == (member.name != "war3map.w3u"), member.name.c_str());
+    }
 }
 
 // 以前用 YDWE 存过的地图，没有 YDWE 时第一次保存要问：取消就什么都不写，同意后这次打开期间不再问。
