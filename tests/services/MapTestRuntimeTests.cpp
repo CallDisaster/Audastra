@@ -903,6 +903,20 @@ void MatchesLoadOnlyWhatTheMapNeeds() {
     Success(needed, "a map which needs it still gets it");
     Require(needed.value->runtimeRoot == fixture.runtime && needed.value->extras.engine == Engine::Ydwe, "what the map needs is loaded");
     fixture.Unchanged(plain); fixture.Unchanged(extended);
+    // 启动 Lua 的那句是拼出来的，看不出要什么：选好的照装。写明白了的作弊码不算。
+    Fixture lua(std::string(kCommon) + "native Cheat takes string cheatStr returns nothing\n");
+    const auto loads = [&](std::string_view body, std::string_view declarations) {
+        auto map = lua.Artifact(Script(body, declarations));
+        lua.Runtime(map);
+        map.onlyNeededRuntime = true;
+        const auto plan = Script::BuildIndependentMapTestLaunchPlan(map);
+        Success(plan, "a map with cheats");
+        lua.Unchanged(map);
+        return plan.value->runtimeRoot == lua.runtime;
+    };
+    Require(loads("    call RunLua(\"main\")", "function RunLua takes string name returns nothing\n    call Cheat(\"exec-lua:\" + name)\nendfunction\n"),
+        "Lua may be started here: the runtime which was chosen stays");
+    Require(!loads("    call Cheat(\"greedisgood 500\")", {}), "an ordinary cheat needs no runtime");
 }
 void UnusedUiPreferencesCannotBlockNativeMaps() {
     Fixture fixture;

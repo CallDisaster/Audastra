@@ -152,6 +152,7 @@ struct RuntimeRequirement {
     std::set<std::string> luaModules;
     std::vector<std::string> embeddedDlls;
     bool luaNativeBudgetExceeded = false;
+    bool unclearLua = false; // 脚本用别的写法启动 Lua：看不出要什么，不能当作用不上运行库
 };
 
 std::string RegistrationType(std::string_view type) {
@@ -175,11 +176,12 @@ std::string JassStringValue(std::string_view literal) {
 }
 
 // YDWE 约定的手写 Lua 入口：call Cheat("exec-lua: \"模块\"")。只认字面量参数；
-// 由变量拼出的命令无法静态确定，不猜测。
-Status FindLuaEntries(std::span<const Token> tokens, std::string_view name, std::vector<std::string>& modules) {
+// 由变量拼出的命令无法静态确定，不猜测，只记下有这么一句。
+Status FindLuaEntries(std::span<const Token> tokens, std::string_view name, RuntimeRequirement& requirement) {
+    auto& modules = requirement.luaEntries;
     for (std::size_t i = 0; i + 3 < tokens.size(); ++i) {
-        if (tokens[i].kind != TokenKind::Identifier || tokens[i].text != "Cheat" || !tokens[i + 1].IsOperator("(")
-            || tokens[i + 2].kind != TokenKind::String || !tokens[i + 3].IsOperator(")")) continue;
+        if (tokens[i].kind != TokenKind::Identifier || tokens[i].text != "Cheat" || !tokens[i + 1].IsOperator("(")) continue;
+        if (tokens[i + 2].kind != TokenKind::String || !tokens[i + 3].IsOperator(")")) { requirement.unclearLua = true; continue; }
         const auto parsed = Audastra::Runtime32::ParseLuaEntryCommand(JassStringValue(tokens[i + 2].text));
         if (!parsed.recognized) continue;
         if (!parsed.error.empty())
@@ -497,7 +499,7 @@ Result<RuntimeRequirement> InspectMapRuntime(const Services::MapTestArtifact& ar
             requirement.missing.emplace(name);
     // 生成模式（经典 T→Lua）的模块已由 InspectOwnedLuaSources 核对；这里只处理作者手写的 exec-lua 入口。
     if (!artifact.useOwnedLuaRuntime) {
-        const auto entries = FindLuaEntries(mapFile.value->tokens, names[index], requirement.luaEntries);
+        const auto entries = FindLuaEntries(mapFile.value->tokens, names[index], requirement);
         if (!entries.Succeeded()) return {std::nullopt, entries.diagnostics};
         if (!requirement.luaEntries.empty()) {
             if (progress) progress("check-lua");
@@ -993,7 +995,7 @@ Result<Services::MapTestLaunchPlan> BuildIndependentMapTestLaunchPlan(const Serv
             selected.runtimeRoot.clear(); selected.runtimeYdweRoot.clear();
         }
         const bool extension = (remainingRequired && !covered) || handwrittenYdwe;
-        if (selected.onlyNeededRuntime && !extension) { selected.runtimeRoot.clear(); selected.runtimeYdweRoot.clear(); }
+        if (selected.onlyNeededRuntime && !extension && !requirements.value->unclearLua) { selected.runtimeRoot.clear(); selected.runtimeYdweRoot.clear(); }
         if (extension && selected.runtimeRoot.empty()) {
             if (legacyLayout) {
                 selected.runtimeRoot = legacyLayout->first;
