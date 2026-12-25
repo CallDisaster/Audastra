@@ -75,6 +75,9 @@ struct ObjectCommandsFixture {
                 metadata.push_back({{"ID", "ussc"}, {"field", "scale"}, {"slk", "UnitUI"}, {"type", "real"}, {"minVal", "0.1"}, {"maxVal", "10"}});
                 metadata.push_back({{"ID", "urac"}, {"field", "race"}, {"slk", "UnitData"}, {"type", "unitRace"}});
                 metadata.push_back({{"ID", "uspe"}, {"field", "special"}, {"slk", "UnitData"}, {"type", "bool"}});
+                for (const auto& [id, index, most] : {std::array{"ubpx", "0", "3"}, std::array{"ubpy", "1", "2"}})
+                    metadata.push_back({{"ID", id}, {"field", "Buttonpos"}, {"slk", "Profile"}, {"type", "int"}, {"index", index},
+                        {"displayName", "按钮位置"}, {"minVal", "0"}, {"maxVal", most}});
                 metadata.push_back({{"ID", "uabi"}, {"field", "abilList"}, {"slk", "UnitAbilities"}, {"type", "abilityList"}, {"canBeEmpty", "1"}});
             }
             if (kind.type == ObjectType::Ability) {

@@ -118,11 +118,6 @@ QJsonArray EditNotes(const ObjectCommandPlan& plan, const ObjectCommandContext& 
     if (!beforeRows.Succeeded() || !afterRows.Succeeded()) return notes;
     const auto names = FormattedStrings(context);
     std::set<ButtonKind> placed; // 看过的按钮位置：X、Y 都改了也只说一次
-    const auto button = [&](ButtonKind kind) {
-        ButtonPosition position;
-        for (const auto& row : *afterRows.value) if (row.definition && row.value) position.Read(kind, *row.definition, *row.value);
-        return position;
-    };
     for (const auto& row : *afterRows.value) {
         const auto old = std::find_if(beforeRows.value->begin(), beforeRows.value->end(),
             [&](const ObjectFieldRow& candidate) { return candidate.key == row.key; });
@@ -131,7 +126,7 @@ QJsonArray EditNotes(const ObjectCommandPlan& plan, const ObjectCommandContext& 
         if (row.key.level && *row.key.level > 0) label += QStringLiteral("（等级 %1）").arg(*row.key.level);
         if (const auto kind = ButtonOf(*row.definition)) {
             if (!placed.insert(*kind).second) continue;
-            const auto position = button(*kind), closed = button(ButtonKind::Closed);
+            const auto position = ReadButton(*afterRows.value, *kind), closed = ReadButton(*afterRows.value, ButtonKind::Closed);
             if (position.Where() == ButtonPosition::Place::Crash)
                 notes.append(QStringLiteral("%1：现在是 %2。%3").arg(label, QString::fromStdString(position.Text()),
                     QString::fromStdString(std::string(NegativeValueTip(*row.definition)))));
@@ -575,7 +570,7 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
         plan = PlanObjectFieldChanges(*context.value, id, changes);
         // 整批失败时逐行复核，把问题落到行号上；仍整批拒绝。
         if (!plan.Succeeded() && changes.size() > 1) {
-            const auto definition = [&](const ObjectFieldChange& change) {
+            const auto fieldOf = [&](const ObjectFieldChange& change) {
                 const auto match = ResolveObjectField(*context.value, id, change.field, change.level, change.variation);
                 return match.Succeeded() ? match.value->definition : nullptr;
             };
@@ -583,10 +578,10 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
             for (const auto& row : *parsed.value) {
                 auto single = PlanObjectFieldChanges(*context.value, id, std::span(&row.change, 1));
                 // 按钮位置要 X、Y 一起看：单独一行不成立时，带上这一批里的另一半再看。
-                if (const auto* own = single.Succeeded() ? nullptr : definition(row.change); own && ButtonOf(*own)) {
+                if (const auto* own = single.Succeeded() ? nullptr : fieldOf(row.change); own && ButtonOf(*own)) {
                     std::vector<ObjectFieldChange> both{row.change};
                     for (const auto& other : changes)
-                        if (const auto* half = definition(other); half && half != own && ButtonOf(*half) == ButtonOf(*own)) both.push_back(other);
+                        if (const auto* half = fieldOf(other); half && half != own && ButtonOf(*half) == ButtonOf(*own)) both.push_back(other);
                     if (both.size() > 1) single = PlanObjectFieldChanges(*context.value, id, both);
                 }
                 for (auto diagnostic : single.diagnostics) if (diagnostic.severity == DiagnosticSeverity::Error) {

@@ -170,6 +170,37 @@ void ModernMapSavesObjectsAndAppearanceTogether() {
     fixture.Unchanged();
 }
 
+// 按钮位置会让游戏崩溃：图照常存，问题列表里写明是哪个物体；改好再存，那一条就没了。
+void SavingNamesTheButtonsThatCrashTheGame() {
+    Fixture fixture(true);
+    auto& project = *fixture.project;
+    const auto place = [&](std::int32_t x, std::int32_t y) {
+        auto& document = *project.objectDocuments_[0];
+        Require(document.SetModification(Unit("h001"), {"ubpx", {}, {}, {}}, x).Succeeded()
+            && document.SetModification(Unit("h001"), {"ubpy", {}, {}, {}}, y).Succeeded(), "move the button of a unit");
+        project.objectDirty_[0] = true;
+        project.ObserveObjectEdit(0);
+        Require(bool(fixture.Prepare()), "a map with any button position is saved");
+    };
+    const auto told = [&] {
+        QStringList texts;
+        for (int row = 0; row < project.diagnosticsModel_->rowCount(); ++row)
+            if (project.diagnosticsModel_->index(row, 2).data().toString() == QStringLiteral("OBJECT_BUTTON_POSITION_CRASH"))
+                texts.append(project.diagnosticsModel_->index(row, 3).data().toString());
+        return texts;
+    };
+    place(1, -11);
+    Require(told().size() == 1 && told().front().contains(QStringLiteral("h001 Name of h001（X = 1、Y = -11）"))
+        && !told().front().contains(QStringLiteral("h002")), "the save names the unit and both halves of its place");
+    place(2, -11);
+    Require(told().size() == 1 && told().front().contains(QStringLiteral("X = 2")), "saving again replaces the old line");
+    place(0, -11);
+    Require(told().isEmpty(), "a hidden button is nothing to tell");
+    place(3, 2);
+    Require(told().isEmpty(), "the last place of the panel is nothing to tell");
+    fixture.Unchanged();
+}
+
 // 保存以后再撤销到保存以前：删掉的物体回来时，名称也要回来（名称只存在外观文件里）。
 void UndoingPastASaveBringsTheAppearanceBack() {
     Fixture fixture(true);
@@ -459,6 +490,7 @@ int main(int argc, char** argv) {
         qunsetenv("FORGE_SCRIPT_SOURCE_ENCODINGS_FILE"); // 仅清除此独立测试进程的继承设置。
         DirtyGameEditsCannotAcquireReadOnlyMapWriteback();
         ModernMapSavesObjectsAndAppearanceTogether();
+        SavingNamesTheButtonsThatCrashTheGame();
         UndoingPastASaveBringsTheAppearanceBack();
         ModernMapShowsItsNames();
         FrozenTaskOwnsSourcesAndChecksFinalTableChanges();

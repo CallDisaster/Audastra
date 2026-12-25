@@ -206,6 +206,13 @@ void ButtonPositionsAreJudgedInPairs() {
     auto crashing = ability; crashing.document = &broken.value->after;
     Require(place(crashing, {at("abpx", 1), at("abpy", -11), ObjectFieldChange{"Hwe2", 1, {}, std::int32_t{3}}}).Succeeded(), "the values already there are not a change");
     Require(place(crashing, {at("abpx", 0)}).Succeeded() && refused(place(crashing, {at("abpx", 2)}), "X = 2、Y = -11"), "only the right column repairs it");
+    // 整张图里找：坏的那一对找得到，藏图标的、格子里的不算。
+    const auto crashes = FindCrashingButtons(crashing);
+    Require(crashes.size() == 1 && crashes.front().object.rawcode == "A001" && crashes.front().kind == ButtonKind::Ordinary
+        && crashes.front().position.Text() == "X = 1、Y = -11" && !crashes.front().name.empty(), "the map is searched for places that crash the game");
+    auto halfway = ability; halfway.document = &unset.value->after;
+    Require(FindCrashingButtons(concealed).empty() && FindCrashingButtons(halfway).empty() && FindCrashingButtons(ability).empty(),
+        "hidden buttons and an ordinary one are fine");
     // 七类对象都算，普通、关闭、学习菜单各算各的；每对只认 X 和 Y 两个数值字段。
     ObjectFieldDefinition column;
     column.objectType = ObjectType::Upgrade; column.sourceField = "Buttonpos"; column.index = 0; column.nativeValueType = NativeValueType::Int32;

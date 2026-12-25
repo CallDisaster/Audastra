@@ -1,6 +1,5 @@
 #include "War3MapCore/Services/ObjectCommands.h"
 #include "War3MapCore/ObjectData/LevelCount.h"
-#include "War3MapCore/ObjectData/ObjectFieldLimits.h"
 #include "War3MapCore/ObjectData/SkinFieldOverlay.h"
 
 #include <algorithm>
@@ -447,6 +446,48 @@ Result<std::vector<ObjectFieldRow>> ReadObjectFields(const ObjectCommandContext&
     return Result<std::vector<ObjectFieldRow>>::Success(std::move(rows));
 }
 
+ButtonPosition ReadButton(std::span<const ObjectFieldRow> rows, ButtonKind kind) {
+    ButtonPosition position;
+    for (const auto& row : rows) if (row.definition && row.value) position.Read(kind, *row.definition, *row.value);
+    return position;
+}
+
+std::vector<CrashingButton> FindCrashingButtons(const ObjectCommandContext& context) {
+    std::vector<CrashingButton> found;
+    if (!context.document || !context.standard || !context.schema) return found;
+    // 读一个对象的全部字段要走整条父链。自己写的值超出格子，或者父对象也是地图自己的（X、Y 可能各在一处），才值得读。
+    std::set<std::string_view> custom;
+    for (const auto& record : context.document->Objects()) if (!IsStandardObjectOverride(record)) custom.insert(record.key.rawcode);
+    const auto suspicious = [&](const ObjectRecord& record) {
+        const bool inherits = !IsStandardObjectOverride(record) && custom.contains(*record.parentRawcode);
+        return std::any_of(record.modifications.begin(), record.modifications.end(), [&](const ObjectModification& change) {
+            const auto* field = context.schema->FindNative(context.type, change.key.fieldId);
+            const auto button = field ? ButtonOf(*field) : std::nullopt;
+            if (!button) return Lower(change.key.fieldId).find("buttonpos") != std::string::npos; // 按来源名写的
+            ButtonPosition alone;
+            alone.Read(*button, *field, change.value);
+            return inherits || alone.Where() != ButtonPosition::Place::Panel;
+        });
+    };
+    std::map<std::string, std::string> names;
+    for (const auto& record : context.document->Objects()) {
+        if (!suspicious(record)) continue;
+        const auto rows = ReadObjectFields(context, record.key.rawcode);
+        if (!rows.Succeeded()) continue;
+        for (const auto kind : {ButtonKind::Ordinary, ButtonKind::Closed, ButtonKind::Learn}) {
+            const auto position = ReadButton(*rows.value, kind);
+            if (position.Where() != ButtonPosition::Place::Crash) continue;
+            if (names.empty())
+                if (const auto listed = ListObjects(context, ObjectListScope::All); listed.Succeeded())
+                    for (const auto& row : *listed.value) names.emplace(row.key.rawcode, row.name);
+            const auto name = names.find(record.key.rawcode);
+            found.push_back({record.key, name == names.end() ? std::string{} : name->second, kind, position});
+        }
+    }
+    std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.object.rawcode < b.object.rawcode; });
+    return found;
+}
+
 namespace {
 Status CopyStatus(const Status& source) { return source; }
 template<class U> Status CopyStatus(const Result<U>& source) { return Status{source.diagnostics}; }
@@ -474,9 +515,7 @@ struct MovedButton {
 // 只改其中一个也照样看一对：X 还是 2 的时候把 Y 填成 -11，或者图标藏着的时候只改 X，都会让游戏崩溃。
 Status CheckButtonPositions(const std::vector<ObjectFieldRow>& before, const std::vector<MovedButton>& moved) {
     for (const auto& half : moved) {
-        ButtonPosition position;
-        for (const auto& row : before)
-            if (row.definition && row.value) position.Read(half.kind, *row.definition, *row.value);
+        auto position = ReadButton(before, half.kind);
         bool asked = false;
         for (const auto& other : moved) if (other.kind == half.kind) {
             position.Read(half.kind, *other.definition, Value{other.value});

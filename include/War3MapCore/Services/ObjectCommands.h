@@ -2,6 +2,7 @@
 #include "War3MapCore/Services/NameResolution.h"
 
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
+#include "War3MapCore/ObjectData/ObjectFieldLimits.h"
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
 #include "War3MapCore/Services/ObjectDeletionAssessment.h"
@@ -79,6 +80,16 @@ struct ObjectCommandPlan {
     const ObjectData::LniObjectDocument& before, const ObjectData::LniObjectDocument& after);
 [[nodiscard]] Result<std::vector<ObjectFieldRow>> ReadObjectFields(
     const ObjectCommandContext& context, const std::string& id);
+// 一个按钮位置现在的 X 和 Y。rows 是同一个对象的全部字段。
+[[nodiscard]] ObjectData::ButtonPosition ReadButton(std::span<const ObjectFieldRow> rows, ObjectData::ButtonKind kind);
+// 地图里游戏一要显示就会崩溃的按钮位置，按 id 排好；原版物体的都在格子里，不用查。
+struct CrashingButton {
+    ObjectData::ObjectKey object;
+    std::string name;
+    ObjectData::ButtonKind kind = ObjectData::ButtonKind::Ordinary;
+    ObjectData::ButtonPosition position;
+};
+[[nodiscard]] std::vector<CrashingButton> FindCrashingButtons(const ObjectCommandContext& context);
 [[nodiscard]] Result<ObjectData::ObjectFieldMatch> ResolveObjectField(
     const ObjectCommandContext& context, const std::string& id,
     const std::string& field, std::optional<std::uint32_t> level = {},
