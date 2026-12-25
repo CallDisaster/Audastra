@@ -602,6 +602,49 @@ void TestWaiting() {
     Require(room.seats[2]->Match().ending == Ending::Failed && room.seats[2]->Match().note == "图还没读完，大家的游戏就都断开了", "nobody has played");
 }
 
+// 还没开局，魔兽就断开了：他的编辑器说得出为什么就写那一句；没有人说，过几秒照看到的写，主机不再等他。又进来了的不算。
+void TestLobby() {
+    Room room(4, "lobby");
+    auto& matches = room.host.Matches();
+    auto opening = room.Play(1, {1, 0, 2, 3});
+    const auto news = [&](News::Kind kind, std::size_t seat) {
+        const auto player = std::ranges::find(opening.members, seat ? room.seats[seat]->Id() : 0);
+        return News{kind, static_cast<std::size_t>(player - opening.members.begin()), 1, 0, {}};
+    };
+    const News begun{News::Kind::Started, Match::GameHost::kNobody, 0, 0, {}}, over{News::Kind::Over, Match::GameHost::kNobody, 0, 0, {}};
+    const auto note = [&](std::size_t seat) { return room.seats[2]->Match().Find(room.seats[seat]->Id())->note; };
+    const std::string seen = "他的魔兽进了大厅，还没开局就断开了";
+    matches.Opened(opening.id, 1);
+    for (std::size_t i = 0; i < 4; ++i) matches.Told(opening.id, {news(News::Kind::Arrived, i), news(News::Kind::Left, i)}, {});
+    matches.Told(opening.id, {news(News::Kind::Arrived, 3)}, {});
+    room.Pass(4'000);
+    for (std::size_t i = 0; i < 4; ++i) Require(room.StateOf(i) == State::Playing, "their editors may still say why");
+    room.seats[2]->client.Matches().Report(State::Unable, 0, "closed");
+    room.Talk();
+    room.Pass(4'000);
+    Require(note(0) == seen && note(1) == seen && note(2) == "closed" && room.StateOf(3) == State::Playing, "why they are not in it");
+    Require(room.words.size() == 3 && std::ranges::all_of(room.words, [](const auto& one) { return one.bytes.empty(); }), "the game waits for none of the three");
+    // 开了局才走的，是参加过的。
+    matches.Told(opening.id, {begun, news(News::Kind::Left, 3)}, {});
+    room.Pass(20'000);
+    Require(room.StateOf(3) == State::Playing, "he was in it");
+    room.seats[1]->client.Matches().Act(ActMatchMessage::Action::Stop);
+    room.Talk();
+    // 断开以后马上就开局了，或者大家都断开、这一局就完了：当场写上。
+    opening = room.Play(1, {1, 2, 3});
+    matches.Opened(opening.id, 1);
+    matches.Told(opening.id, {news(News::Kind::Left, 3), begun}, {});
+    room.Talk();
+    Require(note(3) == seen && room.StateOf(1) == State::Playing, "it began without him");
+    room.seats[1]->client.Matches().Act(ActMatchMessage::Action::Stop);
+    room.Talk();
+    opening = room.Play(1, {1, 2});
+    matches.Opened(opening.id, 1);
+    matches.Told(opening.id, {news(News::Kind::Left, 1), news(News::Kind::Left, 2), over}, {});
+    room.Talk();
+    Require(room.seats[2]->Match().ending == Ending::Failed && note(1) == seen && note(2) == seen, "nobody stayed");
+}
+
 // 同意只对这一局有效：旧的送回来不算，反悔的、没送到的都会对上。
 void TestConsent() {
     using Action = ActMatchMessage::Action;
@@ -978,7 +1021,7 @@ void TestReasons() {
 
 int main() {
     int failed = 0;
-    for (const auto& [name, test] : {std::pair{"whole", TestWhole}, {"answers", TestAnswers}, {"connections", TestConnections}, {"waiting", TestWaiting}, {"consent", TestConsent}, {"noise", TestNoise}, {"limits", TestLimits}, {"rules", TestRules}, {"reasons", TestReasons}}) {
+    for (const auto& [name, test] : {std::pair{"whole", TestWhole}, {"answers", TestAnswers}, {"connections", TestConnections}, {"waiting", TestWaiting}, {"lobby", TestLobby}, {"consent", TestConsent}, {"noise", TestNoise}, {"limits", TestLimits}, {"rules", TestRules}, {"reasons", TestReasons}}) {
         try { test(); std::cout << name << " ok\n"; }
         catch (const std::exception& error) { std::cerr << name << " FAILED: " << error.what() << '\n'; ++failed; }
     }

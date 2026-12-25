@@ -30,6 +30,7 @@ struct Player {
     bool open = false, loaded = false;
     bool opens = true, loads = true; // 叫它开游戏时开不开；进去以后读不读得完图
     bool wrongMap = false;           // 他的魔兽说图不是同一份
+    bool leaves = false;             // 他的魔兽一进大厅就自己断开
     QElapsedTimer last;   // 上一步什么时候到的
     qint64 longest = 0;   // 两步之间最长隔了多久
     std::uint32_t steps = 0;
@@ -53,6 +54,7 @@ struct Player {
         QObject::connect(socket.get(), &QTcpSocket::readyRead, &desk.project, [this] {
             const auto bytes = socket->readAll();
             game.Hear({bytes.constData(), static_cast<std::size_t>(bytes.size())});
+            if (leaves && game.Saw(0x3D)) return socket->disconnectFromHost();
             if (game.started && loads && !std::exchange(loaded, true)) game.Loaded();
             if (std::exchange(steps, game.steps) != game.steps) { if (steps > 1) longest = (std::max)(longest, last.elapsed()); last.start(); }
             Flush();
@@ -477,6 +479,19 @@ void RunTroubles(const Library& library, Room& room) {
             "why nobody gets in: " + card->Text("roomMatchPeople").toStdString());
     }
     anna.wrongMap = host.wrongMap = false;
+
+    // 每个人的魔兽都是一进大厅就自己断开：过几秒就完了，不用等满几分钟；是谁、为什么也看得到。
+    anna.leaves = host.leaves = true;
+    room.Offer(anna, {&anna, &host});
+    host.matches.Answer(true);
+    Wait([&] { return host.Heard(News::Kind::Left) == 2; }, "their games leave the lobby");
+    Wait([&] { return anna.matches.Current().stage == Stage::Over && host.matches.Current().stage == Stage::Over; }, "nobody stays", 15'000);
+    for (const auto* card : {&annaCard, &hostCard}) {
+        card->Shows(QStringLiteral("没测成：没有一个人的魔兽进得来"), "收起", "how it ended without anybody");
+        Require(card->Text("roomMatchPeople") == QStringLiteral("Anna　来不了：他的魔兽进了大厅，还没开局就断开了\nHost　来不了：他的魔兽进了大厅，还没开局就断开了"),
+            "why nobody stays: " + card->Text("roomMatchPeople").toStdString());
+    }
+    anna.leaves = host.leaves = false;
 
     // 都走了以后，谁的房间文件夹里也不留测试地图；取到一半走的也一样。
     room.Offer(anna, {&anna, &host, &ben}, old);

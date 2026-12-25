@@ -100,6 +100,7 @@ void RoomMatchHost::Beat(std::int64_t nowMs) {
         if (Playing()) NotComing(player, why);
         else if (player.state == State::Fetching || player.state == State::Ready) { player.state = State::Unable; player.note = why; } // 接上以后他会再说一遍
     }
+    SayLeft(false);
     if (match_.players != before) Publish();
 }
 
@@ -115,6 +116,15 @@ void RoomMatchHost::NotComing(MatchPlayer& player, std::string_view why) {
     if (begun_) return; // 打过了，只是先走：名单上还是参加过的
     player.state = State::Unable;
     player.note = MatchNote(why);
+}
+
+// 被他关掉的、自己出错退出的，他的编辑器马上会说得更清楚：看到第二次还没有人说，才照看到的写。
+void RoomMatchHost::SayLeft(bool now) {
+    std::erase_if(left_, [&](auto& one) {
+        if (!now && !std::exchange(one.second, true)) return false;
+        NotComing(match_.players[in_[one.first]], "他的魔兽进了大厅，还没开局就断开了");
+        return true;
+    });
 }
 
 bool RoomMatchHost::Mine(RoomMessage type) noexcept { return type >= RoomMessage::OfferMatch && type <= RoomMessage::GiveMatchBlock; }
@@ -318,7 +328,7 @@ void RoomMatchHost::Forget() {
     away_.clear();
     signature_.reset(); fetch_.reset(); file_.clear();
     blocks_.clear(); feeds_.clear(); waiting_.clear(); absent_.clear();
-    opening_.reset(); in_.clear(); goes_.clear(); port_ = 0;
+    opening_.reset(); in_.clear(); left_.clear(); goes_.clear(); port_ = 0;
     news_.clear(); tally_ = {};
     flows_.clear(); words_.clear();
 }
@@ -411,8 +421,11 @@ void RoomMatchHost::Told(std::uint64_t id, const std::vector<News>& news, const 
     const auto real = [this](std::size_t player) { return player < in_.size() ? in_[player] : Match::GameHost::kNobody; };
     for (const auto& one : news) {
         over = over || one.kind == News::Kind::Over;
+        if (over || one.kind == News::Kind::Started) SayLeft(true);
         begun_ = begun_ || one.kind == News::Kind::Started;
         if (one.kind == News::Kind::WrongMap && one.player < in_.size()) NotComing(match_.players[in_[one.player]], "他的魔兽说这张图和别人的不是同一份");
+        if (one.kind == News::Kind::Left && !begun_ && one.player < in_.size()) left_.try_emplace(one.player, false);
+        if (one.kind == News::Kind::Arrived) left_.erase(one.player); // 又进来了
         if (news_.size() >= MatchNewsMessage::kMaximumRows) continue;
         auto& row = news_.emplace_back(MatchNewsRow{one});
         row.player = real(one.player);

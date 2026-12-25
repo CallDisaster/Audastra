@@ -95,6 +95,7 @@ private:
     void OnWords(Member member, const MatchPlayMessage& message, std::int64_t nowMs);
     void Publish();
     void NotComing(MatchPlayer& player, std::string_view why); // 开打以后，他不会再进来了：主机不用等他
+    void SayLeft(bool now); // 还没开局，魔兽就断开了的：不等他了。now：不等他的编辑器来说为什么
     void Consider(); // 人齐了就开局
     void Open(const std::vector<std::size_t>& in);
     void TellGo(Member member);
@@ -122,6 +123,7 @@ private:
     std::set<Member> absent_;  // 发起的时候不在，或者没开打就离开了房间：来了再问他一次
     std::optional<Opening> opening_;
     std::vector<std::size_t> in_;          // 主机那边的第几个人是 match_.players 的第几个
+    std::map<std::size_t, bool> left_;     // 还没开局，魔兽就断开了的（主机那边的第几个人）；Beat 看到过没有
     std::map<Member, MatchGoMessage> goes_; // 开局时告诉每个人的
     std::uint16_t port_ = 0;                // 主机在这台电脑上的端口；0：还没开好
     std::vector<MatchNewsRow> news_;
