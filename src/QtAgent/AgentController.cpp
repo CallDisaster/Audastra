@@ -529,8 +529,8 @@ public:
 
     // 失败或取消、且本轮没有执行过任何工具时，把本轮提问及其后的残留从模型上下文中去掉：
     // 否则下一轮会把用户已放弃的指令连同新提问一起发给带写工具的模型。提问原文仍在 transcript_log。
-    // 返回去掉的那些话合成的一条，重试时发它：提问和中途插的话都在里面。
-    QString DropUnansweredPrompt() {
+    // 返回去掉的那些话：提问和中途插的话都在里面，按说的先后。
+    PromptParts DropUnansweredPrompt() {
         PromptParts dropped;
         // 本轮派发过工具（即使结果还没写进检查点）就保留整轮，让模型知道地图已被改过。
         if (!dispatchedIds.isEmpty()) return {};
@@ -549,12 +549,25 @@ public:
             for (qsizetype j = 0; j < i; ++j) kept.append(candidateHistory.at(j));
             if (!IsCompleteAgentTranscript(kept)) break;
             candidateHistory = std::move(kept); pendingState = true;
-            const auto said = SplitPrompt(AgentMessageText(message));
-            dropped.text = dropped.text.isEmpty() ? said.text : said.text + QStringLiteral("\n\n") + dropped.text;
-            dropped.files = said.files + dropped.files;
+            dropped = Joined(SplitPrompt(AgentMessageText(message)), dropped);
             if (!steered) break;
         }
-        return ComposePrompt(dropped.text, dropped.files);
+        return dropped;
+    }
+
+    static PromptParts Joined(PromptParts first, const PromptParts& second) {
+        if (!first.text.isEmpty() && !second.text.isEmpty()) first.text += QStringLiteral("\n\n");
+        first.text += second.text;
+        first.files += second.files;
+        return first;
+    }
+
+    // 没做完的一轮，重试时要再说一遍的话，合成一条。引导已经送到、进程却没来得及写进会话就退出时，
+    // 下一轮的上下文里没有它，也算在内。
+    QString TakeUnanswered() {
+        auto said = DropUnansweredPrompt();
+        for (const auto& steer : std::exchange(unrecordedSteers, {})) said = Joined(std::move(said), SplitPrompt(steer.text));
+        return said.text.isEmpty() && said.files.isEmpty() ? QString() : ComposePrompt(said.text, said.files);
     }
 
     void Complete(bool success, bool cancelled, const QString& text) {
@@ -562,7 +575,7 @@ public:
         completing = true;
         startupTimer->stop(); stopTimer->stop();
         FlushStreamingTranscriptBuffers();
-        const QString unanswered = !success && !compactingTask ? DropUnansweredPrompt() : QString();
+        const QString unanswered = !success && !compactingTask ? TakeUnanswered() : QString();
         if (!recordingFailed) {
             if (!SaveHistory() && success) {
                 Publish({{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("text"),
@@ -588,7 +601,7 @@ public:
         const bool runStopped = cancelled || stopRequested;
         for (auto& steer : std::exchange(pendingSteers, {})) MarkDropped(std::move(steer), runStopped);
         for (auto& steer : droppedSteers) if (steer.runId == runId) steer.stopped = steer.stopped || runStopped;
-        SettleConsumedSteers(candidateHistory);
+        RemoveRecorded(unsettledSteers, candidateHistory);
         lastRunStopped = runStopped;
         if (process->state() == QProcess::NotRunning) DropUnsettledSteers(runStopped);
         else if (!unsettledSteers.isEmpty()) relayGraceTimer->start(kRelayGraceMs);
@@ -641,16 +654,15 @@ public:
     }
 
     // 模型采纳的转交消息带着 forge_relay_id 出现在会话消息里。
-    void SettleConsumedSteers(const QJsonArray& messages) {
-        if (unsettledSteers.isEmpty()) return;
-        QSet<QString> consumed;
+    static void RemoveRecorded(QList<RelaySteer>& steers, const QJsonArray& messages) {
+        if (steers.isEmpty()) return;
+        QSet<QString> recorded;
         for (const auto& value : messages) {
             const auto message = value.toObject();
             const QString relayId = message.value(QStringLiteral("forge_relay_id")).toString();
-            if (!relayId.isEmpty() && message.value(QStringLiteral("role")).toString() == QStringLiteral("user")) consumed.insert(relayId);
+            if (!relayId.isEmpty() && message.value(QStringLiteral("role")).toString() == QStringLiteral("user")) recorded.insert(relayId);
         }
-        if (consumed.isEmpty()) return;
-        unsettledSteers.removeIf([&consumed](const RelaySteer& steer) { return consumed.contains(steer.id); });
+        steers.removeIf([&recorded](const RelaySteer& steer) { return recorded.contains(steer.id); });
     }
 
     // 运行结束后宽限期内辅助进程没有回报未送达：它已处理这些消息（多为被上下文压缩移出消息表），按已送达结算。
@@ -846,7 +858,7 @@ public:
         compactingTask = false; stepLimitReached = false;
         discardState = false; stopRequested = false; recordingFailed = false;
         pendingToolCalls.clear(); ++activeToolToken; toolExecuting = false;
-        dispatchedIds.clear(); toolDurations.clear(); loggedBytes = 0; pendingSteers.clear(); steeredIds.clear();
+        dispatchedIds.clear(); toolDurations.clear(); loggedBytes = 0; pendingSteers.clear(); steeredIds.clear(); unrecordedSteers.clear();
         activeThinkingBuffer.clear(); activeAssistantBuffer.clear();
 
         // 初始化持久完整事件流（旧 v2 会话无 transcript_log 时从 messages 无损提取初值），并立即记录本轮用户原始提问。
@@ -1086,6 +1098,7 @@ public:
         if (IsCompleteAgentTranscript(next) && !next.isEmpty()) {
             candidateHistory = std::move(next);
             pendingState = true;
+            RemoveRecorded(unrecordedSteers, candidateHistory);
         }
     }
 
@@ -1106,7 +1119,11 @@ public:
                 if (const auto promptId = steer.PromptId(); promptId.isEmpty()) ScheduleRelayNotify();
                 // 这一轮已经被强行结束，回复不会来了。
                 else if (!busy || steer.runId != runId) MarkDropped(std::move(steer), lastRunStopped);
-                else { steeredIds.insert(id); RecordSteer(steer.text, promptId); }
+                else {
+                    steeredIds.insert(id);
+                    RecordSteer(steer.text, promptId);
+                    unrecordedSteers.append(std::move(steer));
+                }
                 return;
             }
             return;
@@ -1524,6 +1541,8 @@ public:
     QList<RelaySteer> unsettledSteers;
     // 已确认未送达、等宿主取走的转交消息。
     QList<RelaySteer> droppedSteers;
+    // 本轮里模型已经看到、会话里还没有的作者引导，按送达的先后。
+    QList<RelaySteer> unrecordedSteers;
     QTimer* relayGraceTimer = nullptr;
     bool relayNotifyScheduled = false, lastRunStopped = false;
     bool relayedPrompt = false;

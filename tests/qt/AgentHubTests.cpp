@@ -261,6 +261,7 @@ private slots:
     void lateReportAboutSteeringIsNotRepeated();
     void stoppingLeavesWaitingMessagesToTheAuthor();
     void crashedHelperLosesNoMessage();
+    void steeringLostWithTheHelperIsSaidAgain();
     void messagesWrittenDuringCompactionWaitForItsEnd();
     void stoppingACompactionHoldsWhatWasWritten();
     void queuedMessagesGoOutOneAfterAnother();
@@ -1186,6 +1187,38 @@ void AgentHubTests::crashedHelperLosesNoMessage() {
     QTRY_VERIFY_WITH_TIMEOUT(server.Received(QStringLiteral("排队的")), 15000);
     QTRY_VERIFY_WITH_TIMEOUT(!hub.IsForegroundBusy(), 15000);
     QCOMPARE(Waiting(events), QString());
+#endif
+}
+
+// 两句引导刚送到模型，辅助进程就没了：存下来的会话里还没有它们，重试时两句都带上；已经做完的那一步还在。
+void AgentHubTests::steeringLostWithTheHelperIsSaidAgain() {
+#ifndef Q_OS_WIN
+    QSKIP("需要按进程号结束辅助进程。");
+#else
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    AgentHub hub;
+    QSignalSpy events(&hub, &AgentHub::Event);
+    std::vector<AgentHub::ToolResultCallback> calls;
+    StartWaitingRound(hub, server, directory.path(), calls);
+    if (QTest::currentTestFailed()) return;
+    server.respond = [](const auto&, qsizetype index) { return index == 2 ? QByteArray() : TextResponse(QStringLiteral("好了")); };
+    server.keepOpen = [](const auto&, qsizetype index) { return index == 2; }; // 第二次请求一直没有回音
+    hub.SteerPrompt(QStringLiteral("改成南门"), kFixtureProvider, kFixtureModel);
+    hub.SteerPrompt(QStringLiteral("用深红"), kFixtureProvider, kFixtureModel);
+    calls[0](QJsonObject{{QStringLiteral("ok"), true}});
+    QTRY_COMPARE_WITH_TIMEOUT(server.bodies.size(), qsizetype(2), 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(Said(events, QStringLiteral("改成南门")) == 1 && Said(events, QStringLiteral("用深红")) == 1, 15000);
+    AgentController* controller = hub.ControllerForSession(hub.ForegroundSessionId());
+    QVERIFY(controller && TerminateWorker(controller->RuntimeProcessId()));
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsForegroundBusy(), 15000);
+    const auto retry = LastEvent(events, QStringLiteral("run_end")).value(QStringLiteral("unanswered")).toString();
+    QCOMPARE(retry, QStringLiteral("改成南门\n\n用深红"));
+    hub.StartPrompt(retry, kFixtureProvider, kFixtureModel);
+    QTRY_COMPARE_WITH_TIMEOUT(server.bodies.size(), qsizetype(3), 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsForegroundBusy(), 15000);
+    QVERIFY(HasToolResult(server.bodies[2]) && BodyContains(server.bodies[2], QStringLiteral("把北门涂红")));
+    QCOMPARE(QString::fromUtf8(QJsonDocument(server.bodies[2]).toJson()).count(QStringLiteral("改成南门")), 1);
 #endif
 }
 
