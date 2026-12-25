@@ -14,6 +14,7 @@
 #include "War3MapCore/Script/ScriptFrameworkInputs.h"
 #include "War3MapCore/VerifiedFile.h"
 #include "War3MapCore/ScriptLimits.h"
+#include "War3MapCore/Text/SourceEncoding.h"
 #include "War3MapCore/Text/TextUtil.h"
 #include "../Jass/JassLexer.h"
 #include "../Jass/JassCheckBudget.h"
@@ -121,6 +122,18 @@ std::string Tail(const std::string& text) {
     return text.size() <= kLogLimit ? text : "...\n" + text.substr(text.size() - kLogLimit);
 }
 
+// 工具说的话要给人看：新版 pjass 用 GBK 写中文，jasshelper 抄出来的代码却是 UTF-8，所以一行一行认编码。
+std::string ToolText(const std::string& output) {
+    std::string text;
+    text.reserve(output.size());
+    for (std::size_t at = 0; at < output.size();) {
+        const auto end = (std::min)(output.find('\n', at), output.size() - 1) + 1;
+        text += Text::ReadableUtf8(std::string_view(output).substr(at, end - at));
+        at = end;
+    }
+    return text;
+}
+
 // 检查工具把出错的行夹在一长串过程里，保存窗口只显示消息的第一行：先说第一处错在哪里、一共几处。
 // 两种写法都认：jasshelper 的“Line 12: …”，pjass 的“文件.j:12: …”。
 std::string FirstProblem(const std::string& output) {
@@ -185,7 +198,8 @@ bool RunWave(PipelineResult& result, const ToolchainOptions& options, const std:
     for (const auto& force : layout.forceIncludes) args.push_back(L"--forceinclude=" + PathArgument(force));
     for (const auto* flag : {L"--extended", L"--c99", L"--preserve=2", L"--line=0"}) args.push_back(flag);
     args.push_back(PathArgument(input));
-    const auto outcome = detail::RunProcess(request);
+    auto outcome = detail::RunProcess(request);
+    outcome.output = ToolText(outcome.output);
     stage.elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started);
     stage.exitCode = outcome.exitCode;
     stage.log = Tail(outcome.output);
@@ -357,7 +371,8 @@ bool RunJassHelper(PipelineResult& result, const ToolchainOptions& options, cons
     for (const auto& path : {BasePath(options, true), BasePath(options, false), input, output}) request.arguments.push_back(PathArgument(path));
     std::error_code error;
     std::filesystem::remove(output, error);
-    const auto outcome = detail::RunProcess(request);
+    auto outcome = detail::RunProcess(request);
+    outcome.output = ToolText(outcome.output);
     stage.elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started);
     stage.exitCode = outcome.exitCode;
     stage.log = Tail(outcome.output);
@@ -570,7 +585,8 @@ std::optional<bool> RunPjass(PipelineResult& result, const ToolchainOptions& opt
     request.timeout = options.timeout;
     if (AllowReturnBug(options)) request.arguments.push_back(L"+rb");
     for (const auto& path : {BasePath(options, true), BasePath(options, false), script}) request.arguments.push_back(PathArgument(path));
-    const auto outcome = detail::RunProcess(request);
+    auto outcome = detail::RunProcess(request);
+    outcome.output = ToolText(outcome.output);
     stage.elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started);
     stage.exitCode = outcome.exitCode;
     stage.log = Tail(outcome.output);

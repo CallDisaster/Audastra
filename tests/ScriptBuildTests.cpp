@@ -433,8 +433,10 @@ void TestRuntimePipeline(const std::filesystem::path& root, const std::filesyste
         "default policy reaches external fallback selection");
     // 保存窗口只显示消息的第一行：第一处错在哪里、一共几处，要写在这一行。
     const auto failed = std::find_if(fallback.diagnostics.begin(), fallback.diagnostics.end(), [](const auto& item) { return item.code == "JASSHELPER_FAILED"; });
-    Require(failed->message.substr(0, failed->message.find('\n')) == "jasshelper / pjass 检查未通过（退出码 2）：第 12 行 Undeclared function MadeUp（共 2 处）",
+    Require(failed->message.substr(0, failed->message.find('\n')) == "jasshelper / pjass 检查未通过（退出码 2）：第 12 行 函数 MadeUp 没有定义（共 2 处）",
         "the first line says what is wrong: " + failed->message);
+    Require(Text::IsUtf8(failed->message) && failed->message.find("call MadeUp(\"中文\")") != std::string::npos,
+        "each line of a checker is read in its own encoding");
     options.inProcessOnly = true; options.workDir = root / "explicit-isolation";
     const auto isolated = CompileMapScript(unsupported, options, {});
     Require(HasCode(isolated.diagnostics, "SCRIPT_IN_PROCESS_BACKEND_REQUIRED")
@@ -2535,7 +2537,9 @@ void TestGenerate(const std::filesystem::path& root) {
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) if (std::string_view(argv[i]) == "--scriptonly") {
         std::cout << "original fallback selection fixture; no script evaluated\nCalling checker.exe\nlogs\\currentmapscript.j: 2 compile errors.\n"
-            "Line 12:  Undeclared function MadeUp\nlogs\\currentmapscript.j:40: Undeclared variable Other\n";
+            // 第一处是 GBK 写的“函数 MadeUp 没有定义”，下一行抄的代码是 UTF-8。
+            "Line 12:  \xBA\xAF\xCA\xFD MadeUp \xC3\xBB\xD3\xD0\xB6\xA8\xD2\xE5\n    12 | call MadeUp(\"中文\")\n"
+            "logs\\currentmapscript.j:40: Undeclared variable Other\n";
         return 2;
     }
     const auto root = std::filesystem::temp_directory_path() / "war3-map-script-build-tests";
