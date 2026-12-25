@@ -37,6 +37,7 @@
 #include "McpLuaFileTools.h"
 #include "McpWorldViewportTools.h"
 #include "War3MapCore/Plugins/PluginApi.generated.h"
+#include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Plugins/BuiltinPlugins.h"
@@ -4423,6 +4424,19 @@ void LiveEditorToolsTests::AuthorCodeIsReadAndPatchedInPlace() {
     QCOMPARE(f.project.triggerUndoStack_->count(), 1);
     f.project.triggerUndoStack_->undo(); QCOMPARE(text(), original);
     f.project.triggerUndoStack_->redo(); QCOMPARE(text(), expected);
+
+    // 行号过期：回执带着现在的内容，助手不用再读一遍；运行日志只写原因，日志会随错误报告发出去，里面不能有作者的代码。
+    QTemporaryDir logs; QVERIFY(logs.isValid());
+    QVERIFY(RunLog::Start({std::filesystem::path(logs.path().toStdWString()), "patch refusal"}).Succeeded());
+    const auto stale = f.tools->Invoke("editor_edit_trigger_graph", f.EditRequest(QJsonArray{patch}));
+    QCOMPARE(ErrorCode(stale), QString("TRIGGER_TEXT_PATCH_STALE"));
+    QVERIFY2(Explain(stale).contains(QStringLiteral("set udg_Rate = 2.0")), qPrintable(Explain(stale)));
+    const auto files = RunLog::SessionFiles(); QVERIFY(!files.empty());
+    const auto log = Tests::WaterTake(IO::ReadFileBytes(files.back()));
+    RunLog::Stop("patch refusal");
+    const auto logged = QString::fromUtf8(reinterpret_cast<const char*>(log.data()), static_cast<qsizetype>(log.size()));
+    QVERIFY2(logged.contains(QStringLiteral("TRIGGER_TEXT_PATCH_STALE")), qPrintable(logged));
+    QVERIFY2(!logged.contains(QStringLiteral("udg_Rate")), qPrintable(logged));
 }
 
 void LiveEditorToolsTests::AsyncTriggerToolsRunOffMainThreadAndMatchSyncContract() {

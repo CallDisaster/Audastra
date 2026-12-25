@@ -735,11 +735,11 @@ std::string RenameAuditRequiredMessage(const std::string& location, const detail
     if (evidence.line != 0) message += " 第 " + std::to_string(evidence.line) + " 行";
     message += evidence.kind == TriggerDocumentEditor::RenameEvidence::NameUse
         ? " 按旧名称使用了这个触发器" : " 按名称动态调用，无法静态判断是否用到这个触发器";
-    if (!evidence.excerpt.empty()) message += "：" + evidence.excerpt;
     message += "。核对后为该块提交审计：kind=" + std::string(kindNames[static_cast<std::size_t>(audit.kind)])
         + " id=" + std::to_string(audit.id) + " encoding=" + std::string(encodingNames[static_cast<std::size_t>(audit.encoding)])
         + " source_sha256=" + audit.sourceSha256 + " ui_catalog_sha256=" + audit.uiCatalogSha256
         + " old_symbol=" + audit.oldSymbol + " new_symbol=" + audit.newSymbol + "，并写明 reason。代码保持原样，改名未提交。";
+    if (!evidence.excerpt.empty()) message += "\n这一处是：" + evidence.excerpt; // 作者的代码写在换行以后，运行日志只记第一行
     return message;
 }
 

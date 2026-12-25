@@ -394,7 +394,8 @@ std::string McpServer::ToolLogDetail(const QJsonObject& result) {
     const auto diagnostics = result.value("diagnostics").toArray();
     if (diagnostics.isEmpty()) return {};
     const auto first = diagnostics.first().toObject();
-    return "；" + first.value("code").toString().toStdString() + " " + first.value("message").toString().left(1000).toStdString();
+    return "；" + first.value("code").toString().toStdString() + " "
+        + first.value("message").toString().section(QLatin1Char('\n'), 0, 0).left(1000).toStdString();
 }
 
 JsonRpcResponse McpServer::HandleToolsCall(const JsonRpcRequest& req) {

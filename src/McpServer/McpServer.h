@@ -133,7 +133,8 @@ public:
     /// 运行日志：tools/call 与宿主直接派发共用同一格式，记工具名、参数名、成败与用时；参数值可能是脚本或大段数据，不记。
     static void LogToolCall(const QString& name, const QStringList& argumentNames, bool failed,
         std::int64_t elapsedMs, const std::string& detail);
-    /// 运行日志附注：工具结果正文的首条诊断（代码与截断后的说明），没有诊断时为空。
+    /// 运行日志附注：工具结果首条诊断的代码和说明的第一行，没有诊断时为空。运行日志会随错误报告离开作者的电脑：
+    /// 诊断里要附作者写的代码时放在换行以后，只给调用者看，不进日志。
     [[nodiscard]] static std::string ToolLogDetail(const QJsonObject& result);
 
     /// 运行 stdio 事件循环（阻塞）

@@ -1096,6 +1096,15 @@ void TestMapDataPageBinding() {
     const auto hits = call("query_trigger_graph", {{"table", "code"}, {"match", "mcp PATCHED"}}).value("blocks").toArray();
     Expect(hits.size() == 1 && hits[0].toObject().value("matches").toArray().first().toObject().value("line").toInt() == headerLines + 1,
         "code match did not find the new line");
+    // 行号过期：回执带着现在的内容；运行日志只记说明的第一行，日志会随错误报告发出去，里面不能有作者的代码。
+    const auto stale = call("edit_trigger_graph", argumentRequest(readHeader().value("binding").toObject(),
+        {QJsonObject{{"op", "patch_code"}, {"block_kind", "header"}, {"from_line", headerLines + 1}, {"to_line", headerLines + 1},
+            {"expected", "// other line"}, {"text", "// replaced"}}}));
+    code(stale, "TRIGGER_TEXT_PATCH_STALE");
+    const auto reply = stale.value("diagnostics").toArray().first().toObject().value("message").toString();
+    const auto noted = QString::fromStdString(McpServer::ToolLogDetail(stale));
+    Expect(reply.contains("// MCP patched line"), "stale patch_code did not return the current text");
+    Expect(noted.contains("TRIGGER_TEXT_PATCH_STALE") && !noted.contains("MCP patched"), "run log note carries author code");
     code(call("query_trigger_graph", {{"table", "code"}, {"trigger_id", target.value("id")}}), "MCP_TRIGGER_GRAPH_CODE_REQUIRED");
     code(call("edit_trigger_graph", argumentRequest(readHeader().value("binding").toObject(),
         {QJsonObject{{"op", "patch_code"}, {"trigger", target}, {"from_line", 1}, {"to_line", 0}, {"expected", ""}, {"text", "x"}}})),

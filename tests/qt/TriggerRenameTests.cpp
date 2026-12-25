@@ -292,6 +292,9 @@ void TriggerRenameTests::DynamicLookupWarnsWithoutAsking() {
     QVERIFY2(text.contains(QStringLiteral("TRIGGER_RENAME_CODE_AUDIT_REQUIRED")) && text.contains(QStringLiteral("全局代码 第 2 行"))
         && text.contains(QStringLiteral("call ExecuteFunc(s)")) && text.contains(QStringLiteral("kind=global_custom_code"))
         && text.contains(QStringLiteral("source_sha256=")), qPrintable(text));
+    // 作者的代码写在换行以后：运行日志只记说明的第一行
+    const auto reason = rejected.value("diagnostics").toArray().first().toObject().value("message").toString().section(QLatin1Char('\n'), 0, 0);
+    QVERIFY2(reason.contains(QStringLiteral("全局代码 第 2 行")) && !reason.contains(QStringLiteral("ExecuteFunc")), qPrintable(reason));
     QCOMPARE(f.project.triggerUndoStack_->count(), 0); QVERIFY(f.OriginalBytes());
     const auto reviews = Take(TriggerDocumentEditor::ReviewTriggerRenameCode(*f.project.triggerDocument_, *f.project.uiCatalog_, f.target, "Changed"));
     QCOMPARE(reviews.size(), std::size_t{1});
