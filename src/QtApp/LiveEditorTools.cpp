@@ -264,12 +264,25 @@ QJsonValue Indices(const std::vector<std::uint32_t>& values) {
     }
     QJsonArray result; for (const auto value : values) result.append(static_cast<qint64>(value)); return result;
 }
+// 作者代码不复制到工具日志，只记大小和身份。
+void InsertCode(QJsonObject& row, const std::string& text) {
+    const auto sha = Sha256(std::as_bytes(std::span(text.data(), text.size())));
+    if (!sha.Succeeded()) throw std::runtime_error("无法捕获代码的身份。");
+    row.insert("code_bytes", QString::number(text.size()));
+    row.insert("code_sha256", QString::fromStdString(*sha.value));
+}
+QJsonObject HeaderRecord(const TriggerDocument& document) {
+    QJsonObject row{{"kind", "map_header"}, {"id", "0"}, {"name", "地图头"}};
+    InsertCode(row, document.wct.customCode.text);
+    return row;
+}
 QJsonObject Record(const Trigger::TriggerRecord& record) {
-    // 作者代码不复制到工具日志；整批核心仍逐字节保留已有 WCT。
-    return {{"kind", "trigger"}, {"id", QString::number(record.id)}, {"name", DisplayText(record.name.text)},
+    QJsonObject row{{"kind", "trigger"}, {"id", QString::number(record.id)}, {"name", DisplayText(record.name.text)},
         {"description", DisplayText(record.description.text)}, {"category_id", record.categoryId},
         {"enabled", record.enabled}, {"initially_closed", record.initiallyClosed}, {"run_on_init", record.runOnInit},
         {"type", record.type}, {"custom_text", record.customTextFlag}, {"ecas", Indices(record.ecas)}};
+    if (record.customTextFlag) InsertCode(row, record.customText.text);
+    return row;
 }
 QJsonObject Record(const Trigger::EcaNode& record) {
     return {{"kind", "eca"}, {"id", QString::number(record.id)}, {"name", DisplayText(record.name.text)},
@@ -296,7 +309,7 @@ bool SameRawFields(const Trigger::TriggerRecord& a, const Trigger::TriggerRecord
     return a.id == b.id && a.categoryId == b.categoryId && a.enabled == b.enabled
         && a.initiallyClosed == b.initiallyClosed && a.runOnInit == b.runOnInit && a.type == b.type
         && a.customTextFlag == b.customTextFlag && a.name.text == b.name.text
-        && a.description.text == b.description.text && a.ecas == b.ecas;
+        && a.description.text == b.description.text && a.customText.text == b.customText.text && a.ecas == b.ecas;
 }
 bool SameRawFields(const Trigger::EcaNode& a, const Trigger::EcaNode& b) noexcept {
     return a.id == b.id && a.sourceTriggerId == b.sourceTriggerId && a.type == b.type && a.enabled == b.enabled
@@ -386,7 +399,7 @@ QJsonArray ChangeItems(const RecordChanges& changes, const TriggerDocument& befo
         const auto recordKind = record.value("kind").toString();
         const auto recordId = record.value("id").toString();
         const auto id = static_cast<StableId>(recordId.toULongLong());
-        QString kind = recordKind, objectId = present ? recordId : QString{};
+        QString kind = recordKind, objectId = present && recordKind != QStringLiteral("map_header") ? recordId : QString{};
         QString title = DisplayValue(record.value("name"));
         if (title.isEmpty()) title = DisplayValue(record.value("value"));
         if (title.isEmpty()) title = recordKind + QLatin1Char(' ') + recordId;
@@ -415,6 +428,10 @@ QJsonObject BuildChangesPayload(const TriggerDocument& before, const TriggerDocu
     RecordChanges changes;
     changes.Compare(before.categories, after.categories, false);
     changes.Compare(before.variables, after.variables, false);
+    if (before.wct.customCode.text != after.wct.customCode.text) {
+        ++changes.changed; ++changes.triggerNodes;
+        changes.Example(HeaderRecord(before), HeaderRecord(after));
+    }
     changes.Compare(before.triggers, after.triggers, true);
     changes.Compare(before.ecaNodes, after.ecaNodes, true);
     changes.Compare(before.argumentNodes, after.argumentNodes, true);
@@ -467,8 +484,10 @@ bool CanRunGraphQueryOffThread(const QString& table) {
 QJsonArray TriggerDiffRows(const std::vector<Trigger::TriggerTextChange>& list) {
     QJsonArray diffs;
     for (const auto& change : list) {
-        QJsonObject row{{"trigger_id", QString::number(change.triggerId)}, {"name", QString::fromStdString(change.name)},
+        QJsonObject row{{"name", QString::fromStdString(change.name)},
             {"status", QString::fromStdString(change.status)}, {"diff", QString::fromStdString(change.diff)}};
+        if (change.triggerId) row.insert("trigger_id", QString::number(change.triggerId));
+        else row.insert("block_kind", "header");
         if (!change.note.empty()) row.insert("note", QString::fromStdString(change.note));
         diffs.append(row);
     }
@@ -3732,6 +3751,7 @@ private:
         AddTool("editor_query_trigger_graph",
             "查询作者当前可见的触发器（T）结构；ecas 表可用 functions（精确函数名）或 ui_layer（函数库层，如 WarVK）筛选；"
             "trigger_text 表配 trigger_id 把整个触发器导出为紧凑 T 写法；feature_text 表配 category_id 把整个类别导出为功能写法；"
+            "code 表列出作者自己写的代码（地图头与自定义代码触发器，match 找含某段文字的行），配 trigger_id 或 block_kind=header 按行给正文；"
             "presets 表（可配 type）列预设；function_examples 表配 functions 给出本图里的真实用法原句；"
             "outline 表一次列出全部类别和触发器的名字与编号，可用 match 按名字筛选；"
             "batch_remove_audit 表配 trigger_ids/category_ids/variable_ids 一次对整批待删目标做删除审计（只预处理整图一次，同批互相引用不误报）；"
@@ -3746,7 +3766,8 @@ private:
         properties.insert("dry_run", QJsonObject{{"type", "boolean"}, {"default", false}});
         edit.insert("properties", properties);
         edit.insert("required", QJsonArray{"project_identity", "expected_revision", "expected", "operations"});
-        AddTool("editor_edit_trigger_graph", "在共用撤销栈中整批编辑触发器（T）；insert_text / replace_trigger_text 可用紧凑 T 写法一次写入整段逻辑，apply_feature_text 一次写入一个功能的变量与多个触发器",
+        AddTool("editor_edit_trigger_graph", "在共用撤销栈中整批编辑触发器（T）；insert_text / replace_trigger_text 可用紧凑 T 写法一次写入整段逻辑，apply_feature_text 一次写入一个功能的变量与多个触发器；"
+            "patch_code 按行局部改作者已有的代码（行号取自 code 表），只在作者要求改这段代码时用，新逻辑仍写 T",
             Mcp::ToolPermission::Edit, edit,
             [this](const QJsonObject& arguments) { return Edit(arguments); });
         {

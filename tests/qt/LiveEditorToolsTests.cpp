@@ -379,6 +379,7 @@ private slots:
     void TextureSlotPreparationRejectsConcurrentRevision();
     void CustomSettingsShareOriginalUndoAndRejectStaleCas();
     void CustomCodeIdentitySharesProjectUndoAndForge();
+    void AuthorCodeIsReadAndPatchedInPlace();
     void CustomCodeIdentityFromTriggerDirectory();
     void RemovalCommitsQueryConfirmations();
     void SettingsPageEditsTechnologyThroughSharedService();
@@ -4369,6 +4370,59 @@ void LiveEditorToolsTests::WarVKSettingsUseSettingsUndoAndRefuseSeventeenth() {
     disable.insert("point_light_config", QJsonObject{{"enabled", false}});
     QVERIFY(f.tools->Invoke("map_warvk_set", disable).value("ok").toBool());
     QVERIFY(!f.project.QueryWarVKMapSettings().value->pointShadow);
+}
+
+// 作者要求改已有代码时：找到行、读出来、只改那几行；预览列出改动，一次撤销退回原样。
+void LiveEditorToolsTests::AuthorCodeIsReadAndPatchedInPlace() {
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+    const std::string original = "function InitTrig_Damage takes nothing returns nothing\r\n    // 示例说明\r\n    set udg_Rate = 1.5\r\nendfunction\r\n";
+    QVERIFY(TriggerDocumentEditor::ConvertToCustomText(*f.project.triggerDocument_, f.trigger, original).Succeeded());
+    f.project.ResetEditTracking();
+    const auto query = [&](QJsonObject fields) {
+        const auto context = f.Context();
+        for (auto it = context.begin(); it != context.end(); ++it) fields.insert(it.key(), it.value());
+        fields.insert("table", "code");
+        return f.tools->Invoke("editor_query_trigger_graph", fields);
+    };
+    const auto text = [&] { return TriggerDocumentEditor::FindTrigger(*f.project.triggerDocument_, f.trigger)->customText.text; };
+
+    auto refusedArgs = f.Context();
+    refusedArgs.insert("table", "trigger_text"); refusedArgs.insert("trigger_id", QString::number(f.trigger));
+    const auto noTree = f.tools->Invoke("editor_query_trigger_graph", refusedArgs);
+    QCOMPARE(ErrorCode(noTree), QString("TRIGGER_TEXT_CUSTOM_CODE"));
+    QVERIFY(Explain(noTree).contains(QStringLiteral("code 表")));
+
+    const auto blocks = query({}).value("blocks").toArray();
+    QCOMPARE(blocks.size(), 2);
+    QCOMPARE(blocks[0].toObject().value("block_kind").toString(), QString("header"));
+    QCOMPARE(blocks[1].toObject().value("line_count").toInt(), 4);
+    const auto found = query({{"match", "udg_rate"}}).value("blocks").toArray();
+    QCOMPARE(found.size(), 1);
+    const auto line = found[0].toObject().value("matches").toArray().first().toObject();
+    QCOMPARE(line.value("line").toInt(), 3);
+    const auto page = query({{"trigger_id", QString::number(f.trigger)}, {"from_line", 3}, {"to_line", 3}});
+    QVERIFY2(page.value("ok").toBool(), qPrintable(Explain(page)));
+    QCOMPARE(page.value("text").toString(), QString("    set udg_Rate = 1.5\n"));
+    QVERIFY(!page.contains("next_line"));
+
+    const QJsonObject patch{{"op", "patch_code"}, {"trigger", QJsonObject{{"kind", "trigger"}, {"id", QString::number(f.trigger)}}},
+        {"from_line", 3}, {"to_line", 3}, {"expected", page.value("text")}, {"text", "    set udg_Rate = 2.0"}};
+    auto request = f.EditRequest(QJsonArray{patch}); request.insert("dry_run", true);
+    const auto preview = f.tools->Invoke("editor_edit_trigger_graph", request);
+    QVERIFY2(preview.value("ok").toBool(), qPrintable(Explain(preview)));
+    const auto diff = preview.value("trigger_diffs").toArray().first().toObject().value("diff").toString();
+    QVERIFY2(diff.contains("-     set udg_Rate = 1.5\n+     set udg_Rate = 2.0\n"), qPrintable(diff));
+    QCOMPARE(text(), original);
+
+    request["dry_run"] = false;
+    const auto edited = f.tools->Invoke("editor_edit_trigger_graph", request);
+    QVERIFY2(edited.value("ok").toBool() && edited.value("published").toBool(), qPrintable(Explain(edited)));
+    QCOMPARE(edited.value("changes").toObject().value("changed_records").toInt(), 1);
+    auto expected = original; expected.replace(expected.find("1.5"), 3, "2.0");
+    QCOMPARE(text(), expected);
+    QCOMPARE(f.project.triggerUndoStack_->count(), 1);
+    f.project.triggerUndoStack_->undo(); QCOMPARE(text(), original);
+    f.project.triggerUndoStack_->redo(); QCOMPARE(text(), expected);
 }
 
 void LiveEditorToolsTests::AsyncTriggerToolsRunOffMainThreadAndMatchSyncContract() {

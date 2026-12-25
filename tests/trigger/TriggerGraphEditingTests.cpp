@@ -820,6 +820,67 @@ void TestPatchAndDiff() {
         "line diff of the changed trigger");
     Require(DiffTriggerTexts(f.doc, f.doc, f.catalog).empty(), "no diff for identical documents");
 }
+// 局部改作者已有的代码：只动点名的那几行，其余行连同混用的换行与原编码逐字节不变；没点名的代码、T 触发器、
+// 过期的原文都拒绝。
+void TestPatchCode() {
+    Fixture f;
+    const auto category = f.doc.categories[0].categoryId;
+    const auto code = f.doc.triggers[0].id;
+    const auto other = TriggerDocumentEditor::AddTrigger(f.doc, category, "Other Code");
+    const auto natural = TriggerDocumentEditor::AddTrigger(f.doc, category, "Natural");
+    Require(other.Succeeded() && natural.Succeeded(), "code fixture triggers");
+    Require(TriggerDocumentEditor::ConvertToCustomText(f.doc, code, {}).Succeeded()
+        && TriggerDocumentEditor::ConvertToCustomText(f.doc, *other.value, "// keep\r\n").Succeeded()
+        && TriggerDocumentEditor::SetGlobalCustomCode(f.doc, "// head\r\n").Succeeded(), "code fixture");
+    const std::string start = "function InitTrig_A takes nothing returns nothing\r\n    // 第一行\n", end = "\r\nendfunction";
+    TriggerDocumentEditor::FindTrigger(f.doc, code)->customText = RawText{start + "    call DoNothing()" + end, TextEncoding::Gb18030, {}};
+    const auto current = [&](StableId id) { return TriggerDocumentEditor::FindTrigger(f.doc, id)->customText; };
+    const auto patch = [&](std::optional<GraphRecordRef> trigger, std::size_t from, std::size_t to, std::string expected, std::string text) {
+        auto batch = f.Batch();
+        batch.operations.emplace_back(GraphPatchCode{std::move(trigger), from, to, std::move(expected), std::move(text)});
+        return ApplyTriggerGraphEditBatch(f.doc, f.catalog, batch);
+    };
+    const auto refused = [](const auto& result, const char* why) {
+        return !result.Succeeded() && result.diagnostics.front().code == why;
+    };
+    const auto target = Id(GraphRecordKind::Trigger, code);
+    const TriggerDocument before = f.doc;
+
+    const auto changed = patch(target, 3, 3, "    call DoNothing()\n", "    call One()\n    call Two()");
+    Require(changed.Succeeded() && changed.value->patchedCode == std::set<StableId>{code}, "patch one line of code into two");
+    Require(current(code).text == start + "    call One()\r\n    call Two()" + end && current(code).encoding == TextEncoding::Gb18030,
+        "other lines keep their bytes, new lines follow the first line break");
+    Require(current(*other.value).text == "// keep\r\n" && f.doc.wct.customCode.text == "// head\r\n", "other code stays");
+    Require(patch(target, 6, 5, "", "// 末尾").Succeeded() && current(code).text.ends_with("endfunction\r\n// 末尾"), "append after an unended line");
+    Require(patch(target, 6, 6, "// 末尾", "").Succeeded() && current(code).text.ends_with("endfunction\r\n"), "delete a line");
+    Require(patch(std::nullopt, 1, 1, "// head", "// head 2").Succeeded() && f.doc.wct.customCode.text == "// head 2\r\n", "patch the map header");
+
+    const TriggerDocument kept = f.doc;
+    Require(refused(patch(target, 3, 3, "    call DoNothing()", "x"), "TRIGGER_TEXT_PATCH_STALE"), "stale code is refused");
+    Require(refused(patch(target, 9, 9, "", "x"), "TRIGGER_TEXT_PATCH_RANGE"), "range is checked");
+    Require(refused(patch(Id(GraphRecordKind::Trigger, *natural.value), 1, 0, "", "x"), "TRIGGER_GRAPH_CODE_REQUIRED"), "T never becomes code");
+    auto text = f.Batch();
+    text.operations.emplace_back(GraphPatchTriggerText{target, 1, 1, "", "x"});
+    Require(refused(ApplyTriggerGraphEditBatch(f.doc, f.catalog, text), "TRIGGER_GRAPH_CUSTOM_READ_ONLY"), "code is not T text");
+    Require(DiffTriggerTexts(kept, f.doc, f.catalog).empty(), "refused patches change nothing");
+
+    const auto diffs = DiffTriggerTexts(before, f.doc, f.catalog);
+    Require(diffs.size() == 2 && diffs[0].triggerId == 0 && diffs[0].diff == "@@ 第 1 行\n- // head\n+ // head 2\n", "header diff comes first");
+    Require(diffs[1].triggerId == code && diffs[1].diff.find("-     call DoNothing()\n") != std::string::npos
+        && diffs[1].diff.find("+     call Two()\n") != std::string::npos && diffs[1].diff.find('\r') == std::string::npos, "code diff by line");
+
+    // 几万行的地图头改一行：没动的行不变，差异只列改动附近。
+    std::string large;
+    for (int line = 1; line <= 30000; ++line) large += "// line " + std::to_string(line) + "\r\n";
+    Require(TriggerDocumentEditor::SetGlobalCustomCode(f.doc, large).Succeeded(), "large header");
+    const TriggerDocument wide = f.doc;
+    Require(patch(std::nullopt, 15000, 15000, "// line 15000", "// changed").Succeeded(), "patch a large header");
+    large.replace(large.find("// line 15000\r\n"), 13, "// changed");
+    Require(f.doc.wct.customCode.text == large, "a large header changes in one place");
+    const auto small = DiffTriggerTexts(wide, f.doc, f.catalog);
+    Require(small.size() == 1 && small[0].diff == "@@ 第 14998 行\n  // line 14998\n  // line 14999\n- // line 15000\n+ // changed\n"
+        "  // line 15001\n  // line 15002\n", "large code still gets a short diff");
+}
 // 触发器参数可直接写触发器显示名：与 WE 一样存按名字存储字节换算后的 gg_trg_ 全局名（WE 生成脚本时原样写出参数值），
 // 导出时再写回显示名；旧版本写下的按 UTF-8 文字换算、直接写原名两种形式照样认作同一触发器。
 void TestTriggerNames() {
@@ -1072,7 +1133,7 @@ void TestLargeMapPatchAndSubtreePerformance() {
 }
 
 int main() {
-    try { TestPlacement(); TestTriggerNames(); TestPatchAndDiff(); TestFeatureText(); TestCodeArguments(); TestTextNotation(); TestFunctionSlotArguments(); TestRecursiveBatchAndAtomicNames(); TestVariableInUseBecomesArray(); TestFailurePublishesNothing(); TestWritableLoopTargets(); TestObjectCodeGraphAndAtomicRename();
+    try { TestPlacement(); TestTriggerNames(); TestPatchAndDiff(); TestPatchCode(); TestFeatureText(); TestCodeArguments(); TestTextNotation(); TestFunctionSlotArguments(); TestRecursiveBatchAndAtomicNames(); TestVariableInUseBecomesArray(); TestFailurePublishesNothing(); TestWritableLoopTargets(); TestObjectCodeGraphAndAtomicRename();
         TestArgumentReplacementKeepsSiblingCode(); TestArgumentReplacementRejectsStaleAndRollsBack(); TestArgumentReplacementOpaqueAndDynamicTypes();
         TestInsertUnderArgumentCallRejected();
         TestLargeMapPatchAndSubtreePerformance();

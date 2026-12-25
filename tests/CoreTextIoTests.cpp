@@ -56,6 +56,12 @@ void TestText() {
     Require(HeadUtf8("ab", 2) == "ab" && HeadUtf8("地图", 6) == "地图" && HeadUtf8("地图", 5) == "地" && HeadUtf8("地图", 2).empty() && HeadUtf8("abc", 0).empty(),
         "no character is cut in two");
     Require(OneLine("第一行\r\n\t第二行", 64) == "第一行   第二行" && OneLine("地图\n", 4) == "地", "one line for people to read");
+    const std::string_view mixed = "a\r\nb\rc\n\nd";
+    std::string shown;
+    for (const auto& line : LineSpans(mixed))
+        shown.append(mixed.substr(line.begin, line.end - line.begin)).append("|").append(std::to_string(line.next - line.end)).append(";");
+    Require(shown == "a|2;b|1;c|1;|1;d|0;", "every kind of line break is recognised");
+    Require(LineSpans("").empty() && LineSpans("\n").size() == 1 && LineSpans("a\r\n").size() == 1, "a final break adds no line");
 }
 
 void TestFileBytes() {

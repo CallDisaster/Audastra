@@ -3,6 +3,7 @@
 
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Runtime/LuaModuleNames.h"
+#include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/TriggerCodeEditing.h"
 #include "War3MapCore/Trigger/TriggerCodeIdentityChange.h"
@@ -179,6 +180,8 @@ struct RequestBudget {
                 return AddText(item.category) && AddText(item.text) && AddText(item.clientKey) && (!item.after || Ref(*item.after));
             } else if constexpr (std::is_same_v<T, GraphPatchTriggerText>) {
                 return Ref(item.trigger) && AddText(item.expected) && AddText(item.text);
+            } else if constexpr (std::is_same_v<T, GraphPatchCode>) {
+                return (!item.trigger || Ref(*item.trigger)) && AddText(item.expected) && AddText(item.text);
             } else if constexpr (std::is_same_v<T, GraphPlace>) {
                 return Ref(item.target) && Ref(item.anchor);
             } else if constexpr (std::is_same_v<T, GraphCodeIdentityChange>) {
@@ -189,6 +192,41 @@ struct RequestBudget {
         }, op);
     }
 };
+
+// 把第 from..to 行换成 text（to = from - 1 表示插在 from 之前）；expected 须与现文这几行相同，换行写法不计。
+// 没动的行逐字节不变，新写的行用 newline 收尾。source 是报错里请调用者重新读取的那份导出。
+Result<std::string> PatchLines(std::string_view current, std::size_t from, std::size_t to,
+    std::string_view expected, std::string_view text, std::string_view newline, const std::string& source) {
+    const auto lines = Text::LineSpans(current);
+    if (from < 1 || from > lines.size() + 1 || to + 1 < from || to > lines.size())
+        return Failed<std::string>(Fail("TRIGGER_TEXT_PATCH_RANGE", "行号范围无效：当前导出共 " + std::to_string(lines.size()) + " 行。"));
+    const auto wanted = Text::LineSpans(expected);
+    bool same = wanted.size() == to + 1 - from;
+    std::string actual;
+    for (std::size_t line = from; line <= to; ++line) {
+        const auto& at = lines[line - 1];
+        const auto now = current.substr(at.begin, at.end - at.begin);
+        if (same) same = now == expected.substr(wanted[line - from].begin, wanted[line - from].end - wanted[line - from].begin);
+        if (actual.size() < 4096) actual.append(now) += '\n';
+    }
+    if (!same)
+        return Failed<std::string>(Fail("TRIGGER_TEXT_PATCH_STALE", "第 " + std::to_string(from) + "–" + std::to_string(to)
+            + " 行与 expected 不同，未修改；请重新读取 " + source + "。当前内容：\n" + std::string(Text::HeadUtf8(actual, 4096))));
+    const auto begin = from <= lines.size() ? lines[from - 1].begin : current.size();
+    const auto rest = to ? lines[to - 1].next : 0;
+    const auto added = Text::LineSpans(text);
+    std::string result(current.substr(0, begin));
+    // 接在没有换行的最后一行后面：先把那一行收尾。
+    if (!added.empty() && from == lines.size() + 1 && !lines.empty() && lines.back().next == lines.back().end) result += newline;
+    for (std::size_t index = 0; index < added.size(); ++index) {
+        result.append(text.substr(added[index].begin, added[index].end - added[index].begin));
+        // 原文最后一行没有换行时，写到末尾的内容也不多出一行。
+        const bool unended = rest == current.size() && !lines.empty() && lines.back().next == lines.back().end;
+        if (index + 1 < added.size() || !unended) result += newline;
+    }
+    result.append(current.substr(rest));
+    return Result<std::string>::Success(std::move(result));
+}
 
 struct Editor {
     TriggerDocument& doc;
@@ -945,7 +983,7 @@ struct Editor {
         if (op.trigger.kind != GraphRecordKind::Trigger) return Fail("TRIGGER_GRAPH_PARENT_INVALID", "整体替换的目标必须是触发器。");
         const auto id = Resolve(op.trigger); if (!id.Succeeded()) return {id.diagnostics};
         const auto* trigger = Find(doc.triggers, *id.value);
-        if (trigger->customTextFlag != 0) return Fail("TRIGGER_GRAPH_CUSTOM_READ_ONLY", "自定义代码触发器没有 T 树，不能用紧凑写法替换。");
+        if (trigger->customTextFlag != 0) return CustomCodeHasNoText();
         const auto roots = ParseTriggerText(op.text, doc, catalog, {}, limits);
         if (!roots.Succeeded()) return {roots.diagnostics};
         const auto locals = types.CollectLocals(doc, *trigger);
@@ -1083,28 +1121,37 @@ struct Editor {
     Status Apply(const GraphPatchTriggerText& op) {
         if (op.trigger.kind != GraphRecordKind::Trigger) return Fail("TRIGGER_GRAPH_PARENT_INVALID", "局部替换的目标必须是触发器。");
         const auto id = Resolve(op.trigger); if (!id.Succeeded()) return {id.diagnostics};
+        if (Find(doc.triggers, *id.value)->customTextFlag != 0) return CustomCodeHasNoText();
         const auto current = RenderTriggerText(doc, catalog, *id.value, limits.maxRequestTextBytes, nullptr, mapObjects);
         if (!current.Succeeded() || !current.value) return {current.diagnostics};
-        std::vector<std::string_view> lines;
-        for (std::string_view rest = *current.value; !rest.empty();) {
-            const auto end = rest.find('\n');
-            lines.push_back(rest.substr(0, end));
-            rest = end == std::string_view::npos ? std::string_view{} : rest.substr(end + 1);
+        auto patched = PatchLines(*current.value, op.fromLine, op.toLine, op.expected, op.text, "\n", "trigger_text");
+        if (!patched.Succeeded() || !patched.value) return {patched.diagnostics};
+        return Apply(GraphReplaceTriggerText{{GraphRecordKind::Trigger, *id.value, {}}, std::move(*patched.value)});
+    }
+    Status Apply(const GraphPatchCode& op) {
+        StableId id = 0;
+        const RawText* code = &doc.wct.customCode;
+        if (op.trigger) {
+            if (op.trigger->kind != GraphRecordKind::Trigger) return Fail("TRIGGER_GRAPH_PARENT_INVALID", "改代码的目标必须是触发器或地图头。");
+            const auto found = Resolve(*op.trigger); if (!found.Succeeded()) return {found.diagnostics};
+            id = *found.value;
+            const auto* trigger = Find(doc.triggers, id);
+            if (trigger->customTextFlag == 0)
+                return Fail("TRIGGER_GRAPH_CODE_REQUIRED", "触发器“" + trigger->name.text + "”是 T，不是自定义代码；请用 patch_trigger_text 改它。");
+            code = &trigger->customText;
         }
-        if (op.fromLine < 1 || op.fromLine > lines.size() + 1 || op.toLine + 1 < op.fromLine || op.toLine > lines.size())
-            return Fail("TRIGGER_TEXT_PATCH_RANGE", "行号范围无效：当前导出共 " + std::to_string(lines.size()) + " 行。");
-        std::string actual, composed;
-        for (std::size_t line = op.fromLine; line <= op.toLine; ++line) { actual.append(lines[line - 1]); actual += '\n'; }
-        auto expected = op.expected;
-        if (!expected.empty() && expected.back() != '\n') expected += '\n';
-        if (expected != actual)
-            return Fail("TRIGGER_TEXT_PATCH_STALE", "第 " + std::to_string(op.fromLine) + "–" + std::to_string(op.toLine)
-                + " 行与 expected 不同，未修改；请重新读取 trigger_text。当前内容：\n" + actual.substr(0, 4096));
-        for (std::size_t line = 1; line < op.fromLine; ++line) { composed.append(lines[line - 1]); composed += '\n'; }
-        composed += op.text;
-        if (!op.text.empty() && op.text.back() != '\n') composed += '\n';
-        for (std::size_t line = op.toLine + 1; line <= lines.size(); ++line) { composed.append(lines[line - 1]); composed += '\n'; }
-        return Apply(GraphReplaceTriggerText{{GraphRecordKind::Trigger, *id.value, {}}, std::move(composed)});
+        const auto lines = Text::LineSpans(code->text);
+        // 与代码编辑器相同：新写的行用原文的第一种换行，原文没有换行时用 \n。
+        const std::string newline = lines.empty() || lines.front().next == lines.front().end ? "\n"
+            : code->text.substr(lines.front().end, lines.front().next - lines.front().end);
+        auto patched = PatchLines(code->text, op.fromLine, op.toLine, op.expected, op.text, newline, "code 表");
+        if (!patched.Succeeded() || !patched.value) return {patched.diagnostics};
+        receipt.patchedCode.insert(id);
+        return id ? TriggerDocumentEditor::SetCustomText(doc, id, std::move(*patched.value))
+            : TriggerDocumentEditor::SetGlobalCustomCode(doc, std::move(*patched.value));
+    }
+    static Status CustomCodeHasNoText() {
+        return Fail("TRIGGER_GRAPH_CUSTOM_READ_ONLY", "自定义代码触发器没有 T 树，不能用紧凑写法修改；作者要求改这段代码时，用 code 表读取、patch_code 改写。");
     }
     Status Apply(const GraphReplaceArgument& op) {
         if (op.target.kind != GraphRecordKind::Argument)
@@ -1429,12 +1476,13 @@ GraphCodeProtection CaptureGraphCodeProtection(const TriggerDocument& source) {
         result.customs.push_back({old.id, old.customTextFlag, old.customText});
     return result;
 }
-Status CheckGraphCodeProtection(const GraphCodeProtection& source, TriggerDocument& candidate) {
-    if (!SameRaw(source.code, candidate.wct.customCode) || !SameRaw(source.comment, candidate.wct.customComment))
+// patched 是本批点名改过的代码，其余代码仍须逐字节不变。
+Status CheckGraphCodeProtection(const GraphCodeProtection& source, TriggerDocument& candidate, const std::set<StableId>& patched) {
+    if ((!patched.contains(0) && !SameRaw(source.code, candidate.wct.customCode)) || !SameRaw(source.comment, candidate.wct.customComment))
         return Fail("TRIGGER_GRAPH_CODE_CHANGED", "批次不得修改全局代码或 WCT 头部。");
     for (const auto& old : source.customs) {
         const auto* now = Find(candidate.triggers, old.id);
-        if (!now || now->customTextFlag != old.flag || !SameRaw(old.code, now->customText))
+        if (!now || now->customTextFlag != old.flag || (!patched.contains(old.id) && !SameRaw(old.code, now->customText)))
             return Fail("TRIGGER_GRAPH_CODE_CHANGED", "既有自定义代码必须原样保留。");
     }
     return Status::Ok();
@@ -1463,9 +1511,10 @@ Result<TriggerGraphEditReceipt> ApplyPrivateGraphCandidate(const GraphCodeProtec
     if (const auto valid = WtgWctCodec{}.Validate(candidate, catalog); !valid.Succeeded()) return Failed<TriggerGraphEditReceipt>(valid);
     auto valueSafety = editor.ValidateTouched();
     if (!valueSafety.Succeeded()) return Failed<TriggerGraphEditReceipt>(valueSafety);
-    // ordinary T 不应产生 WCT 变化；对全部既有代码槽再次逐字节复核。
+    // 普通 T 不应产生 WCT 变化；对没有点名修改的既有代码槽再次逐字节复核。
     if (!editor.receipt.codeIdentityChanges) {
-        if (const auto valid = CheckGraphCodeProtection(source, candidate); !valid.Succeeded()) return Failed<TriggerGraphEditReceipt>(valid);
+        if (const auto valid = CheckGraphCodeProtection(source, candidate, editor.receipt.patchedCode); !valid.Succeeded())
+            return Failed<TriggerGraphEditReceipt>(valid);
     } else if (const auto valid = candidate.VerifyCodeIdentityAuthorization(candidate); !valid.Succeeded())
         return Failed<TriggerGraphEditReceipt>(valid);
     auto result = Result<TriggerGraphEditReceipt>::Success(std::move(editor.receipt));

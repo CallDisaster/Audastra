@@ -3,6 +3,7 @@
 #include "War3MapCore/Trigger/TriggerEditing.h"
 
 #include <map>
+#include <set>
 #include <functional>
 #include <span>
 #include <memory>
@@ -168,6 +169,13 @@ struct GraphPatchTriggerText {
     std::size_t fromLine = 1, toLine = 0;
     std::string expected, text;
 };
+// 局部改作者已有的代码：trigger 有值时是自定义代码触发器，空时是地图头。行号与 expected 的约定同 GraphPatchTriggerText，
+// 按代码编辑器显示的行数。没动的行逐字节不变，新写的行沿用原文的换行；不把 T 变成代码，其余代码照旧原样保护。
+struct GraphPatchCode {
+    std::optional<GraphRecordRef> trigger;
+    std::size_t fromLine = 1, toLine = 0;
+    std::string expected, text;
+};
 // 轻量移动：把触发器或类别放到 anchor 紧前/紧后，父列表取自 anchor 当前所在位置（触发器可借此换类别），
 // 不需要完整兄弟顺序；以两个记录的身份为前提，不校验其他兄弟。ECA 用 patch_trigger_text 改写。
 struct GraphPlace {
@@ -178,7 +186,7 @@ class PreparedTriggerCodeIdentityChange;
 struct GraphCodeIdentityChange { std::shared_ptr<const PreparedTriggerCodeIdentityChange> prepared; };
 using GraphEditOperation = std::variant<GraphCreate, GraphSet, GraphRename, GraphMove, GraphRemove, GraphBatchRemove,
     GraphInsertSubtree, GraphReplaceArgument, GraphInsertText, GraphReplaceTriggerText, GraphApplyFeatureText,
-    GraphPatchTriggerText, GraphPlace, GraphCodeIdentityChange>;
+    GraphPatchTriggerText, GraphPatchCode, GraphPlace, GraphCodeIdentityChange>;
 struct TriggerGraphBinding {
     std::string sourceWtgSha256, sourceWctSha256, uiCatalogSha256;
     std::string currentWtgSha256, currentWctSha256;
@@ -239,6 +247,7 @@ struct TriggerGraphEditReceipt {
     std::vector<RemovalCodeConfirmation> removalAudits;
     std::vector<GraphArgumentReplacementReceipt> argumentReplacements;
     std::size_t codeIdentityChanges = 0;
+    std::set<StableId> patchedCode; // GraphPatchCode 改过的代码：触发器 ID，0 是地图头
     std::size_t indexedReferences = 0; // 变量改成数组时，自动补上下标 0 的引用
     // 编辑收据不是撤销栈、外部引用证明、保存或运行证明。
     bool externalDependenciesVerified = false;

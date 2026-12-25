@@ -33,6 +33,11 @@ namespace War3Map::Text {
 // 别人写的名字、原因放进一行里给人看：换行之类的控制字符写成空格，最多留 limit 个字节。
 [[nodiscard]] std::string OneLine(std::string_view text, std::size_t limit);
 
+// 一行在原文里的位置：[begin, end) 是正文，[end, next) 是它的换行（\r\n、\n 或单独的 \r；最后一行可以没有）。
+struct LineSpan { std::size_t begin = 0, end = 0, next = 0; };
+// 按代码编辑器显示的行切开；空文本没有行，末尾的换行不多算一行。
+[[nodiscard]] std::vector<LineSpan> LineSpans(std::string_view text);
+
 // 不识别引号；保留空字段（包括末尾字段）。
 [[nodiscard]] std::vector<std::string_view> SplitPlain(std::string_view text, char separator);
 

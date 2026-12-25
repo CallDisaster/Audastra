@@ -298,6 +298,24 @@ actions:
 - `expected` 必须与当前这几行逐字相同，否则报 `TRIGGER_TEXT_PATCH_STALE` 并给出当前内容，什么都不改。
 - 替换后整段重新按紧凑 T 解析写入（同 `replace_trigger_text`），所以报错的行号是替换后整段文本的行号；块语句的 `{ }` 要配对完整。
 
+### 改作者已有的代码：code 表与 patch_code
+
+只在作者要求改已有的自定义代码触发器或地图头时使用；新逻辑仍写 T，也不把 T 改成代码。
+
+1. 找到位置：`{"table": "code"}` 列出每一块代码的名字、行数和字节数，加 `"match": "函数名"` 只留含这段文字的块并给出那些行（最多 128 行）。
+2. 读出正文：`{"table": "code", "trigger_id": "…"}`，地图头写 `{"table": "code", "block_kind": "header"}`。可用 `from_line` / `to_line` 只读一段；一次最多约 128 KB，回执里有 `next_line` 时从那一行接着读。
+3. 局部改写：
+
+```json
+{"op": "patch_code", "trigger": <触发器 ref>, "from_line": 12, "to_line": 14,
+ "expected": "<第 12–14 行原文>", "text": "<替换成的几行>"}
+```
+
+- 改地图头时不写 `trigger`，写 `"block_kind": "header"`。
+- 行号和 `expected` 的规则同上一节；换行写 `\n` 即可，没动的行逐字节不变，新写的行沿用原文的换行和编码。
+- 写入前可以用 `code.check` 检查改好的整段代码，用 `editor_check_trigger_graph` 附上同一批 `operations` 检查整张地图。`dry_run: true` 时 `trigger_diffs` 列出改动的行。
+- 触发器的改名与复制用下面“已有自定义代码触发器的改名与复制”的两个操作。
+
 ### 一个功能一次写完：功能写法
 
 一个功能通常要几个全局变量和几个触发器。`apply_feature_text` 一次写进一个类别：

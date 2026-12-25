@@ -1,5 +1,6 @@
 #include "War3MapCore/Text/TextUtil.h"
 
+#include <algorithm>
 #include <cctype>
 
 namespace War3Map::Text {
@@ -90,6 +91,17 @@ std::string OneLine(std::string_view text, std::size_t limit) {
     std::string line(HeadUtf8(text, limit));
     for (auto& one : line) if (static_cast<unsigned char>(one) < 0x20) one = ' ';
     return line;
+}
+
+std::vector<LineSpan> LineSpans(std::string_view text) {
+    std::vector<LineSpan> lines;
+    for (std::size_t at = 0; at < text.size();) {
+        const auto end = std::min(text.find_first_of("\r\n", at), text.size());
+        const auto next = end == text.size() ? end : text.substr(end, 2) == "\r\n" ? end + 2 : end + 1;
+        lines.push_back({at, end, next});
+        at = next;
+    }
+    return lines;
 }
 
 std::vector<std::string_view> SplitPlain(std::string_view text, char separator) {

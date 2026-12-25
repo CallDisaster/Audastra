@@ -1079,6 +1079,30 @@ void TestMapDataPageBinding() {
             {"expected", "    StoreInteger(42)"}, {"text", "    StoreInteger(43)"}}}));
     Expect(patched.value("ok").toBool() && exportText().value("text").toString() == QString(canonical).replace("42", "43"),
         "patch_trigger_text did not replace the guarded line");
+    // 作者自己写的代码：列出、按行读取、局部改；T 触发器不能当代码读写。
+    const auto readHeader = [&] { return call("query_trigger_graph", {{"table", "code"}, {"block_kind", "header"}}); };
+    const auto listed = call("query_trigger_graph", {{"table", "code"}});
+    Expect(listed.value("ok").toBool() && listed.value("blocks").toArray().first().toObject().value("block_kind").toString() == "header",
+        "code table did not list the map header");
+    const auto header = readHeader();
+    const auto headerLines = header.value("line_count").toInt();
+    Expect(header.value("ok").toBool() && header.value("from_line").toInt() == 1 && header.value("to_line").toInt() == headerLines,
+        "code table did not return the whole header");
+    const auto coded = call("edit_trigger_graph", argumentRequest(header.value("binding").toObject(),
+        {QJsonObject{{"op", "patch_code"}, {"block_kind", "header"}, {"from_line", headerLines + 1}, {"to_line", headerLines},
+            {"expected", ""}, {"text", "// MCP patched line"}}}));
+    Expect(coded.value("ok").toBool() && readHeader().value("text").toString() == header.value("text").toString() + "// MCP patched line\n",
+        "patch_code did not append one header line");
+    const auto hits = call("query_trigger_graph", {{"table", "code"}, {"match", "mcp PATCHED"}}).value("blocks").toArray();
+    Expect(hits.size() == 1 && hits[0].toObject().value("matches").toArray().first().toObject().value("line").toInt() == headerLines + 1,
+        "code match did not find the new line");
+    code(call("query_trigger_graph", {{"table", "code"}, {"trigger_id", target.value("id")}}), "MCP_TRIGGER_GRAPH_CODE_REQUIRED");
+    code(call("edit_trigger_graph", argumentRequest(readHeader().value("binding").toObject(),
+        {QJsonObject{{"op", "patch_code"}, {"trigger", target}, {"from_line", 1}, {"to_line", 0}, {"expected", ""}, {"text", "x"}}})),
+        "TRIGGER_GRAPH_CODE_REQUIRED");
+    code(call("edit_trigger_graph", argumentRequest(readHeader().value("binding").toObject(),
+        {QJsonObject{{"op", "patch_code"}, {"from_line", 1}, {"to_line", 0}, {"expected", ""}, {"text", "x"}}})),
+        "MCP_TRIGGER_GRAPH_REQUEST_INVALID");
     // 功能写法：一次写入类别与触发器，再按类别导出。
     const auto feature = call("edit_trigger_graph", argumentRequest(exportText().value("binding").toObject(),
         {QJsonObject{{"op", "apply_feature_text"}, {"category", "MCP Feature"}, {"text", "触发器 Feature Trigger:\n    StoreInteger(7)\n"}}}));

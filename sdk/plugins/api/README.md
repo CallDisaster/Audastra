@@ -439,7 +439,7 @@
 
 #### `editor_edit_trigger_graph`（map.edit）
 
-在共用撤销栈中整批编辑触发器（T）；insert_text / replace_trigger_text 可用紧凑 T 写法一次写入整段逻辑，apply_feature_text 一次写入一个功能的变量与多个触发器
+在共用撤销栈中整批编辑触发器（T）；insert_text / replace_trigger_text 可用紧凑 T 写法一次写入整段逻辑，apply_feature_text 一次写入一个功能的变量与多个触发器；patch_code 按行局部改作者已有的代码（行号取自 code 表），只在作者要求改这段代码时用，新逻辑仍写 T
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -470,15 +470,17 @@
 
 #### `editor_query_trigger_graph`（map.read）
 
-查询作者当前可见的触发器（T）结构；ecas 表可用 functions（精确函数名）或 ui_layer（函数库层，如 WarVK）筛选；trigger_text 表配 trigger_id 把整个触发器导出为紧凑 T 写法；feature_text 表配 category_id 把整个类别导出为功能写法；presets 表（可配 type）列预设；function_examples 表配 functions 给出本图里的真实用法原句；outline 表一次列出全部类别和触发器的名字与编号，可用 match 按名字筛选；batch_remove_audit 表配 trigger_ids/category_ids/variable_ids 一次对整批待删目标做删除审计（只预处理整图一次，同批互相引用不误报）；legacy_trigger_references 表（可配 trigger_id）列出旧版本编辑器写法的触发器引用，附带可直接交给 editor_edit_trigger_graph 的改正 operations
+查询作者当前可见的触发器（T）结构；ecas 表可用 functions（精确函数名）或 ui_layer（函数库层，如 WarVK）筛选；trigger_text 表配 trigger_id 把整个触发器导出为紧凑 T 写法；feature_text 表配 category_id 把整个类别导出为功能写法；code 表列出作者自己写的代码（地图头与自定义代码触发器，match 找含某段文字的行），配 trigger_id 或 block_kind=header 按行给正文；presets 表（可配 type）列预设；function_examples 表配 functions 给出本图里的真实用法原句；outline 表一次列出全部类别和触发器的名字与编号，可用 match 按名字筛选；batch_remove_audit 表配 trigger_ids/category_ids/variable_ids 一次对整批待删目标做删除审计（只预处理整图一次，同批互相引用不误报）；legacy_trigger_references 表（可配 trigger_id）列出旧版本编辑器写法的触发器引用，附带可直接交给 editor_edit_trigger_graph 的改正 operations
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `argument_ids` | array（string） | 否 |  |
 | `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `block_kind` | string：`"header"`、`"trigger"` | 否 |  |
 | `category_id` | string | 否 |  |
 | `category_ids` | array（string） | 否 |  |
 | `expected_revision` | string | 否 |  |
+| `from_line` | integer | 否 |  |
 | `functions` | array（string） | 否 |  |
 | `include_category_triggers` | boolean | 否 |  |
 | `include_replacement_guard` | boolean | 否 |  |
@@ -493,7 +495,8 @@
 | `project_identity` | string | 否 |  |
 | `schema_version` | integer：`1` | 否 |  |
 | `start` | integer | 否 |  |
-| `table` | string：`"categories"`、`"variables"`、`"triggers"`、`"ecas"`、`"arguments"`、`"map_objects"`、`"trigger_text"`、`"feature_text"`、`"presets"`、`"function_examples"`、`"outline"`、`"legacy_trigger_references"`、`"remove_audit"`、`"batch_remove_audit"` | 是 |  |
+| `table` | string：`"categories"`、`"variables"`、`"triggers"`、`"ecas"`、`"arguments"`、`"map_objects"`、`"trigger_text"`、`"feature_text"`、`"code"`、`"presets"`、`"function_examples"`、`"outline"`、`"legacy_trigger_references"`、`"remove_audit"`、`"batch_remove_audit"` | 是 |  |
+| `to_line` | integer | 否 |  |
 | `trigger_id` | string | 否 |  |
 | `trigger_ids` | array（string） | 否 |  |
 | `type` | string | 否 |  |

@@ -1,5 +1,6 @@
 #include "War3MapCore/Trigger/TriggerTextDiff.h"
 
+#include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/Trigger/TriggerTextNotation.h"
 
 #include <algorithm>
@@ -45,20 +46,22 @@ bool SameTrigger(const TriggerDocument& left, const TriggerRecord& x, const Trig
 
 std::vector<std::string_view> Lines(std::string_view text) {
     std::vector<std::string_view> lines;
-    while (!text.empty()) {
-        const auto end = text.find('\n');
-        lines.push_back(text.substr(0, end));
-        text = end == std::string_view::npos ? std::string_view{} : text.substr(end + 1);
-    }
+    for (const auto& line : Text::LineSpans(text)) lines.push_back(text.substr(line.begin, line.end - line.begin));
     return lines;
 }
 
 // 最长公共子序列逐行差异；只保留改动附近两行上下文。规模过大时退回“整段删除 + 整段新增”。
 std::string LineDiff(std::string_view before, std::string_view after) {
-    const auto a = Lines(before), b = Lines(after);
-    const auto n = a.size(), m = b.size();
+    auto a = Lines(before), b = Lines(after);
     enum class Op : char { Same, Delete, Insert };
     std::vector<std::pair<Op, std::string_view>> ops;
+    // 两头相同的行不进表：几万行代码只改几行时也能逐行对上。
+    const auto head = std::mismatch(a.begin(), a.end(), b.begin(), b.end()).first - a.begin();
+    const auto tail = std::mismatch(a.rbegin(), a.rend() - head, b.rbegin(), b.rend() - head).first - a.rbegin();
+    const std::vector<std::string_view> ending(a.end() - tail, a.end());
+    for (auto line = a.begin(); line != a.begin() + head; ++line) ops.emplace_back(Op::Same, *line);
+    for (auto* lines : {&a, &b}) { lines->erase(lines->end() - tail, lines->end()); lines->erase(lines->begin(), lines->begin() + head); }
+    const auto n = a.size(), m = b.size();
     if (n * m <= 2'000'000) {
         std::vector<std::uint32_t> table((n + 1) * (m + 1), 0);
         const auto at = [&](std::size_t i, std::size_t j) -> std::uint32_t& { return table[i * (m + 1) + j]; };
@@ -68,13 +71,14 @@ std::string LineDiff(std::string_view before, std::string_view after) {
         std::size_t i = 0, j = 0;
         while (i < n || j < m) {
             if (i < n && j < m && a[i] == b[j]) { ops.emplace_back(Op::Same, a[i]); ++i; ++j; }
-            else if (j < m && (i == n || at(i, j + 1) >= at(i + 1, j))) ops.emplace_back(Op::Insert, b[j++]);
+            else if (j < m && (i == n || at(i, j + 1) > at(i + 1, j))) ops.emplace_back(Op::Insert, b[j++]); // 改写的行先列旧的，再列新的
             else ops.emplace_back(Op::Delete, a[i++]);
         }
     } else {
         for (const auto line : a) ops.emplace_back(Op::Delete, line);
         for (const auto line : b) ops.emplace_back(Op::Insert, line);
     }
+    for (const auto line : ending) ops.emplace_back(Op::Same, line);
     std::vector<bool> keep(ops.size(), false);
     for (std::size_t k = 0; k < ops.size(); ++k) {
         if (ops[k].first == Op::Same) continue;
@@ -96,7 +100,7 @@ std::string LineDiff(std::string_view before, std::string_view after) {
 
 std::string Render(const TriggerDocument& document, const UiCatalog& catalog, const TriggerRecord& trigger, std::string& note,
     const MapObjectReferenceSnapshot* mapObjects) {
-    if (trigger.customTextFlag != 0) { note = "自定义代码触发器，没有紧凑 T 文本。"; return {}; }
+    if (trigger.customTextFlag != 0) { note = "自定义代码触发器，不列出整段代码。"; return {}; }
     auto text = RenderTriggerText(document, catalog, trigger.id, 1024U * 1024U, nullptr, mapObjects);
     if (!text.Succeeded() || !text.value) {
         note = text.diagnostics.empty() ? "无法导出紧凑 T 文本。" : text.diagnostics.front().message;
@@ -125,10 +129,18 @@ std::vector<TriggerTextChange> DiffTriggerTexts(const TriggerDocument& before, c
         bytes += size;
         changes.push_back(std::move(change));
     };
+    if (before.wct.customCode.text != after.wct.customCode.text)
+        add({0, "地图头", "changed", LineDiff(before.wct.customCode.text, after.wct.customCode.text), {}});
     for (const auto& trigger : after.triggers) {
         const auto found = old.find(trigger.id);
         if (found != old.end() && SameTrigger(before, *found->second, after, trigger)) { old.erase(found); continue; }
         TriggerTextChange change{trigger.id, trigger.name.text, found == old.end() ? "added" : "changed", {}, {}};
+        if (found != old.end() && trigger.customTextFlag != 0 && found->second->customTextFlag != 0) {
+            change.diff = LineDiff(found->second->customText.text, trigger.customText.text);
+            old.erase(found);
+            add(std::move(change));
+            continue;
+        }
         std::string beforeNote, afterNote;
         const auto next = Render(after, catalog, trigger, afterNote, mapObjects);
         const auto previous = found == old.end() ? std::string{} : Render(before, catalog, *found->second, beforeNote, mapObjects);
