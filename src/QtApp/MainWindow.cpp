@@ -226,6 +226,7 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
         // 启动忙完再清理以前留下的测试副本，不和打开地图抢磁盘。
         QTimer::singleShot(20000, this, &MainWindow::SweepLeftoverMapTestCopies);
         QTimer::singleShot(5000, this, &MainWindow::PrepareMapLibrary);
+        QTimer::singleShot(20000, this, &MainWindow::SweepOldRecoveryPoints);
     }
     phase.reset();
     UpdateBreadcrumb();
@@ -242,7 +243,9 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
         if (!window || !window->ConfirmDiscardPendingEdits(action, discard)) return false;
         if (!window || !window->campaignModule_->ConfirmClose(action, discard)) return false;
         if (!window || !window->LeaveRoom(action, discard)) return false;
-        return window && (!window->productUpdateExit_ || window->CommitProductUpdateExit());
+        if (!window || (window->productUpdateExit_ && !window->CommitProductUpdateExit())) return false;
+        window->DropRecoveryPoints();
+        return true;
     });
 }
 
@@ -400,6 +403,7 @@ void MainWindow::UpdateStatusBar() {
 void MainWindow::ResetProjectState() {
     // 旧地图还在的时候先通告（map.closed）。
     NoteMapClosing();
+    DropRecoveryPoints();
     hluaOutputPath_.clear();hluaBuiltHslkSha256_.clear();hluaAuthorPaths_.clear();
     hluaLastOutputSha256_.clear();hluaBuiltFrameworkSha256_.clear();hluaRebuildRequired_=false;
     const QPointer<MainWindow> liveWindow(this);
@@ -424,6 +428,7 @@ void MainWindow::ResetProjectState() {
     project_->directorySnapshot_.reset();
     project_->recoveryPath_.clear();
     project_->recoveryFileSha256_.clear();
+    project_->restoredRecoveryPath_.clear();
     project_->lastProjectFingerprint_.clear();
     objectsModule_->ResetView();
     for (auto* stack : project_->objectUndoStacks_) stack->clear();
@@ -507,11 +512,7 @@ bool MainWindow::ConfirmDiscardPendingEdits(const QString& action, bool allowDis
     const bool soundDraft = soundsModule_->HasPendingDraft();
     const bool codeDraft = triggersModule_->HasPendingCodeDraft();
     const bool tracked = project_->editTrackingReady_ && ObserveEditState("切换或关闭前核对");
-    if (tracked && !settingsDraft && !soundDraft && !codeDraft) {
-        // 已打开工程后，以该工程为关闭依据。撤销回原图也可能是尚未保存的工程修改。
-        const auto target = project_->projectFilePath_.empty() ? War3Map::EditSaveTarget::Map : War3Map::EditSaveTarget::Project;
-        if (!project_->editRevision_.IsDirty(target)) return true;
-    }
+    if (tracked && EditsSaved()) return true;
     const bool objectDirty = std::any_of(
         project_->objectDirty_.begin(), project_->objectDirty_.end(), [](bool dirty) { return dirty; });
     const bool mapDataDirty = project_->mapEdits_ && project_->mapEdits_->IsDirty();

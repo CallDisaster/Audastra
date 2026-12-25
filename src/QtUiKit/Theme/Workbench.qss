@@ -62,11 +62,11 @@ QPushButton#projectNoticeAction {
     border-radius: @radiusMd; padding: 3px 11px; min-height: 18px; font-size: @fontSmall; font-weight: @weightMedium;
 }
 QPushButton#projectNoticeAction:hover { border-color: @accent; background: @accentSoft; }
-QPushButton#projectNoticeDismiss {
+QPushButton#projectNoticeDismiss, QPushButton#projectNoticeForget {
     background: transparent; color: @muted; border: 1px solid transparent;
     border-radius: @radiusMd; padding: 3px 9px; min-height: 18px; font-size: @fontSmall;
 }
-QPushButton#projectNoticeDismiss:hover { background: @hover; color: @text; }
+QPushButton#projectNoticeDismiss:hover, QPushButton#projectNoticeForget:hover { background: @hover; color: @text; }
 
 /* 命令条与分隔线 */
 QFrame#triggerCommandBar, QFrame#objectCommandBar { background: @panel; border: 0; border-bottom: 1px solid @line; }

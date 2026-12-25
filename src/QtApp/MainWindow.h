@@ -412,6 +412,7 @@ private:
     void ReleaseLiveLinkPreparedFiles();
     void SweepLeftoverMapTestCopies();
     void PrepareMapLibrary();
+    void SweepOldRecoveryPoints();
     // 上一次只准备的联动测试，游戏还连着时返回原因（新测试会断开它）；否则为空。
     [[nodiscard]] QString LiveLinkPreparedBusy() const;
     // Agent 进游戏测试：map_test_start / map_test_stop / map_test_eval（MapTestAgentActions.cpp）。
@@ -452,11 +453,16 @@ private:
     void ApplyRecoveryPreferences(const War3Map::Agent::RecoveryPreferences& preferences);
     void WriteRecovery();
     [[nodiscard]] bool WaitForRecoveryExit();
+    void DropRecoveryPoints();
+    // 没有草稿，修改也都存好了。打开过工程的看工程：撤销回原图也可能是还没保存的工程修改。
+    [[nodiscard]] bool EditsSaved() const;
     void RestoreRecovery();
     void SetupProjectNotices();
     void ResetProjectWatch();
     void RefreshProjectWatch();
     bool CheckProjectSources();
+    // 该提示哪一个恢复点；没有就是空的。
+    [[nodiscard]] QString RecoveryToOffer() const;
     void ShowRecoveryNotice();
     void UpdateProjectNotice();
     [[nodiscard]] std::optional<War3Map::EditScopeSnapshot> CaptureEditScopes() const;
@@ -599,6 +605,7 @@ private:
     QLabel* projectNoticeText_ = nullptr;
     QPushButton* projectNoticeAction_ = nullptr;
     QPushButton* projectNoticeDismiss_ = nullptr;
+    QPushButton* projectNoticeForget_ = nullptr;
     // 上一次打开工程失败的原因（第一条诊断）；恢复提示条点“恢复编辑”失败时显示在提示条上。
     QString lastProjectOpenFailure_;
     QString recoveryFailure_;
@@ -618,6 +625,7 @@ private:
     bool autoRecoveryEnabled_ = true;
     bool writingRecovery_ = false;
     bool recoveryRequested_ = false;
+    bool recoveryObsolete_ = false; // 正在写的这个恢复点用不着了，写完就删
     QThread* recoveryWorker_ = nullptr;
     std::shared_ptr<War3Map::QtProject::ProjectSaveJob> recoveryJob_;
     bool recoveryExitWaiting_ = false;

@@ -723,6 +723,7 @@ public:
     QTimer* recoveryTimer_ = nullptr;
     std::filesystem::path recoveryPath_;
     std::string recoveryFileSha256_; // 上一有效恢复回执；下一次更新不在 UI 重新散列整包。
+    std::filesystem::path restoredRecoveryPath_; // 这次编辑是从哪个恢复点接着来的；存好以后它也用不着了
     std::string lastProjectFingerprint_;
     std::filesystem::path projectFilePath_;
     std::string projectFileSha256_;

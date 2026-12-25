@@ -27,7 +27,7 @@ qt_add_library(War3MapQtProject STATIC
     ProjectSourceChecks.cpp
     ProjectSave.cpp
     ProjectSaveJob.cpp ProjectSaveJob.h
-    RecoveryBackupCleanup.cpp RecoveryBackupCleanup.h
+    RecoveryBackupCleanup.cpp RecoveryBackupCleanup.h RecoveryPoints.cpp RecoveryPoints.h
     LegacyMapBackupCheck.cpp LegacyMapBackupCheck.h
     ProjectOpen.cpp
     ProjectOpen.h

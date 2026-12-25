@@ -1,4 +1,5 @@
 #include "EditorProject.h"
+#include "RecoveryPoints.h"
 #include "War3MapCore/Workspace.h"
 
 #include <QDateTime>
@@ -29,7 +30,8 @@ void EditorProject::ResetProjectWatch() {
     sourceChangeConfirmed_ = false;
     projectWatchLimited_ = false;
     projectNoticeDismissed_ = false;
-    recoveryNoticePath_.clear();
+    // 有没存的编辑可以恢复：双击地图重开也接着提示，等作者自己答。旧版本留下的多半早就存好了，开了图就收起来。
+    if (!HoldsUnsavedEdits(PathText(recoveryNoticePath_))) recoveryNoticePath_.clear();
     emit SourceStateChanged();
 }
 

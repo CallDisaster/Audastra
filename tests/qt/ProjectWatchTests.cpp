@@ -2,6 +2,7 @@
 #include "ObjectModule.h"
 #include "MapSaveJob.h"
 #include "ProjectSaveJob.h"
+#include "RecoveryPoints.h"
 
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
@@ -15,6 +16,7 @@
 #include <QFileSystemWatcher>
 #include <QLabel>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStatusBar>
@@ -24,6 +26,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <utility>
 
 const char* kWar3MapBuildStamp = "project-watch-integration-test";
 
@@ -54,6 +57,7 @@ private slots:
     void DirectoryEventsDoNotDiscardEdits();
     void ProjectReplacementIsCheckedAndWatcherRearmed();
     void RecoveryNoticeRespectsStartupModeAndPreservesSnapshot();
+    void RecoveryNoticeStaysWhenAMapIsOpened();
     void InvalidRecoveryPreservesOpenSession();
     void WatchBudgetIsVisibleAndResetClearsObservation();
     void PendingTerrainCommitProtectsSaveCloseAndSwitch();
@@ -272,6 +276,46 @@ void ProjectWatchTests::RecoveryNoticeRespectsStartupModeAndPreservesSnapshot() 
     QVERIFY(window.project_->objectDocuments_[0]);
     QVERIFY(window.project_->recoveryNoticePath_.empty());
     QCOMPARE(Read(recovery), bytes);
+
+    // “不用了”：以后不再提示这一个，文件不动。
+    window.ShowRecoveryNotice();
+    QVERIFY(!window.projectNoticeForget_->isHidden() && window.projectNoticeText_->text().contains(QStringLiteral("recover.forge · ")));
+    window.projectNoticeForget_->click(); QVERIFY(window.project_->recoveryNoticePath_ != NativePath(recovery));
+    window.ShowRecoveryNotice(); QVERIFY(window.project_->recoveryNoticePath_ != NativePath(recovery));
+    QCOMPARE(Read(recovery), bytes);
+    QSettings{}.remove("project/forgottenRecovery");
+}
+
+// 异常退出后多半是双击地图重开：开了图，提示还得在。旧版本留下的多半早就存好了，开了图就收起来。
+void ProjectWatchTests::RecoveryNoticeStaysWhenAMapIsOpened() {
+    QTemporaryDir fixture;
+    QVERIFY(fixture.isValid());
+    const auto root = fixture.filePath("workspace"), older = fixture.filePath("8604a91a-cc68-42e7-9e76-cd5d1a28ebdc.forge");
+    const auto point = War3Map::QtProject::RecoveryFolder() + QStringLiteral("/样例.recovery-1-00ff.forge"); // 没有 1 号进程
+    const auto cleanup = qScopeGuard([&] { QFile::remove(point); });
+    QVERIFY(QDir().mkpath(War3Map::QtProject::RecoveryFolder()) && Write(root + "/table/unit.ini", kUnit));
+    MainWindow writer(MainWindow::StartupMode::HeadlessProbe);
+    QVERIFY(writer.OpenWorkspacePath(NativePath(root)));
+    QVERIFY(writer.SaveEditorProjectToPath(NativePath(point), true) && QFile::copy(point, older));
+    for (const auto& [latest, stays] : {std::pair{point, true}, std::pair{older, false}}) {
+        QSettings{}.setValue("project/latestRecovery", latest);
+        MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+        window.startupMode_ = MainWindow::StartupMode::Normal;
+        window.ShowRecoveryNotice();
+        window.startupMode_ = MainWindow::StartupMode::HeadlessProbe;
+        QCOMPARE(window.project_->recoveryNoticePath_, NativePath(latest));
+        QVERIFY(window.OpenWorkspacePath(NativePath(root)));
+        QCOMPARE(window.project_->recoveryNoticePath_, stays ? NativePath(latest) : std::filesystem::path{});
+        QCOMPARE(window.projectNoticeForget_->isHidden(), !stays);
+        if (!stays) continue;
+        QVERIFY(window.projectNoticeText_->text().contains(QStringLiteral("样例 · ")));
+        // 从菜单里打开的也是它，不用再问
+        QVERIFY(window.OpenEditorProjectPath(NativePath(latest)));
+        QVERIFY(window.project_->recoveryNoticePath_.empty() && window.projectNoticeForget_->isHidden());
+        QCOMPARE(window.project_->restoredRecoveryPath_, NativePath(latest));
+        QVERIFY(QFile::exists(latest));
+    }
+    QSettings{}.remove("project/latestRecovery");
 }
 
 void ProjectWatchTests::InvalidRecoveryPreservesOpenSession() {

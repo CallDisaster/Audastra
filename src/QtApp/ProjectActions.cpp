@@ -11,6 +11,7 @@
 #include "ProjectFileIO.h"
 #include "ProjectSaveJob.h"
 #include "RecoveryBackupCleanup.h"
+#include "RecoveryPoints.h"
 #include "RecoveryExitDialog.h"
 #include "ProjectOpen.h"
 #include "Commands/MapDataCommands.h"
@@ -58,11 +59,12 @@
 #include <QTimer>
 #include <QThread>
 #include <QUndoStack>
-#include <QUuid>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <array>
 #include <stdexcept>
+#include <tuple>
+#include <utility>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -97,6 +99,7 @@ bool MainWindow::SaveEditorProjectToPath(const std::filesystem::path& target, bo
     // 工程层负责内容与基线，界面只提交草稿和显示结果。
     UpdateEditDirtyFlags();
     if (!written.Succeeded()) return false;
+    if (!recovery && EditsSaved()) DropRecoveryPoints();
     if (written.value->backupPath) AddDiagnostic(tr("信息"), tr("工程"), tr("PROJECT_BACKUP_SAVED"),
         tr("上一版工程：%1").arg(Path(*written.value->backupPath)));
     const bool draftOnly = std::any_of(written.diagnostics.begin(), written.diagnostics.end(), [](const auto& diagnostic) {
@@ -143,8 +146,14 @@ bool MainWindow::OpenEditorProjectPath(const std::filesystem::path& path) {
     // 工程的私有基线属于恢复实现，不是作者打开的地图；保持外部入口，不登记最近地图。
     // 作者原图仍与基线逐字节相同时直接打开原图，“保存地图”写回原位置；否则只能另存为。
     const auto mapSource = map && candidate.sourceMapMatchesBaseline ? candidate.sourceMapPath : candidate.BaselinePath();
-    if (!(map ? OpenMapArchivePath(mapSource) : OpenWorkspacePath(candidate.BaselinePath())))
+    // 退回这次编辑自己的恢复点：换过去的时候不能把它当成用不着的删掉。
+    std::pair<std::filesystem::path, std::string> own;
+    if (!project_->recoveryPath_.empty() && QFileInfo(Path(path)) == QFileInfo(Path(project_->recoveryPath_)))
+        own = {std::exchange(project_->recoveryPath_, {}), std::exchange(project_->recoveryFileSha256_, {})};
+    if (!(map ? OpenMapArchivePath(mapSource) : OpenWorkspacePath(candidate.BaselinePath()))) {
+        if (!own.first.empty()) std::tie(project_->recoveryPath_, project_->recoveryFileSha256_) = std::move(own);
         return failed(map ? tr("工程里的地图打不开") : tr("工程里的工作区打不开"));
+    }
     project_->recordedSourceMapPath_ = candidate.sourceMapPath;
     const auto originalMapScopes = project_->editRevision_.Current();
     project_->restoredFiles_ = std::move(candidate.extraction); // 会话结束后自动回收提取目录。
@@ -209,7 +218,8 @@ bool MainWindow::OpenEditorProjectPath(const std::filesystem::path& path) {
     if (!recoveryProject) {
         project_->projectFilePath_ = candidate.sourcePath;
         project_->projectFileSha256_ = candidate.sourceSha256;
-    }
+    } else if (!own.first.empty() || War3Map::QtProject::IsLeftRecoveryPoint(Path(path))) project_->restoredRecoveryPath_ = path;
+    if (QFileInfo(Path(path)) == QFileInfo(Path(project_->recoveryNoticePath_))) project_->recoveryNoticePath_.clear();
     const auto documents = project_->InstallDocumentUndoHistory(candidate.documentUndoHistory);
     prepared.diagnostics.insert(prepared.diagnostics.end(), documents.diagnostics.begin(), documents.diagnostics.end());
     RefreshProjectWatch();
@@ -271,6 +281,7 @@ void MainWindow::WriteRecovery() {
     }
     // 提交待应用草稿会同步触发编辑通知；恢复本身不排重复的下一份快照。
     writingRecovery_ = true;
+    recoveryObsolete_ = false;
     bool startupHandedOff = false;
     // 只防启动前准备异常留下latch；运行后的任务仍由原完成/退出链拥有。
     const auto resetUnpublished = qScopeGuard([this, &startupHandedOff] {
@@ -286,14 +297,16 @@ void MainWindow::WriteRecovery() {
         || (soundsModule_->HasPendingDraft() && !soundsModule_->ApplyPendingDraft())
         || !triggersModule_->CommitPendingEdits()) { retry(); return; }
     if (!project_->HasUnsavedMapChanges()) { writingRecovery_ = false; recoveryRequested_ = false; return; }
-    const auto dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/recovery";
-    if (!QDir().mkpath(dir)) { retry(); return; }
+    if (!QDir().mkpath(War3Map::QtProject::RecoveryFolder())) { retry(); return; }
     auto target = project_->recoveryPath_;
     std::optional<std::string> expected;
     if (!target.empty() && !project_->recoveryFileSha256_.empty()) expected = project_->recoveryFileSha256_;
-    // 没有本会话可信回执的既存文件不能覆盖；SHA 的核验由 Store 在工作线程执行。
-    if (target.empty() || (!expected && QFileInfo::exists(Path(target))))
-        target = std::filesystem::path((dir + "/" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".forge").toStdWString());
+    // 没有本会话可信回执的既存文件不能覆盖，写过的那份被别人清掉了就另起一份；SHA 的核验由 Store 在工作线程执行。
+    if (target.empty() || expected.has_value() != QFileInfo::exists(Path(target))) {
+        const auto map = project_->AuthorMapPath();
+        target = War3Map::QtProject::NewRecoveryPoint(map.empty() ? project_->projectRoot_ : map);
+        expected.reset();
+    }
     auto prepared = [&] {
         // 界面线程上取快照：大图上若慢，运行日志和卡顿记录会写明是这一步。
         War3Map::RunLog::SlowScope slow("恢复副本：准备快照");
@@ -343,7 +356,7 @@ void MainWindow::WriteRecovery() {
             ownedConnections[connectionCount++] = connection;
             return connection;
         };
-        const auto finish = [window, worker, job, cleanup, handled] {
+        const auto finish = [window, worker, job, cleanup, handled, target] {
             if (*handled) return;
             *handled = true;
             if (!window) return;
@@ -365,6 +378,16 @@ void MainWindow::WriteRecovery() {
                     || window->project_->editRevision_.Current() != job->Scopes()
                     || window->recoveryRequested_;
                 const auto written = window->project_->CommitProjectSave(*job);
+                if (std::exchange(window->recoveryObsolete_, false)) {
+                    // 写的时候已经存好或者换了图；没写成的话，这里是上一个
+                    if (window->project_->restoredRecoveryPath_ != target) QFile::remove(Path(target));
+                    if (window->project_->recoveryPath_ == target) {
+                        window->project_->recoveryPath_.clear();
+                        window->project_->recoveryFileSha256_.clear();
+                    }
+                    succeeded = true;
+                    return;
+                }
                 if (job->Cancelled()) {
                     auto diagnostics = written.diagnostics;
                     QString retainedPath;
@@ -461,6 +484,20 @@ void MainWindow::WriteRecovery() {
             tr("未能启动后台恢复，当前编辑与上一恢复点保留")); } catch (...) {}
     }
 }
+// 这次编辑写下的恢复点：存好了、关掉了、换了图，都用不着了。留着的话一次一个，每个都和地图一样大，下次启动还会提示去恢复旧的。
+// 打开时恢复的那一个要等存好了才删：没存就关掉的，下次还能再恢复。
+void MainWindow::DropRecoveryPoints() {
+    const auto drop = [](std::filesystem::path& point) { if (!point.empty()) QFile::remove(Path(std::exchange(point, {}))); };
+    if (EditsSaved()) drop(project_->restoredRecoveryPath_);
+    if (writingRecovery_) { recoveryObsolete_ = true; return; }
+    drop(project_->recoveryPath_);
+    project_->recoveryFileSha256_.clear();
+}
+bool MainWindow::EditsSaved() const {
+    return project_->editTrackingReady_ && !project_->editTrackingFailed_ && !settingsModule_->HasPendingDraft()
+        && !soundsModule_->HasPendingDraft() && !triggersModule_->HasPendingCodeDraft()
+        && !project_->editRevision_.IsDirty(project_->projectFilePath_.empty() ? War3Map::EditSaveTarget::Map : War3Map::EditSaveTarget::Project);
+}
 bool MainWindow::WaitForRecoveryExit() {
     if (!writingRecovery_ || !recoveryWorker_) return true;
     if (recoveryExitWaiting_) return false;
@@ -473,8 +510,9 @@ bool MainWindow::WaitForRecoveryExit() {
     }, this);
 }
 void MainWindow::RestoreRecovery() {
-    const auto recent = QSettings{}.value("project/latestRecovery").toString();
-    const auto path = QFileDialog::getOpenFileName(this, tr("恢复编辑"), recent, tr("Audastra 恢复工程 (*.forge)"));
+    const auto latest = QSettings{}.value("project/latestRecovery").toString();
+    const auto path = QFileDialog::getOpenFileName(this, tr("恢复编辑"),
+        QFileInfo::exists(latest) ? latest : War3Map::QtProject::RecoveryFolder(), tr("Audastra 恢复工程 (*.forge)"));
     if (!path.isEmpty()) OpenEditorProjectPath(std::filesystem::path(path.toStdWString()));
 }
 

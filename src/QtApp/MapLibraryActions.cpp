@@ -2,9 +2,12 @@
 
 #include "../QtCommon/MapLibrary.h"
 #include "MapBackupMigrationService.h"
+#include "RecoveryPoints.h"
 #include "War3MapCore/ApplicationPaths.h"
+#include "War3MapCore/Feedback/RunLog.h"
 
 #include <QSettings>
+#include <QThread>
 
 using namespace War3Map;
 
@@ -23,4 +26,19 @@ void MainWindow::PrepareMapLibrary() {
     if (auto* migration = Agent::MapBackupMigrationService::Application())
         migration->Submit({former, QDir(QtCommon::MapLibraryRoot()).filePath(QStringLiteral("backups")),
             static_cast<std::size_t>(valid && limit >= 0 && limit <= 1000 ? limit : 10), {}});
+}
+
+// 异常退出留下、一直没人恢复的恢复点。测试用的设置档不知道作者那边正提示着哪一个，不清。
+void MainWindow::SweepOldRecoveryPoints() {
+    if (!EditorSettingsProfile().empty()) return;
+    auto* worker = QThread::create([folders = QStringList{QtProject::RecoveryFolder(), QtProject::FormerRecoveryFolder()},
+        // 下次还会提示的那一个，放多久都不清
+        keep = QStringList{RecoveryToOffer(), QString::fromStdWString(project_->recoveryNoticePath_.wstring()),
+            QString::fromStdWString(project_->restoredRecoveryPath_.wstring())}] {
+        int removed = 0;
+        for (const auto& folder : folders) removed += QtProject::RemoveOldRecoveryPoints(folder, keep, QDateTime::currentDateTime());
+        if (removed) RunLog::Info("恢复", "清掉 " + std::to_string(removed) + " 个放了三十天的恢复工程");
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start(QThread::LowestPriority);
 }

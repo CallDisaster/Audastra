@@ -22,6 +22,7 @@
 #include "SyntheticObjectCatalogFixture.h"
 #include "MapSettingsModule.h"
 #include "MatchTestDialog.h"
+#include "RecoveryPoints.h"
 #include "SoundsModule.h"
 #include "TriggerModule.h"
 #include "TriggerLuaScripts.h"
@@ -753,6 +754,9 @@ private slots:
     void FrozenRecoveryKeepsLaterEditsAndRejectsNewSession();
     void ProjectDirectoryUnicodeBaselineRoundTrip();
     void MapSaveWaitsForRecoveryAndCapturesLaterEdit();
+    void RecoveryPointGoesAwayOnceSaved();
+    void RecoveryWrittenWhileSwitchingIsRemoved();
+    void RestoredRecoveryPointStaysUntilSaved();
     void RecoveryWorkerSurvivesWindowDestruction();
     void RecoveryQuitWaitsForWorkerAndPublishesCompletePoint();
     void RecoveryExitCancellationKeepsPreviousPoint();
@@ -7859,11 +7863,105 @@ void NativeWorkbenchTests::MapSaveWaitsForRecoveryAndCapturesLaterEdit() {
     auto output = War3Map::MapArchiveSession::Open(saved); QVERIFY(output.Succeeded());
     const auto units = output.value->ReadMember("war3map.w3u"); QVERIFY(units.Succeeded());
     QCOMPARE(*units.value, MinimalUnitData(300));
-    MainWindow restored(MainWindow::StartupMode::HeadlessProbe);
-    restored.project_->war3GameRoot_ = window.project_->war3GameRoot_;
-    QVERIFY(restored.OpenEditorProjectPath(recovery));
-    QCOMPARE(Health(*restored.project_->objectDocuments_[0]).value_or(-1), 200);
+    QVERIFY(!std::filesystem::exists(recovery)); // 存好了，那个 200 的恢复点就没用了
     QCOMPARE(ReadFile(source), original);
+}
+
+void NativeWorkbenchTests::RecoveryPointGoesAwayOnceSaved() {
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    const auto at = [&](const char* name) { return NativePath(fixture.filePath(QLatin1String(name))); };
+    const auto source = at("source.w3x"), recovery = at("point.forge"), mine = at("mine.forge");
+    const std::vector<War3Map::MapArchiveMember> members{{"war3map.w3u", MinimalUnitData(100)}};
+    QVERIFY(War3Map::WriteVerifiedArchive(source, members).Succeeded());
+    const auto previous = QSettings{}.value("project/latestRecovery");
+    const auto restoreSettings = qScopeGuard([&] {
+        if (previous.isValid()) QSettings{}.setValue("project/latestRecovery", previous);
+        else QSettings{}.remove("project/latestRecovery");
+    });
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe); QVERIFY(window.OpenMapArchivePath(source));
+    QVERIFY(InstallSyntheticUnitGameSource(*window.project_));
+    auto& project = *window.project_;
+    const auto write = [&](std::int32_t health) {
+        if (project.recoveryPath_.empty()) project.recoveryPath_ = recovery;
+        if (!ChangeHealth(window, health)) return false;
+        window.WriteRecovery();
+        return QTest::qWaitFor([&] { return !window.writingRecovery_; }, 10000) && std::filesystem::exists(project.recoveryPath_);
+    };
+    QVERIFY(write(200)); QVERIFY(project.recoveryPath_ == recovery);
+    QVERIFY2(window.SaveMapArchiveToPath(at("first.w3x")), qPrintable(LastMapSaveDiagnostics(*project.diagnosticsModel_)));
+    QVERIFY(!std::filesystem::exists(recovery) && project.recoveryPath_.empty() && project.recoveryFileSha256_.empty());
+    // 打开过工程的看工程：只存了地图，工程里还没有，恢复点留着
+    QVERIFY(window.SaveEditorProjectToPath(mine)); QVERIFY(write(300));
+    QVERIFY2(window.SaveMapArchiveToPath(at("second.w3x")), qPrintable(LastMapSaveDiagnostics(*project.diagnosticsModel_)));
+    QVERIFY(!project.HasUnsavedMapChanges() && std::filesystem::exists(recovery));
+    QVERIFY(window.SaveEditorProjectToPath(mine)); QVERIFY(!std::filesystem::exists(recovery));
+    // 有人把恢复点清掉了：下一次另写一个，名字里有地图名
+    QVERIFY(write(400)); QVERIFY(std::filesystem::remove(recovery)); QVERIFY(write(500));
+    const auto another = project.recoveryPath_;
+    QVERIFY(another != recovery); QCOMPARE(War3Map::QtProject::RecoveryPointTitle(QString::fromStdWString(another.wstring())), QStringLiteral("second"));
+    // 没存就换图：作者已经说了放弃
+    window.ResetProjectState(); QVERIFY(!std::filesystem::exists(another) && project.recoveryPath_.empty());
+}
+
+void NativeWorkbenchTests::RecoveryWrittenWhileSwitchingIsRemoved() {
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    const auto source = NativePath(fixture.filePath("source.w3x")), recovery = NativePath(fixture.filePath("point.forge"));
+    QVERIFY(MakeRecoveryLifecycleArchive(source, 32 * 1024 * 1024).Succeeded());
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe); QVERIFY(window.OpenMapArchivePath(source));
+    QVERIFY(ChangeHealth(window, 200)); QVERIFY(window.SaveEditorProjectToPath(recovery, true));
+    window.project_->recoveryPath_ = recovery;
+    window.project_->recoveryFileSha256_ = War3Map::Sha256File(recovery).value.value_or("");
+    QVERIFY(ChangeHealth(window, 300)); window.WriteRecovery(); QVERIFY(window.writingRecovery_);
+    window.ResetProjectState(); QVERIFY(window.writingRecovery_);
+    QTRY_VERIFY_WITH_TIMEOUT(!window.writingRecovery_, 20000);
+    QCOMPARE(QDir(fixture.path()).entryList({"*.forge"}, QDir::Files | QDir::Hidden), QStringList());
+    QVERIFY(window.project_->recoveryPath_.empty() && !window.recoveryObsolete_);
+}
+
+void NativeWorkbenchTests::RestoredRecoveryPointStaysUntilSaved() {
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    const auto source = NativePath(fixture.filePath("source.w3x")), copy = NativePath(fixture.filePath("copy.forge"));
+    const auto folder = War3Map::QtProject::RecoveryFolder(); QVERIFY(QDir().mkpath(folder));
+    const auto point = NativePath(folder + QLatin1Char('/') + QUuid::createUuid().toString(QUuid::WithoutBraces) + QStringLiteral(".forge"));
+    const auto clean = qScopeGuard([&] { std::error_code ignored; std::filesystem::remove(point, ignored); });
+    const std::vector<War3Map::MapArchiveMember> members{{"war3map.w3u", MinimalUnitData(100)}};
+    QVERIFY(War3Map::WriteVerifiedArchive(source, members).Succeeded());
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe); QVERIFY(window.OpenMapArchivePath(source));
+    QVERIFY(ChangeHealth(window, 200)); QVERIFY(window.SaveEditorProjectToPath(point, true));
+    std::filesystem::copy_file(point, copy);
+    auto& project = *window.project_;
+    QTimer answers; answers.setInterval(5);
+    auto role = QMessageBox::DestructiveRole; int asked = 0;
+    connect(&answers, &QTimer::timeout, &window, [&] {
+        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()); if (!box) return;
+        for (auto* button : box->buttons()) if (box->buttonRole(button) == role) { ++asked; button->click(); return; }
+    });
+    answers.start();
+    const auto save = [&](const char* name) {
+        return InstallSyntheticUnitGameSource(project) && window.SaveMapArchiveToPath(NativePath(fixture.filePath(QLatin1String(name))));
+    };
+    // 恢复了、没存就放弃：下次还能再恢复
+    QVERIFY(window.OpenEditorProjectPath(point)); QCOMPARE(asked, 1); QCOMPARE(Health(*project.objectDocuments_[0]).value_or(-1), 200);
+    QVERIFY(project.restoredRecoveryPath_ == point);
+    window.ResetProjectState(); QVERIFY(std::filesystem::exists(point) && project.restoredRecoveryPath_.empty());
+    // 恢复了、存好了：用不着了
+    QVERIFY(window.OpenEditorProjectPath(point));
+    QVERIFY2(save("saved.w3x"), qPrintable(LastMapSaveDiagnostics(*project.diagnosticsModel_)));
+    QVERIFY(!std::filesystem::exists(point) && project.restoredRecoveryPath_.empty());
+    // 作者自己放在别处的那一份不动
+    QVERIFY(window.OpenEditorProjectPath(copy)); QVERIFY(project.restoredRecoveryPath_.empty());
+    QVERIFY2(save("again.w3x"), qPrintable(LastMapSaveDiagnostics(*project.diagnosticsModel_))); QVERIFY(std::filesystem::exists(copy));
+    // 退回这次编辑自己的恢复点：问的时候反悔，它还是这次的恢复点；真的退回去，也要等存好了才删
+    QVERIFY(ChangeHealth(window, 300)); QVERIFY(window.SaveEditorProjectToPath(point, true));
+    project.recoveryPath_ = point; project.recoveryFileSha256_ = War3Map::Sha256File(point).value.value_or("");
+    QVERIFY(ChangeHealth(window, 400));
+    role = QMessageBox::RejectRole; asked = 0;
+    QVERIFY(!window.OpenEditorProjectPath(point)); QCOMPARE(asked, 1);
+    QVERIFY(project.recoveryPath_ == point && !project.recoveryFileSha256_.empty() && std::filesystem::exists(point));
+    role = QMessageBox::DestructiveRole;
+    QVERIFY(window.OpenEditorProjectPath(point)); QCOMPARE(asked, 2); QCOMPARE(Health(*project.objectDocuments_[0]).value_or(-1), 300);
+    QVERIFY(std::filesystem::exists(point) && project.restoredRecoveryPath_ == point);
+    QVERIFY2(save("back.w3x"), qPrintable(LastMapSaveDiagnostics(*project.diagnosticsModel_))); QVERIFY(!std::filesystem::exists(point));
 }
 
 void NativeWorkbenchTests::RecoveryWorkerSurvivesWindowDestruction() {

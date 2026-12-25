@@ -434,6 +434,7 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
         reportFailure(tr("地图保存未完成"), job.get());
         return false;
     }
+    if (EditsSaved()) DropRecoveryPoints();
     // 先登记章节来源迁移，再显示可能进入嵌套事件循环的保存提示。
     campaignModule_->NoteChapterSaved(sourceBeforeSave, saved->target);
     mapDataAction_->setEnabled(project_->mapDocument_ != nullptr);
