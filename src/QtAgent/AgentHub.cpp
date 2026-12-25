@@ -1135,6 +1135,8 @@ public:
 
     void StopForeground() {
         if (!foreground) return;
+        // 已经写下的都停在那里，本来急着发的也一样（压缩时写的引导）；按了停止以后再写的不受影响。
+        if (const auto waiting = prompts.find(ForegroundSession()); waiting != prompts.end()) waiting->Hold();
         foreground->controller->Stop();
         PruneQueue();
     }

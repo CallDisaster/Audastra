@@ -27,7 +27,7 @@ public:
     void Returned(const QString& id, bool endedWell);
     // 一轮结束：正常结束接着发下一条，被停下或失败时先停在这里。
     void RoundEnded(bool well) { paused_ = !well; }
-    // 换地图、关闭助手：什么都不自己发。
+    // 按了停止、换地图、关闭助手：现在等着的都不自己发。
     void Hold();
     // 现在该发的那条；没有时为空。引导还没有着落时谁都不发。
     [[nodiscard]] std::optional<WaitingPrompt> Next() const;
@@ -35,8 +35,8 @@ public:
     std::optional<WaitingPrompt> Take(const QString& id);
     // 没能开始：放回最前面，等作者决定。
     void PutBack(WaitingPrompt prompt);
-    // 接过另一份里的全部，排在后面。
-    void Adopt(PromptQueue other) { items_.append(std::move(other.items_)); }
+    // 接过另一份里的全部，排在后面；那一份停住了，这边也停住。
+    void Adopt(PromptQueue other) { items_.append(std::move(other.items_)); paused_ = paused_ || other.paused_; }
     [[nodiscard]] bool Empty() const { return items_.isEmpty(); }
     // 给窗口的 prompt_queue 事件。
     [[nodiscard]] QJsonObject Event(bool running) const;

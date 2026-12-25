@@ -265,6 +265,13 @@ void AgentPromptsTests::whatCouldNotStartStaysInFront() {
     queue.Adopt(std::move(written));
     QCOMPARE(Rows(queue), QStringLiteral("a b d c 停"));
     QCOMPARE(NextId(queue), QStringLiteral("d"));
+    // 那一份已经停住了：接过来以后也不自己发。
+    PromptQueue held, session;
+    held.Steer(Prompt(QStringLiteral("e")), false);
+    held.Hold();
+    session.Adopt(std::move(held));
+    QVERIFY(!session.Next());
+    QCOMPARE(Rows(session), QStringLiteral("e 停"));
 }
 
 QTEST_GUILESS_MAIN(AgentPromptsTests)

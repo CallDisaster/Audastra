@@ -262,6 +262,7 @@ private slots:
     void stoppingLeavesWaitingMessagesToTheAuthor();
     void crashedHelperLosesNoMessage();
     void messagesWrittenDuringCompactionWaitForItsEnd();
+    void stoppingACompactionHoldsWhatWasWritten();
     void queuedMessagesGoOutOneAfterAnother();
     void steeringAtTheStepLimitIsSentNext();
     void queuedMessagesBelongToTheirConversation();
@@ -1211,6 +1212,50 @@ void AgentHubTests::messagesWrittenDuringCompactionWaitForItsEnd() {
     QCOMPARE(Waiting(events), QString());
 }
 
+// 压缩时写的引导本来一空下来就发；按了停止就和排队的一样停在那里。按停止以后再写的，照旧接着发。
+void AgentHubTests::stoppingACompactionHoldsWhatWasWritten() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    AgentHub hub; Configure(hub, directory.path(), server.Url());
+    QSignalSpy events(&hub, &AgentHub::Event);
+    const auto answer = [&server](bool answers) {
+        server.holdOpen = !answers;
+        server.respond = [answers](const auto&, qsizetype) { return answers ? TextResponse(QStringLiteral("好的")) : QByteArray(); };
+    };
+    answer(true);
+    for (const auto& text : {QStringLiteral("第一句很长。").repeated(3000), QStringLiteral("第二句")}) {
+        hub.StartPrompt(text, kFixtureProvider, kFixtureModel);
+        QTRY_VERIFY_WITH_TIMEOUT(!hub.IsForegroundBusy() && server.Received(text), 15000);
+    }
+    // 压缩正在等模型写摘要。
+    const auto compact = [&] {
+        answer(false);
+        const auto before = server.bodies.size();
+        hub.CompactConversation(kFixtureProvider, kFixtureModel);
+        return QTest::qWaitFor([&] { return server.bodies.size() > before; }, 15000) && hub.IsForegroundBusy();
+    };
+    QVERIFY(compact());
+    hub.QueuePrompt(QStringLiteral("排队的"), kFixtureProvider, kFixtureModel);
+    hub.SteerPrompt(QStringLiteral("压缩时说的"), kFixtureProvider, kFixtureModel);
+    answer(true);
+    hub.StopForeground();
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsForegroundBusy(), 15000);
+    QTRY_COMPARE_WITH_TIMEOUT(Waiting(events), QStringLiteral("压缩时说的｜排队的｜停"), 5000);
+    QTest::qWait(400);
+    QVERIFY(!hub.IsForegroundBusy());
+    QVERIFY(!server.Received(QStringLiteral("压缩时说的")) && !server.Received(QStringLiteral("排队的")));
+
+    QVERIFY(compact());
+    answer(true);
+    hub.StopForeground();
+    QVERIFY(hub.IsForegroundBusy()); // 辅助进程还没有停下来
+    hub.SteerPrompt(QStringLiteral("停止以后说的"), kFixtureProvider, kFixtureModel);
+    QTRY_VERIFY_WITH_TIMEOUT(server.Received(QStringLiteral("排队的")) && !hub.IsForegroundBusy(), 20000);
+    const auto& next = server.bodies[server.bodies.size() - 3];
+    QVERIFY(BodyContains(next, QStringLiteral("停止以后说的")) && !BodyContains(next, QStringLiteral("压缩时说的")));
+    QCOMPARE(Waiting(events), QString()); // 这一句做完了，停在那里的也接着走
+}
+
 void AgentHubTests::queuedMessagesGoOutOneAfterAnother() {
     QTemporaryDir directory; QVERIFY(directory.isValid());
     SseFixture server; QVERIFY(server.Start());
@@ -1341,11 +1386,14 @@ void AgentHubTests::changingTheMapSendsNothing() {
 // 换了地图、旧的一轮还在收尾时写的话：归新地图，停下来就发；窗口一起换到新地图的会话。
 void AgentHubTests::messagesWrittenWhileTheOldMapWindsDownGoToTheNewOne_data() {
     QTest::addColumn<bool>("known");
-    QTest::newRow("new-map") << false;
-    QTest::newRow("map-with-a-conversation") << true;
+    QTest::addColumn<bool>("stopped");
+    QTest::newRow("new-map") << false << false;
+    QTest::newRow("map-with-a-conversation") << true << false;
+    QTest::newRow("stopped-meanwhile") << false << true;
 }
 void AgentHubTests::messagesWrittenWhileTheOldMapWindsDownGoToTheNewOne() {
     QFETCH(bool, known);
+    QFETCH(bool, stopped);
     QTemporaryDir directory; QVERIFY(directory.isValid());
     const QString history = directory.filePath(QStringLiteral("history"));
     QString there;
@@ -1372,8 +1420,16 @@ void AgentHubTests::messagesWrittenWhileTheOldMapWindsDownGoToTheNewOne() {
     hub.SteerPrompt(QStringLiteral("新图的第一件"), kFixtureProvider, kFixtureModel);
     QCOMPARE(Waiting(events), QStringLiteral("新图的第一件｜新图的第二件"));
     QCOMPARE(server.bodies.size(), qsizetype(1));
+    if (stopped) hub.StopForeground(); // 写完又按了停止：跟到新地图，但不自己发
     events.clear();
     calls[0](QJsonObject{{QStringLiteral("ok"), true}});
+    if (stopped) {
+        QTRY_VERIFY_WITH_TIMEOUT(!hub.IsForegroundBusy(), 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(Waiting(events), QStringLiteral("新图的第一件｜新图的第二件｜停"), 5000);
+        QTest::qWait(400);
+        QCOMPARE(server.bodies.size(), qsizetype(1));
+        return;
+    }
     QTRY_COMPARE_WITH_TIMEOUT(server.bodies.size(), qsizetype(3), 20000);
     QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 15000);
     QCOMPARE(Waiting(events), QString());
