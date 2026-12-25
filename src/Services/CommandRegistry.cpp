@@ -167,9 +167,10 @@ CommandQueryResult CommandRegistry::Query(std::string_view query, std::size_t of
     for (const auto& definition : commands) {
         std::int64_t score = 0;
         if (ranked) {
-            const auto text = Lower(definition->title + " " + definition->group + " " + definition->keywords);
-            if (!text) return InvalidQuery("命令检索文本小写转换失败");
-            const auto fuzzy = Score(*loweredQuery, *text);
+            const auto title = Lower(definition->title), text = Lower(definition->title + " " + definition->group + " " + definition->keywords);
+            if (!title || !text) return InvalidQuery("命令检索文本小写转换失败");
+            // 名字另外比一次：分组和关键词写得长短，不影响两个同样像的谁在前；一样时按登记顺序。
+            const auto fuzzy = std::max(Score(*loweredQuery, *title), Score(*loweredQuery, *text));
             if (!fuzzy) continue;
             score = *fuzzy;
             const auto found = std::find(recent.begin(), recent.end(), definition->id);

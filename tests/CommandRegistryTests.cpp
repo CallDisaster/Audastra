@@ -93,6 +93,13 @@ void PagingAndRecent() {
     Require(page.items[0].score == 60 && page.items[11].score == 16 && page.items[12].definition.id == ids[0], "recent boost or fallback order wrong");
     Require(registry.SetRecent({ids[1], ids[1], ids[0]}) && registry.Recent().size() == 2, "recent dedup failed");
     Require(!registry.SetRecent(ids) && registry.Recent().size() == 2, "invalid recent request changed state");
+    // 先登记的在前，和后面的关键词有多长无关。
+    CommandRegistry saving;
+    auto map = Definition("file.save.map", "保存地图"); map.group = "工程"; map.keywords = "把正在编辑的地图写回原来的文件 Ctrl+S";
+    auto project = Definition("file.save.project", "保存工程"); project.group = "工程";
+    Require(saving.Register(map) && saving.Register(project), "fixture register failed");
+    Require(saving.Search("保存").items[0].definition.id == "file.save.map", "keyword length decided the order of equal names");
+    Require(saving.Search("工程").items[0].definition.id == "file.save.project", "a match in the name lost to one in the group");
     Require(registry.Remove(ids[1]) && registry.Recent().size() == 1, "remove retained recent ID");
     auto mutation = Definition("mutation", "动态");
     mutation.availability = [&] { registry.Clear(); return CommandAvailability{}; };
