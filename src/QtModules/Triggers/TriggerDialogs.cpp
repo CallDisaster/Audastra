@@ -265,7 +265,7 @@ void UiDefinitionPickerDialog::RebuildList() {
         definitionModel_->appendRow(MakeDefinitionItem(definition));
     }
     if (definitionModel_->rowCount() == 0) {
-        details_->setHtml(tr("<h3>没有匹配项</h3><p>请调整搜索词或分类，或检查当前 UI 数据根是否安装了对应库。</p>"));
+        details_->setHtml(tr("<h3>没有匹配项</h3><p>换个搜索词或分类试试；要用 YDWE / KKWE 的函数，请先在“设置 → YDWE / 触发器定义目录…”中选择它们的目录。</p>"));
         return;
     }
     definitions_->setCurrentIndex(definitionModel_->index(0, 0));

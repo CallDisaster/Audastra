@@ -533,7 +533,7 @@ const War3Map::Trigger::EcaPresentation& TriggerEcaModel::Presentation(
         value.text = "<ECA 结构无效>";
     } else if (catalog_ == nullptr) {
         const auto& eca = document_->ecaNodes[nodeIndex];
-        value.text = "[未加载 UI Catalog] " + eca.name.text;
+        value.text = "[函数库没有读入] " + eca.name.text;
         value.rawFunctionName = eca.name.text;
     } else {
         if (presentationOptions_.objectNameResolver || presentationOptions_.referenceResolver || presentationOptions_.showRawValues) {

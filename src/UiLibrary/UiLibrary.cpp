@@ -106,7 +106,7 @@ Result<std::vector<PackageInfo>> DiscoverPackages(const std::filesystem::path& t
     const std::filesystem::path uiRoot = Trigger::UiCatalog::ResolveUiRoot(toolRoot);
     std::error_code error;
     if (!std::filesystem::is_directory(uiRoot, error)) {
-        return Result<std::vector<PackageInfo>>::Failure("UiLibrary", "UI_ROOT_MISSING", "UI 数据根不存在：" + IO::GenericPathUtf8(toolRoot));
+        return Result<std::vector<PackageInfo>>::Failure("UiLibrary", "UI_ROOT_MISSING", "函数库目录不存在：" + IO::GenericPathUtf8(toolRoot));
     }
 
     std::set<std::string> seen;

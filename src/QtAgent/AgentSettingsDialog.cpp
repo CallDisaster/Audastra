@@ -299,7 +299,7 @@ public:
         auto* form = new QFormLayout;
         form->setVerticalSpacing(14);
         transferGame = Edit(QStringLiteral("settingsTransferGameRoot"), QStringLiteral("Warcraft III 安装目录"));
-        transferUi = Edit(QStringLiteral("settingsTransferUiRoot"), QStringLiteral("YDWE 或 UI 数据根目录"));
+        transferUi = Edit(QStringLiteral("settingsTransferUiRoot"), QStringLiteral("YDWE / KKWE 安装目录"));
         transferFont = Text(QStringLiteral("默认（微软雅黑）"));
         transferFont->setObjectName(QStringLiteral("settingsTransferFont"));
         transferFont->setToolTip(QStringLiteral("可在“常规”页修改字体；未安装的字体名称会保留。"));
@@ -308,7 +308,7 @@ public:
         transferTheme->addItem(QStringLiteral("默认主题"), QString());
         for (const auto& id : UiKit::ThemeManager::ThemeIds()) transferTheme->addItem(UiKit::ThemeManager::ThemeLabel(id), id);
         form->addRow(QStringLiteral("游戏目录"), transferGame);
-        form->addRow(QStringLiteral("YDWE / UI 数据根"), transferUi);
+        form->addRow(QStringLiteral("YDWE / KKWE 目录"), transferUi);
         form->addRow(QStringLiteral("界面字体"), transferFont);
         form->addRow(QStringLiteral("主题"), transferTheme);
         layout->addLayout(form);

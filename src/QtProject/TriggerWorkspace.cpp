@@ -179,7 +179,7 @@ bool EditorProject::LoadTriggers(PreparedTriggerLoad* prepared) {
     WatchUiLibraries(); // 热重载：按本次扫描到的包重新挂监视
     watchTiming.Finish();
     if (!loadedCatalog.Succeeded()) {
-        return fail(tr("UI Catalog 加载失败；请查看诊断中的原始路径与层名称。"));
+        return fail(tr("触发器函数库读不出来，原因见错误列表。"));
     }
     // 目录先生效（与旧行为一致：WTG 解析失败时仍保留已载入的目录）。
     QtCommon::DiagnosticTimingScope installTiming("triggers-install-catalog");
@@ -192,7 +192,7 @@ bool EditorProject::LoadTriggers(PreparedTriggerLoad* prepared) {
         QtCommon::DiagnosticTimingScope iconTiming("triggers-icon-mappings");
         RefreshUiIconMappings();
         AddDiagnostic(tr("信息"), tr("游戏资源"), tr("ICON_MAPPING_SUMMARY"),
-            tr("已按当前 UI Catalog 动态合并图标映射：函数 %1 项 · 分类 %2 项。")
+            tr("触发器图标已按函数库对上：函数 %1 个，分类 %2 个。")
                 .arg(iconProvider_->FunctionCategoryCount())
                 .arg(iconProvider_->CategoryCount()));
     }
@@ -245,10 +245,10 @@ bool EditorProject::LoadTriggers(PreparedTriggerLoad* prepared) {
     const Trigger::TriggerInspection inspection = codec.Inspect(*triggerDocument_);
     inspectTiming.Finish();
     AddDiagnostic(tr("信息"), tr("触发器"), tr("WTG_WCT_OPENED"),
-        tr("WTG/WCT 已按当前动态 UI Catalog 打开：%1 个触发器、%2 个 ECA、%3 个参数；普通 GUI 节点可编辑。")
+        tr("触发器已读入：%1 个触发器，%2 个事件 / 条件 / 动作，%3 个参数。")
             .arg(inspection.triggerCount).arg(inspection.ecaCount).arg(inspection.argumentCount));
-    AddDiagnostic(tr("信息"), tr("UI Catalog"), tr("UI_CATALOG_LOADED"),
-        tr("已启用 %1 个层，解析 %2 个现有 TXT；未安装的可选层不会被硬编码补齐。")
+    AddDiagnostic(tr("信息"), tr("函数库"), tr("UI_CATALOG_LOADED"),
+        tr("触发器函数库已读入：启用 %1 个库，读了 %2 个定义文件。")
             .arg(uiCatalog_->Layers().size()).arg(uiCatalog_->Documents().size()));
     if (triggerUndoStack_ != nullptr) {
         triggerUndoStack_->clear();

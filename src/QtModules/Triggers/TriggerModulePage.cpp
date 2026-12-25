@@ -118,7 +118,7 @@ void TriggerModule::BuildPage() {
     libraries->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/layers")));
     libraries->setToolTip(tr("启用 / 排序函数库，查看本图用到的包与同名定义冲突"));
     bar.Add("libraries", libraries);
-    auto* selectUiRoot = new QPushButton(tr("UI 数据根"), commandBar);
+    auto* selectUiRoot = new QPushButton(tr("YDWE / KKWE 目录…"), commandBar);
     selectUiRoot->setObjectName("quietButton");
     selectUiRoot->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/folder-open")));
     bar.Add("uiRoot", selectUiRoot);

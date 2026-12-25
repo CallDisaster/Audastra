@@ -177,7 +177,7 @@ Result<EcaAppendReceipt> TriggerDocumentEditor::AppendRootEca(
     if (definition == nullptr) {
         return Result<EcaAppendReceipt>::Failure(
             "Trigger.Edit", "TRIGGER_UI_DEFINITION_MISSING",
-            "当前 UI Catalog 不存在所选函数：" + std::string(functionName));
+            "函数库里没有函数：" + std::string(functionName));
     }
     auto trigger = std::find_if(
         document.triggers.begin(), document.triggers.end(),
@@ -270,7 +270,7 @@ Result<EcaAppendReceipt> TriggerDocumentEditor::AppendArgumentCall(
         }
         return Result<EcaAppendReceipt>::Failure(
             "Trigger.Edit", "TRIGGER_CALL_NOT_CREATABLE",
-            "所选函数在当前 UI Catalog 中不存在：" + std::string(ToString(chosen)) + " " + std::string(functionName));
+            "函数库里没有函数：" + std::string(ToString(chosen)) + " " + std::string(functionName));
     }
     const auto returnType = Field(definition->Active(), "returns");
     if (chosen == UiDefinitionKind::Call && !expectedReturnType.empty() &&
@@ -1824,13 +1824,13 @@ TriggerDocumentEditor::PasteEcaSubtree(
         if (definition == nullptr) {
             return ResultT::Failure(
                 "Trigger", "eca-paste-unknown-definition",
-                "粘贴快照引用当前 UI Catalog 中不存在的原始函数 [" +
+                "要粘贴的内容用到函数库里没有的函数 [" +
                     node.name.text + "]。");
         }
         if (definition->ArgumentCount() != node.arguments.size()) {
             return ResultT::Failure(
                 "Trigger", "eca-paste-argument-count",
-                "粘贴快照的参数数量与当前 UI Catalog 不一致。");
+                "要粘贴的内容里，函数 [" + node.name.text + "] 的参数个数和函数库里的不一样。");
         }
     }
     if ((parentTriggerId == 0) == (parentEcaId == 0)) {

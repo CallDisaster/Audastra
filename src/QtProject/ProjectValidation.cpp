@@ -51,7 +51,7 @@ ValidationSummary EditorProject::ValidateDocuments() {
 
     if (triggerDocument_ == nullptr || uiCatalog_ == nullptr) {
         AddDiagnostic(tr("警告"), tr("验证"), tr("WTG_WCT_NOT_READY"),
-            tr("触发器尚未按匹配的动态 UI Catalog 打开；本次只验证物体数据。"));
+            tr("触发器还没有读出来，这次只检查物体数据。"));
         return summary;
     }
     summary.triggersValidated = true;
@@ -104,7 +104,7 @@ bool EditorProject::ExportCandidate(const std::filesystem::path& outputPath) {
     if (triggerDirty_) {
         if (triggerDocument_ == nullptr || uiCatalog_ == nullptr) {
             AddDiagnostic(tr("错误"), tr("导出"), tr("TRIGGER_DOCUMENT_NOT_READY"),
-                tr("触发器修改存在，但 WTG/WCT 或 UI Catalog 已失效。"));
+                tr("触发器改过，但它或函数库现在读不出来了，没有导出。"));
             rollback();
             return false;
         }

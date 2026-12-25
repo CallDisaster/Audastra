@@ -470,7 +470,7 @@ void TriggerModule::OpenUiLibraries() {
         return;
     }
     if (project_.uiLibraryPackages_.empty()) {
-        ShowStatus(tr("当前数据根没有可管理的函数库包；请先选择 UI 数据根并打开地图。"), 6000);
+        ShowStatus(tr("这里没有可以开关的函数库。请先在“设置 → YDWE / 触发器定义目录…”中选择 YDWE / KKWE 目录，再打开地图。"), 6000);
         return;
     }
     UiLibraryDialog dialog(project_, page_);

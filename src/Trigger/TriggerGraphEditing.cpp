@@ -710,7 +710,7 @@ struct Editor {
                             + std::string(ToString(*slot)) + " 种类填写。");
                 }
                 return Status::Failure("Trigger.Edit", "TRIGGER_CALL_NOT_CREATABLE",
-                    "所选函数在当前 UI Catalog 中不存在：" + std::string(ToString(chosen)) + " " + spec.call->function);
+                    "函数库里没有函数：" + std::string(ToString(chosen)) + " " + spec.call->function);
             }
             const auto returnType = UiField(definition->Active(), "returns");
             if (chosen == UiDefinitionKind::Call && !expected.empty()
@@ -837,7 +837,7 @@ struct Editor {
         const UiDefinition* definition = resolvedDefinition ? resolvedDefinition : catalog.Find(spec.kind, spec.function);
         if (definition == nullptr) {
             return Result<std::uint32_t>::Failure("Trigger.Edit", "TRIGGER_UI_DEFINITION_MISSING",
-                "当前 UI Catalog 不存在所选函数：" + spec.function);
+                "函数库里没有函数：" + spec.function);
         }
         std::int32_t ecaType = 0;
         switch (definition->kind) {
