@@ -1206,6 +1206,42 @@ void InventoryChangeTests() {
         "parallel user change preserved with original program");
 }
 
+// 旧文件夹里有文件开着，0.8.0 就是这样装不上的：旧版一点不动，说得出原因；没用上的新版本由下次启动清掉。
+void AbandonedStageTests() {
+    Fixture fixture;
+    Detail::NativeHandle open;
+    Detail::InstallerTestHooks hooks;
+    hooks.checkpoint = [&](std::string_view phase) {
+        if (phase == "before-old-rename") open = Detail::NativeHandle(CreateFileW((fixture.request.installDirectory / L"program.txt").c_str(),
+            GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr));
+        return Status::Ok();
+    };
+    const auto result = Detail::InstallUpdateWithHooks(fixture.request, fixture.signer.key, hooks);
+    Diagnostics(result, "open file inside the old folder");
+    Check(open.Valid() && result.Succeeded() && result.value->outcome == UpdateInstallOutcome::Abandoned
+        && result.value->reasonCode == "UPDATE_DIRECTORY_RENAME_FAILED" && result.value->reason.find("占用") != std::string::npos,
+        "a file kept open inside the old folder refuses the switch and says that the folder is in use");
+    if (!result.Succeeded()) return;
+    open = Detail::NativeHandle{};
+    Check(fixture.Unchanged(), "refused switch keeps the exact old tree");
+    auto stage = result.value->transactionDirectory;
+    stage.replace_extension(L".next");
+    Check(std::filesystem::is_directory(stage), "unused new version is still there right after the refusal");
+    // 里面多了东西就整个留着。清单不列 Map，删除前的核对照样看得到它。
+    for (const std::filesystem::path late : {L"late-author-file.txt", L"Map/作者的地图.w3x"}) {
+        Write(stage / late, "unknown stage addition");
+        const auto kept = CleanupUpdateBackups(fixture.request.installDirectory, fixture.signer.key);
+        Check(kept.Succeeded() && kept.value->retainedUnknown == 1 && std::filesystem::exists(stage / late)
+            && std::filesystem::exists(stage / L"program.txt"), "unused new version with something unknown in it is retained as a whole");
+        std::filesystem::remove_all(stage / *late.begin());
+    }
+    const auto cleaned = CleanupUpdateBackups(fixture.request.installDirectory, fixture.signer.key);
+    Diagnostics(cleaned, "abandoned stage cleanup");
+    Check(cleaned.Succeeded() && cleaned.value->retainedUnknown == 0 && !std::filesystem::exists(stage)
+        && std::filesystem::exists(result.value->transactionDirectory) && fixture.Unchanged(),
+        "next startup removes only the unchanged unused new version");
+}
+
 std::filesystem::path ZonePath(const std::filesystem::path& path) {
     return std::filesystem::path(path.native() + Detail::kZoneIdentifierSuffix);
 }
@@ -1595,6 +1631,7 @@ int wmain(int argc, wchar_t** argv) {
         suite("rename-recovery", RenameAndRecoveryTests); suite("map-folder", MapFolderTests);
         suite("rollback-terminal", RollbackTerminalBoundaryTests); suite("between-rollback-renames", BetweenRollbackRenamesTests);
         suite("old-restart-guards", OldRestartGuardsTests); suite("inventory-change", InventoryChangeTests);
+        suite("abandoned-stage", AbandonedStageTests);
         suite("origin-inventory-copy", OriginInventoryCopyTests); suite("origin-commit-rollback", OriginCommitRollbackTests);
         suite("origin-metadata-budget", OriginMetadataBudgetTests); suite("origin-mutation-cleanup", OriginMutationAndCleanupTests);
         suite("health-failure", HealthFailureTests); suite("parent-wait", ParentWaitTests);

@@ -65,6 +65,17 @@ R Restored(InstallJournal& journal, const VerifiedUpdateManifest* baseline, cons
     return R::Success(std::move(receipt));
 }
 
+// 没装成的那次留下的新版本有几百兆，旧文件夹没有动过，它就没用了。只删更新程序自己建的那个文件夹：身份和内容都要和当时记下的一样；
+// 正被占用、里面多了东西的留着。返回是否已经没有它了。
+bool DiscardStage(const InstallJournal& journal, const BackupCleanupTestHooks& hooks) {
+    const auto id = MaybeRoot(journal.next);
+    if (!id.Succeeded()) return false;
+    if (!*id.value) return true;
+    const auto inventory = InspectUpdateTree(journal.next);
+    return **id.value == journal.nextId && inventory.Succeeded() && inventory.value->sha256 == journal.stagedInventory
+        && DeleteOwnedTree(journal.next, *inventory.value, journal.nextId, hooks).rootRemoved;
+}
+
 } // namespace
 
 Result<UpdateInstallReceipt> RollbackJournal(InstallJournal& journal,
@@ -357,9 +368,11 @@ Result<UpdateBackupCleanupReceipt> Detail::CleanupUpdateBackupsWithHooks(const s
             auto journal = Detail::ReadJournal(entry.path());
             if (!journal.Succeeded()) { ++receipt.retainedUnknown; continue; }
             if (!SameInstall(journal.value->install, *normalized.value)) continue;
-            if (journal.value->phase != "committed" || !journal.value->committedTime100ns) { ++receipt.retainedUnknown; continue; }
+            const bool abandoned = journal.value->phase == "abandoned";
+            if (!abandoned && (journal.value->phase != "committed" || !journal.value->committedTime100ns)) { ++receipt.retainedUnknown; continue; }
             const auto target = JournalTarget(*journal.value, key);
             if (!target.Succeeded()) { ++receipt.retainedUnknown; continue; }
+            if (abandoned) { if (!Detail::DiscardStage(*journal.value, hooks)) ++receipt.retainedUnknown; continue; }
             if (GetFileAttributesW(journal.value->backup.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
             const auto id = Detail::ReadRootIdentity(journal.value->backup);
             const auto inventory = Detail::InspectUpdateTree(journal.value->backup);

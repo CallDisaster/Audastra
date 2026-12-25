@@ -19,6 +19,11 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
+# 0.7.2 和 0.8.0 自己的更新程序装不上任何新版本，更早的开着系统代理会下载停住。让它们一点更新就知道要下载完整包，别白下一遍再报错。
+if ([version]($MinimumDirectUpgrade -replace '-.*$', '') -lt [version]'0.8.1') {
+    throw "MinimumDirectUpgrade 不能低于 0.8.1，现在是 $MinimumDirectUpgrade。"
+}
+
 $portable = (Resolve-Path -LiteralPath $PortableDirectory).Path
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $output) { throw "输出目录已存在：$output" }

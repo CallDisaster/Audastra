@@ -27,7 +27,7 @@ PlanResult BuildUpdateInstallPlan(const VerifiedUpdateManifest& target, const Ve
         auto check = CheckUpdate(target, currentVersion, UpdateChannel::Beta);
         if (!check.Succeeded()) return {std::nullopt, std::move(check.diagnostics)};
         if (!check.value->updateAvailable) return Failure("UPDATE_NOT_NEWER", "离线更新不允许安装相同或更低优先级的版本。", installDirectory);
-        if (!check.value->directlyUpgradeable) return Failure("UPDATE_MINIMUM_VERSION", "当前版本低于签名清单的最低直接升级版本。", installDirectory);
+        if (!check.value->directlyUpgradeable) return Failure("UPDATE_MINIMUM_VERSION", check.value->reason, installDirectory);
         if (baseline && (baseline->TrustedKeySha256() != target.TrustedKeySha256()
             || baseline->Manifest().version != currentVersion)) return Failure("UPDATE_BASELINE_IDENTITY_MISMATCH",
                 "旧程序清单必须对应当前精确版本并由相同可信发布公钥验证。", installDirectory);

@@ -173,7 +173,7 @@ Result<UpdateCheckResult> CheckUpdate(const VerifiedUpdateManifest& verified, st
     } else {
         result.updateAvailable = true;
         result.directlyUpgradeable = CompareSemanticVersions(*current.value, *minimum.value) >= 0;
-        result.reason = result.directlyUpgradeable ? "有可直接升级的新版本。" : "有新版本，但当前版本低于最低直接升级版本。";
+        result.reason = result.directlyUpgradeable ? "有可直接升级的新版本。" : "这一版太旧，不能直接更新到新版本。请到发布页下载完整包，解压到新文件夹再启动，设置会照旧。";
     }
     return Result<UpdateCheckResult>::Success(std::move(result));
 }

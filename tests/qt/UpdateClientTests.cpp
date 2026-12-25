@@ -16,6 +16,8 @@
 #include <QtEndian>
 #include <QtTest>
 
+#include <algorithm>
+
 using namespace War3Map::QtUpdate;
 using namespace UpdateFixtures;
 
@@ -242,6 +244,10 @@ void UpdateClientTests::SignatureAndPackageFailuresNeverPrepareInstallation() {
     QVERIFY(client.Download()); QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Failed, 5000);
     QCOMPARE(client.Status().errorCode, code); QCOMPARE(ready.count(), 0); QVERIFY(!client.Prepared());
     QCOMPARE(QDir(directory.filePath("downloads")).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size(), 0);
+    if (mutation == "minimum") { // 太旧的版本不下载更新包，直接说去哪里拿
+        QVERIFY2(client.Status().message.contains(QStringLiteral("发布页")), qPrintable(client.Status().message));
+        QVERIFY(std::none_of(server.requests.begin(), server.requests.end(), [](const QByteArray& request) { return request.contains("/assets/fixture.zip"); }));
+    }
 }
 
 void UpdateClientTests::CancellingARealPartialDownloadRemovesItsOwnedTemporaryFiles() {

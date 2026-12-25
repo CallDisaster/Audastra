@@ -47,8 +47,8 @@ int Errors(const Result<T>& result) {
     for (const auto& diagnostic : result.diagnostics) diagnostics.push_back({{"code", diagnostic.code}, {"message", diagnostic.message}});
     std::cout << Json{{"installed", false}, {"diagnostics", std::move(diagnostics)}}.dump() << '\n';
     std::string message;
-    for (const auto& diagnostic : result.diagnostics) message += diagnostic.code + ": " + diagnostic.message + "\n";
-    ShowFailure(message + "\n请保留更新回执。若当前目录不可写，可将程序移到可写目录，或由你选择以管理员身份运行更新程序。", true);
+    for (const auto& diagnostic : result.diagnostics) message += diagnostic.message + "（" + diagnostic.code + "）\n";
+    ShowFailure("新版本没装上。\n\n" + message + "\n程序放在写不了的地方时（比如 Program Files），先把整个文件夹挪到别处再更新。", true);
     return 1;
 }
 int Emit(const Result<UpdateInstallReceipt>& result) {
@@ -66,11 +66,11 @@ int Emit(const Result<UpdateInstallReceipt>& result) {
         {"child", std::move(child)}, {"health_verified", receipt.healthVerified}, {"user_files_preserved", receipt.userFilesPreserved},
         {"old_version_restarted", receipt.oldVersionRestarted}, {"reason_code", receipt.reasonCode}, {"reason", receipt.reason}}.dump() << '\n';
     if (receipt.outcome != UpdateInstallOutcome::Committed) {
-        const auto state = receipt.outcome == UpdateInstallOutcome::RolledBack ? "旧版本已恢复。"
-            : receipt.outcome == UpdateInstallOutcome::RollbackPending ? "新版本进程尚未自然退出，或恢复条件仍不齐。请保留事务目录，之后重新恢复。"
-            : "安装未完成。";
-        ShowFailure(std::string(state) + "\n" + receipt.reasonCode + ": " + receipt.reason
-            + "\n\n回执：" + IO::PathUtf8(receipt.transactionDirectory / L"journal.json"), true);
+        const auto state = receipt.outcome == UpdateInstallOutcome::RolledBack ? "新版本没装成，已经换回原来的版本。"
+            : receipt.outcome == UpdateInstallOutcome::RollbackPending ? "新版本没装成，原来的版本也还没换回来。以 .audastra-update- 开头的文件夹里有原来的版本，先别删。"
+            : "新版本没装上。原来的版本没有动过，可以照常用。";
+        ShowFailure(std::string(state) + "\n\n" + receipt.reason + "\n\n代码：" + receipt.reasonCode
+            + "\n回执：" + IO::PathUtf8(receipt.transactionDirectory / L"journal.json"), true);
     }
     return receipt.outcome == UpdateInstallOutcome::Committed ? 0 : receipt.outcome == UpdateInstallOutcome::RollbackPending ? 2 : 1;
 }

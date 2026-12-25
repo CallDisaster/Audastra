@@ -366,6 +366,15 @@ Status WriteNewFile(const std::filesystem::path& file, std::span<const std::byte
     return Status::Ok();
 }
 
+namespace {
+Status RenameFailure(DWORD error) {
+    const bool busy = error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION;
+    return Failure("UPDATE_DIRECTORY_RENAME_FAILED", (busy
+        ? "安装文件夹正被别的程序占用，或者没有修改它的权限。请关掉从这个文件夹启动的程序，还有开着它的资源管理器和命令行窗口，再更新一次（Windows 错误 "
+        : "安装文件夹改不了名字，没法换成新版本（Windows 错误 ") + std::to_string(error) + "）。");
+}
+} // namespace
+
 Status RenameOwnedRoot(const std::filesystem::path& from, const std::filesystem::path& to, const RootIdentity& expected) {
     auto source = NormalizeLocalPath(from, true), destination = NormalizeLocalPath(to, true);
     if (!source.Succeeded()) return {std::move(source.diagnostics)};
@@ -378,11 +387,7 @@ Status RenameOwnedRoot(const std::filesystem::path& from, const std::filesystem:
         return Failure("UPDATE_RENAME_DESTINATION_EXISTS", "更新目录切换目标已存在或身份未知，拒绝覆盖。");
     NativeHandle handle(CreateFileW(source.value->c_str(), DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-    if (!handle.Valid()) {
-        const auto error = GetLastError();
-        return Failure("UPDATE_DIRECTORY_RENAME_FAILED", "目录被占用或权限不足，无法改名（Windows 错误 "
-            + std::to_string(error) + "）；未结束任何进程。");
-    }
+    if (!handle.Valid()) return RenameFailure(GetLastError());
     const auto checked = CheckOpenedPath(handle.Get(), *source.value, true);
     if (!checked.Succeeded()) return checked;
     const auto identity = RootFromHandle(handle.Get());
@@ -399,9 +404,7 @@ Status RenameOwnedRoot(const std::filesystem::path& from, const std::filesystem:
     for (DWORD attempt = 1, wait = 25;; ++attempt, wait = std::min<DWORD>(wait * 2, 400)) {
         if (SetFileInformationByHandle(handle.Get(), FileRenameInfo, rename, static_cast<DWORD>(buffer.size()))) break;
         const auto error = GetLastError();
-        if (attempt >= 8 || (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION))
-            return Failure("UPDATE_DIRECTORY_RENAME_FAILED", "同卷目录改名失败（Windows 错误 "
-                + std::to_string(error) + "）；保留已有目录以便恢复。");
+        if (attempt >= 8 || (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION)) return RenameFailure(error);
         Sleep(wait);
     }
     return CheckOpenedPath(handle.Get(), *destination.value, true);
