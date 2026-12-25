@@ -510,6 +510,16 @@ add_test(NAME qt-object-fields COMMAND war3-map-object-field-tests)
 set_tests_properties(qt-object-fields PROPERTIES TIMEOUT 60
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
+# 用工具灌进来的字：真窗口，走 Qt 真正处理按键的路。
+qt_add_executable(war3-map-injected-text-tests InjectedTextTests.cpp)
+target_link_libraries(war3-map-injected-text-tests PRIVATE War3MapEditor::QtUiKit Qt6::Test)
+target_compile_definitions(war3-map-injected-text-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_options(war3-map-injected-text-tests PRIVATE /W4 /permissive- /utf-8)
+war3map_deploy_qt_runtime(war3-map-injected-text-tests)
+add_test(NAME qt-injected-text COMMAND war3-map-injected-text-tests)
+set_tests_properties(qt-injected-text PROPERTIES TIMEOUT 45
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
 # 界面组件库：令牌主题样式表、SVG 图标按状态着色、字体加载回退。
 qt_add_executable(war3-map-uikit-tests UiKitTests.cpp)
 target_link_libraries(war3-map-uikit-tests PRIVATE War3MapEditor::QtUiKit Qt6::Test)
