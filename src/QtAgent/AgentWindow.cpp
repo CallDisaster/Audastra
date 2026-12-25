@@ -359,6 +359,7 @@ struct AgentWindow::Private {
     QToolButton* newConversation = nullptr;
     QAction* followAction = nullptr;
     std::array<QAction*, 3> modeActions{};
+    QToolButton* presentation = nullptr;
     UiKit::PopoverSurface* sessionsPopover = nullptr;
     QListWidget* sessionList = nullptr;
     QPushButton* renameSession = nullptr;
@@ -766,11 +767,10 @@ void AgentWindow::Private::BuildHeader(QVBoxLayout* centerLayout) {
     QObject::connect(newConversation, &QToolButton::clicked, q, &AgentWindow::NewConversationRequested);
     headerLayout->addWidget(newConversation);
 
-    auto* presentation = new QToolButton(header);
+    presentation = new QToolButton(header); // 图标随现在的位置变，见 SetPresentationMode
     presentation->setObjectName(QStringLiteral("agentPresentation"));
-    presentation->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/square")));
     presentation->setIconSize(QSize(15, 15));
-    presentation->setToolTip(QStringLiteral("显示位置"));
+    presentation->setToolTip(QStringLiteral("显示位置：整页、侧栏或独立窗口"));
     presentation->setAccessibleName(QStringLiteral("显示位置"));
     presentation->setPopupMode(QToolButton::InstantPopup);
     auto* menu = new QMenu(presentation);
@@ -3092,6 +3092,8 @@ void AgentWindow::SetPresentationMode(PresentationMode mode) {
     d_->modeActions[0]->setChecked(mode == PresentationMode::Page);
     d_->modeActions[1]->setChecked(mode == PresentationMode::Sidebar);
     d_->modeActions[2]->setChecked(mode == PresentationMode::Detached);
+    d_->presentation->setIcon(UiKit::SvgIcon(mode == PresentationMode::Page ? QStringLiteral("lucide/maximize-2")
+        : mode == PresentationMode::Sidebar ? QStringLiteral("lucide/panel-right") : QStringLiteral("lucide/app-window")));
     d_->UpdateGeometry();
 }
 AgentWindow::PresentationMode AgentWindow::Mode() const noexcept { return d_->mode; }

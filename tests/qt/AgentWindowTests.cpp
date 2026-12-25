@@ -1010,6 +1010,15 @@ void AgentWindowTests::presentationRequestsPreserveConversationAndParent() {
     QCOMPARE(requests.at(1).at(0).value<AgentWindow::PresentationMode>(), AgentWindow::PresentationMode::Sidebar);
     QCOMPARE(requests.at(2).at(0).value<AgentWindow::PresentationMode>(), AgentWindow::PresentationMode::Detached);
     QCOMPARE(window.Mode(), AgentWindow::PresentationMode::Detached);
+    // 标题栏的按钮画着现在的位置；光看提示就知道能单独开窗口。
+    QVERIFY(placement->toolTip().contains(QStringLiteral("独立窗口")));
+    const auto drawn = [placement] { return placement->icon().pixmap(placement->iconSize()).toImage(); };
+    const auto detached = drawn();
+    window.SetPresentationMode(AgentWindow::PresentationMode::Page);
+    const auto page = drawn();
+    window.SetPresentationMode(AgentWindow::PresentationMode::Sidebar);
+    const auto sidebar = drawn();
+    QVERIFY(!page.isNull() && detached != page && page != sidebar && sidebar != detached);
     window.SetBusy(true);
     for (auto mode : {AgentWindow::PresentationMode::Page, AgentWindow::PresentationMode::Sidebar}) {
         window.SetPresentationMode(mode);
