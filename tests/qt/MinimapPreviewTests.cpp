@@ -556,9 +556,19 @@ void MinimapPreviewTests::OwnedImportUsesFrozenPayloadAndRejectsDiskSource() try
     auto* state = view.findChild<QLabel*>("worldMinimapState");
     QTRY_COMPARE_WITH_TIMEOUT(state->text(), QString("当前不可用"), 15000);
     QVERIFY(view.property("rgbaSha256").toString().isEmpty());
+    // 等保存的图片不算出错。
+    const auto last = project.diagnosticsModel_->index(project.diagnosticsModel_->rowCount() - 1, 0);
+    QCOMPARE(last.data(Qt::DisplayRole).toString(), QString::fromUtf8("警告"));
     project.pendingImports_.front().ownedPayload = owner;
     project.pendingImports_.front().diskPath.clear();
     project.ImportsChanged();
+    QTRY_COMPARE_WITH_TIMEOUT(view.property("rgbaSha256"), imported, 15000);
+    // 声音画不到小地图上，还没准备好也不挡。
+    payloads = {{"Fixture/Wind.mp3", owner}};
+    QVERIFY(project.AddImportPayloads(payloads, true, "原创声音").isEmpty());
+    project.pendingImports_.back().ownedPayload.reset();
+    project.pendingImports_.back().diskPath = QString::fromStdWString((fixture.root / "never-open.mp3").wstring());
+    view.setProperty("rgbaSha256", QVariant()); project.ObjectCatalogChanged();
     QTRY_COMPARE_WITH_TIMEOUT(view.property("rgbaSha256"), imported, 15000);
 } catch (const std::exception& error) {
     QFAIL(error.what());

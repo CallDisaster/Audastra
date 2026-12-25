@@ -11,6 +11,15 @@
 #include <algorithm>
 
 namespace War3Map::QtProject {
+namespace {
+// 声音、模型、脚本画不到小地图上，不用等它们，也不占取用上限。
+bool MayShowOnMinimap(const QString& path) {
+    using Use = EditorProject::ImportUse;
+    const auto use = EditorProject::ClassifyImport(path);
+    return use == Use::Texture || use == Use::Other;
+}
+} // namespace
+
 ProjectMinimapPreview::ProjectMinimapPreview(EditorProject& project, QObject* parent)
     : QObject(parent), project_(project) {
     debounce_.setSingleShot(true);
@@ -92,9 +101,9 @@ void ProjectMinimapPreview::Start() {
         debounce_.start();
         return;
     }
-    const auto failure = [this](std::string code, std::string message) {
+    const auto failure = [this](std::string code, std::string message, DiagnosticSeverity severity = DiagnosticSeverity::Error) {
         result_ = std::make_shared<Result<Services::MinimapPreview>>(
-            Result<Services::MinimapPreview>::Failure("Minimap.Preview", std::move(code), std::move(message)));
+            Result<Services::MinimapPreview>{{}, {{severity, "Minimap.Preview", std::move(code), std::move(message)}}});
         pending_ = false;
         timing_.reset();
         project_.AddDiagnostics(result_->diagnostics);
@@ -132,20 +141,21 @@ void ProjectMinimapPreview::Start() {
         QtCommon::DiagnosticTimingScope freezeTiming("minimap-freeze");
         constexpr std::size_t maximumOverlayBytes = 128U * 1024U * 1024U;
         std::size_t overlayBytes = 0;
-        if (!project_.assetEdits_.empty()) {
-            failure("MINIMAP_CURRENT_PENDING_ASSETS", "资源路径修改尚未冻结。");
+        // 图片还没保存时这里读不到它：不算出错，写明等保存；“已保存”那一页照常能看。
+        const auto waiting = [&failure](std::string why) {
+            failure("MINIMAP_CURRENT_PENDING_ASSETS", why + "还没保存，当前小地图先不画，保存地图后就有了。", DiagnosticSeverity::Warning);
+        };
+        if (std::any_of(project_.assetEdits_.begin(), project_.assetEdits_.end(),
+                [](const auto& edit) { return MayShowOnMinimap(edit.from) || MayShowOnMinimap(edit.to); })) {
+            waiting("资源的改名或删除");
             return;
         }
         const auto scopes = project_.editRevision_.Current();
         for (std::size_t index = 0; index < project_.pendingImports_.size(); ++index) {
             const auto& entry = project_.pendingImports_[index];
-            if (entry.archivePath.endsWith(".ai", Qt::CaseInsensitive) ||
-                entry.diskPath.endsWith(".ai", Qt::CaseInsensitive)) {
-                failure("MINIMAP_CURRENT_PENDING_ASSETS", "引导资源不能作为小地图覆盖。");
-                return;
-            }
+            if (!MayShowOnMinimap(entry.archivePath) || entry.diskPath.endsWith(".ai", Qt::CaseInsensitive)) continue;
             if (!entry.ownedPayload) {
-                failure("MINIMAP_CURRENT_PENDING_ASSETS", "磁盘导入尚未冻结。");
+                waiting("导入的图片");
                 return;
             }
             const auto expected = scopes.find("imports/" + std::to_string(index));
@@ -158,7 +168,7 @@ void ProjectMinimapPreview::Start() {
                 ReadFrozenPendingImport(entry, std::string_view(expected->second).substr(expected->second.size() - 64));
             if (!bytes.Succeeded()) {
                 project_.AddDiagnostics(bytes.diagnostics);
-                failure("MINIMAP_CURRENT_PENDING_ASSETS", "资源覆盖身份已变化。");
+                waiting("刚换过的图片");
                 return;
             }
             overlayBytes += bytes.value->size();
