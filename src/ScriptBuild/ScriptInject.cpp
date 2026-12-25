@@ -5,6 +5,7 @@
 #include "War3MapCore/Hash.h"
 #include "../Jass/JassLexer.h"
 #include "../Jass/JassCheckBudget.h"
+#include "InjectionNames.h"
 
 #include <algorithm>
 #include <fstream>
@@ -92,11 +93,9 @@ std::string InjectCode(std::string script, const InjectTable& table, std::vector
     std::set<std::filesystem::path> files;
     // 使用共用 JASS/vJass 词法器跳过注释、字符串和 rawcode，按完整标识符匹配。
     // MHDebug_EnableLeakMonitor 等较长名称不能触发另一套 LeakMonitor 库。
-    std::unordered_set<std::string_view> identifiers;
+    auto identifiers = Detail::InjectionNames(Jass::detail::LexJass(script, {.blockComments = true}),
+        [](const auto& token) { return token.kind == Jass::detail::TokenKind::Identifier; });
     identifiers.insert(requiredIdentifiers.begin(), requiredIdentifiers.end());
-    for (const auto& token : Jass::detail::LexJass(script, {.blockComments = true})) {
-        if (token.kind == Jass::detail::TokenKind::Identifier) identifiers.insert(token.text);
-    }
     for (const auto& entry : table.entries) {
         if (files.contains(entry.file)) continue;
         if (identifiers.contains(entry.functionName)) files.insert(entry.file);
@@ -139,12 +138,11 @@ Result<std::string> InjectOwnedCode(std::string_view script, const ScriptInjecti
     if (!tokens.Succeeded() || !tokens.value) return Output::Failure("Script.Inject",
         "CODE_CHECK_INJECTION_BUDGET", "作者正文注入词法检查未能完成。");
     budget.ConsumeTokens(tokens.value->size());
-    std::unordered_set<std::string_view> identifiers;
     std::size_t visits = 0;
-    for (const auto& token : *tokens.value) {
+    const auto identifiers = Detail::InjectionNames(*tokens.value, [&](const auto& token) {
         budget.PollOccasionally(++visits);
-        if (token.kind == Jass::detail::TokenKind::Identifier) identifiers.insert(token.text);
-    }
+        return token.kind == Jass::detail::TokenKind::Identifier;
+    });
     if (auto missing = CheckMissingInjectionLibraries(sources, identifiers); !missing.Succeeded())
         return Output{{}, std::move(missing.diagnostics)};
     std::map<std::filesystem::path, const ScriptInjectionSourceFile*> files;

@@ -317,6 +317,20 @@ void TestInject(const std::filesystem::path& root) {
         lexicalTable, diagnostics, &injected);
     Require(injected.size() == 2 && multiple.find("library LeakMonitor requires XGJAPI") != std::string::npos
         && multiple.find("library Bar") != std::string::npos, "multiple identifiers inject each referenced file once");
+    // 去泄漏的库把 PolledWait 改名成 YDWEPolledWaitNull，配置里只写原名：脚本直接调用改过的名字也要插进来，自己定义了的不插。
+    WriteText(jass / "AntiBJLeak" / "PolledWait.cfg", "PolledWait\r\n");
+    WriteText(jass / "AntiBJLeak" / "PolledWait.j", "library YDWEPolledWaitNull\r\nendlibrary");
+    const auto renamedTable = ScanInjectTable({jass}, true, diagnostics);
+    const auto selects = [&](const std::string& source) {
+        injected.clear();
+        const auto output = InjectCode(source, renamedTable, diagnostics, &injected);
+        Require(injected.empty() ? output == source : injected == std::vector{jass / "AntiBJLeak" / "PolledWait.j"}, "only the renamed library: " + source);
+        return !injected.empty();
+    };
+    Require(selects("call PolledWait(1.0)\n") && selects("call YDWEPolledWaitNull(1.0)\n"), "the original and the renamed function use the same library");
+    Require(!selects("function YDWEPolledWaitNull takes real r returns nothing\nendfunction\ncall YDWEPolledWaitNull(1.0)\n"),
+        "a script which brings the renamed function along does not get it twice");
+    Require(!selects("call YDWEPolledWait(1.0)\ncall MyPolledWaitNull()\ncall YDWEMyPolledWaitNull()\n// YDWEPolledWaitNull\n"), "other names stay other names");
     Require(diagnostics.empty(), "inject reported unexpected diagnostics");
 }
 
@@ -1115,6 +1129,10 @@ void TestFrameworkPlugins(const std::filesystem::path& root) {
         "a longer name the library does not contain does not select it");
     Require(!injects("// FamilyCallLong\nfunction main takes nothing returns nothing\nendfunction\n"),
         "a name inside a comment does not select the library");
+    // 去泄漏的库改过名的函数，按原名查；脚本自己带着定义的不插。
+    Require(injects("function main takes nothing returns nothing\ncall YDWEFamilyCallNull()\nendfunction\n"), "a renamed function finds the library of the original");
+    Require(!injects("function YDWEFamilyCallNull takes nothing returns nothing\nendfunction\n"
+        "function main takes nothing returns nothing\ncall YDWEFamilyCallNull()\nendfunction\n"), "a renamed function which the script defines");
     ToolchainOptions options; options.toolRoot = tool; options.uiRoot = ui;
     options.actualVersionMacro = 127; options.layout = std::make_shared<const ScriptToolchainLayout>(*layout.value);
     options.frameworkInputs = std::make_shared<const ScriptFrameworkInputs>(*captured.value); options.scriptInjection = false;

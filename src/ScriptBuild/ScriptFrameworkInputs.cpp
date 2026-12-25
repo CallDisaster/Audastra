@@ -1,6 +1,7 @@
 #include "War3MapCore/Script/ScriptFrameworkInputs.h"
 #include "War3MapCore/Script/ScriptUserSourceRequest.h"
 
+#include "InjectionNames.h"
 #include "ScriptSourceBinding.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Jass/ByteLexical.h"
@@ -529,10 +530,8 @@ Result<std::string> InjectScriptFramework(std::string_view script, const ScriptF
     if (!mainView.Succeeded()) return {{}, std::move(mainView.diagnostics)};
     auto tokens = Jass::detail::LexPp(mainView.value->text, Text::SourceEncoding::Utf8);
     if (!tokens.Succeeded()) return {{}, std::move(tokens.diagnostics)};
-    std::unordered_set<std::string_view> identifiers;
+    auto identifiers = Detail::InjectionNames(*tokens.value, [](const auto& token) { return token.kind == Jass::detail::PpKind::Identifier; });
     identifiers.insert(requiredIdentifiers.begin(), requiredIdentifiers.end());
-    for (const auto& token : *tokens.value)
-        if (token.kind == Jass::detail::PpKind::Identifier) identifiers.insert(token.text);
     if (auto missing = CheckMissingInjectionLibraries(inputs.injection, identifiers); !missing.Succeeded())
         return {{}, std::move(missing.diagnostics)};
     std::set<std::size_t> files;
