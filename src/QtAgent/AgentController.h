@@ -94,6 +94,8 @@ public slots:
     void SwitchConversation(QString sessionId);
     void RenameConversation(QString sessionId, QString title);
     void ArchiveConversation(QString sessionId);
+    // 放进回收站。
+    void DeleteConversation(QString sessionId);
 
 signals:
     void Event(const QJsonObject& event);

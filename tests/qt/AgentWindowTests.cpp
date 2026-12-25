@@ -6,6 +6,7 @@
 #include "ShimmerLabel.h"
 #include "ComposerWidgets.h"
 #include "PromptAttachments.h"
+#include "RecycledFiles.h"
 #include "Fonts/FontLoader.h"
 #include "Theme/ThemeManager.h"
 #include "Widgets/ElidedLabel.h"
@@ -33,6 +34,7 @@
 #include <QPlainTextEdit>
 #include <QListWidget>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -55,6 +57,7 @@
 #include <QtTest>
 
 #include <cmath>
+#include <functional>
 #include <limits>
 
 using namespace War3Map::Agent;
@@ -145,6 +148,8 @@ private slots:
     void crowdedMapStillListsTheLatestConversations();
     void conversationListOnlyRereadsWhatChanged();
     void legacyHistoryMigrationIsReadOnlyAndDoesNotResurrectArchive();
+    void deletedConversationsGoToTheRecycleBin();
+    void deletingAConversationAsksFirst();
     void controllerRestoresSelectedConversationsWithoutNetwork();
     void contextPopoverUsesActualUsageAndKeyboard();
     void connectorRowsShowOnlyReportedServiceState();
@@ -1556,6 +1561,77 @@ void AgentWindowTests::legacyHistoryMigrationIsReadOnlyAndDoesNotResurrectArchiv
     QVERIFY(store.MigrateLegacy(QStringLiteral("legacy-map"), &error));
     QVERIFY(store.List(QStringLiteral("legacy-map"), &error).isEmpty());
     QVERIFY(source.open(QIODevice::ReadOnly)); QCOMPARE(source.readAll(), bytes);
+}
+
+// 删掉的会话整份进回收站；从旧版文件迁移来的连原文件一起，再打开地图不会又冒出来。
+void AgentWindowTests::deletedConversationsGoToTheRecycleBin() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const AgentSessionStore store(directory.path());
+    const QString map = QStringLiteral("map-a");
+    auto kept = store.Create(map); QVERIFY(kept);
+    auto gone = store.Create(map); QVERIFY(gone);
+    gone->title = QStringLiteral("北门"); QVERIFY(store.Save(*gone));
+    const auto bytesOf = [](const QString& path) { QFile file(path); return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray(); };
+    const auto path = store.SessionPath(map, gone->id);
+    const auto bytes = bytesOf(path); QVERIFY(!bytes.isEmpty());
+    QString error;
+    QVERIFY2(store.Recycle(map, gone->id, &error), qPrintable(error));
+    QVERIFY(!QFile::exists(path) && !QFileInfo::exists(directory.filePath(QStringLiteral("archives"))));
+    QCOMPARE(store.List(map).size(), 1); QCOMPARE(store.List(map).front().id, kept->id);
+    auto recycled = RecycledFiles::Take(directory.path());
+    QCOMPARE(recycled.keys(), QStringList{gone->id + QStringLiteral(".json")}); QCOMPARE(recycled.first(), bytes);
+    QVERIFY(!store.Recycle(map, gone->id, &error) && !error.isEmpty()); // 已经不在了
+    // 从回收站还原，就是把文件放回原处。
+    QFile back(path); QVERIFY(back.open(QIODevice::WriteOnly) && back.write(bytes) == bytes.size()); back.close();
+    QCOMPARE(store.List(map).size(), 2);
+
+    const auto legacyName = AgentSessionStore::LegacyBinding(QStringLiteral("legacy-map"), QStringLiteral("provider"), QStringLiteral("model")) + QStringLiteral(".json");
+    QFile legacy(directory.filePath(QStringLiteral("sessions/") + legacyName)); QVERIFY(legacy.open(QIODevice::WriteOnly));
+    legacy.write(QJsonDocument(QJsonObject{{QStringLiteral("version"), 1}, {QStringLiteral("map_identity"), QStringLiteral("legacy-map")},
+        {QStringLiteral("provider_id"), QStringLiteral("provider")}, {QStringLiteral("model_id"), QStringLiteral("model")}, {QStringLiteral("complete"), true},
+        {QStringLiteral("messages"), QJsonArray{QJsonObject{{QStringLiteral("role"), QStringLiteral("user")}, {QStringLiteral("content"), QStringLiteral("旧会话")}}}}}).toJson());
+    legacy.close();
+    QVERIFY(store.MigrateLegacy(QStringLiteral("legacy-map")));
+    const auto migrated = store.List(QStringLiteral("legacy-map")); QCOMPARE(migrated.size(), 1);
+    QVERIFY2(store.Recycle(QStringLiteral("legacy-map"), migrated.front().id, &error), qPrintable(error));
+    QVERIFY(!legacy.exists());
+    QVERIFY(store.MigrateLegacy(QStringLiteral("legacy-map")));
+    QVERIFY(store.List(QStringLiteral("legacy-map")).isEmpty());
+    recycled = RecycledFiles::Take(directory.path());
+    QCOMPARE(recycled.size(), 2); QVERIFY(recycled.contains(legacyName) && recycled.contains(migrated.front().id + QStringLiteral(".json")));
+}
+
+// 按钮和 Del 键都先问一声；答“否”什么也不做，正在跑的时候不能删。
+void AgentWindowTests::deletingAConversationAsksFirst() {
+    AgentWindow window; window.resize(1400, 760); window.SetPresentationMode(AgentWindow::PresentationMode::Page); window.show();
+    window.AppendEvent({{"type", "conversations"}, {"selected_id", "s-2"}, {"sessions", QJsonArray{
+        QJsonObject{{"id", "s-2"}, {"title", QStringLiteral("南门")}, {"updated_at", "2026-01-02T00:00:00.000Z"}},
+        QJsonObject{{"id", "s-1"}, {"title", QStringLiteral("北门")}, {"updated_at", "2026-01-01T00:00:00.000Z"}}}}});
+    auto* list = window.findChild<QListWidget*>(QStringLiteral("agentSessionList"));
+    auto* side = window.findChild<QListWidget*>(QStringLiteral("agentSidebarSessionList"));
+    auto* button = window.findChild<QPushButton*>(QStringLiteral("agentSessionDelete"));
+    QVERIFY(list && side && button && button->isEnabled()); QCOMPARE(list->count(), 2);
+    QSignalSpy asked(&window, &AgentWindow::ConversationDeleteRequested);
+    const auto answer = [](QMessageBox::StandardButton choice, const std::function<void()>& act) {
+        QString text;
+        QTimer::singleShot(0, [&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) { text = box->text(); box->button(choice)->click(); }
+        });
+        act();
+        return text;
+    };
+    QCOMPARE(answer(QMessageBox::No, [&] { button->click(); }), QStringLiteral("把“南门”放进回收站？"));
+    QCOMPARE(asked.count(), 0);
+    list->setCurrentRow(1);
+    QCOMPARE(answer(QMessageBox::Yes, [&] { button->click(); }), QStringLiteral("把“北门”放进回收站？"));
+    QCOMPARE(asked.count(), 1); QCOMPARE(asked.takeFirst().front().toString(), QStringLiteral("s-1"));
+    window.activateWindow(); side->setCurrentRow(0); side->setFocus(); QTRY_VERIFY(side->hasFocus());
+    QCOMPARE(answer(QMessageBox::Yes, [&] { QTest::keyClick(side, Qt::Key_Delete); }), QStringLiteral("把“南门”放进回收站？"));
+    QCOMPARE(asked.count(), 1); QCOMPARE(asked.takeFirst().front().toString(), QStringLiteral("s-2"));
+    window.SetBusy(true);
+    QVERIFY(!button->isEnabled());
+    QTest::keyClick(side, Qt::Key_Delete);
+    QCOMPARE(asked.count(), 0);
 }
 
 void AgentWindowTests::controllerRestoresSelectedConversationsWithoutNetwork() {

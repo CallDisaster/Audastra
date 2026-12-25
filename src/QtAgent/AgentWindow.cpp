@@ -50,6 +50,7 @@
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QShowEvent>
 #include <QStyle>
@@ -364,6 +365,7 @@ struct AgentWindow::Private {
     QListWidget* sessionList = nullptr;
     QPushButton* renameSession = nullptr;
     QPushButton* archiveSession = nullptr;
+    QPushButton* deleteSession = nullptr;
     QWidget* renameRow = nullptr;
     QLineEdit* sessionTitle = nullptr;
     QJsonArray sessions;
@@ -495,6 +497,9 @@ struct AgentWindow::Private {
     void BuildSessionPopover();
     void UpdateSessions();
     void ConfirmArchive(const QString& id, const QString& title);
+    // 先问一声，再放进回收站。
+    void ConfirmDelete(const QString& id, const QString& title);
+    void DeleteCurrent(const QListWidget* list);
     void BuildContextPopover();
     void UpdateContext();
     void BuildConnectorPopover();
@@ -604,6 +609,8 @@ void AgentWindow::Private::BuildLeftSidebar(QHBoxLayout* root) {
         QMenu menu(sidebarSessionList);
         QAction* renameAction = menu.addAction(QStringLiteral("重命名会话…"));
         QAction* archiveAction = menu.addAction(QStringLiteral("移至归档…"));
+        QAction* deleteAction = menu.addAction(UiKit::SvgIcon(QStringLiteral("lucide/trash-2")), QStringLiteral("删除会话…"));
+        deleteAction->setShortcut(QKeySequence::Delete);
         QAction* picked = menu.exec(sidebarSessionList->viewport()->mapToGlobal(pos));
         if (picked == renameAction) {
             bool ok = false;
@@ -612,8 +619,13 @@ void AgentWindow::Private::BuildLeftSidebar(QHBoxLayout* root) {
             if (ok && !updated.isEmpty() && updated != currentTitle) emit q->ConversationRenameRequested(id, updated);
         } else if (picked == archiveAction) {
             ConfirmArchive(id, currentTitle);
+        } else if (picked == deleteAction) {
+            ConfirmDelete(id, currentTitle);
         }
     });
+    auto* deleteKey = new QShortcut(QKeySequence::Delete, sidebarSessionList);
+    deleteKey->setContext(Qt::WidgetShortcut);
+    QObject::connect(deleteKey, &QShortcut::activated, q, [this] { DeleteCurrent(sidebarSessionList); });
     navLayout->addWidget(sidebarSessionList, 1);
     railLayout->addWidget(navBody, 1);
 
@@ -1330,6 +1342,9 @@ void AgentWindow::Private::BuildSessionPopover() {
     actions->addWidget(renameSession);
     actions->addStretch();
     actions->addWidget(archiveSession);
+    deleteSession = new QPushButton(QStringLiteral("删除"), content);
+    deleteSession->setObjectName(QStringLiteral("agentSessionDelete"));
+    actions->addWidget(deleteSession);
     layout->addLayout(actions);
     renameRow = new QWidget(content);
     renameRow->setObjectName(QStringLiteral("agentSessionRenameRow"));
@@ -1376,6 +1391,10 @@ void AgentWindow::Private::BuildSessionPopover() {
         sessionsPopover->Dismiss();
         ConfirmArchive(id, title);
     });
+    QObject::connect(deleteSession, &QPushButton::clicked, q, [this] { DeleteCurrent(sessionList); });
+    auto* deleteKey = new QShortcut(QKeySequence::Delete, sessionList);
+    deleteKey->setContext(Qt::WidgetShortcut);
+    QObject::connect(deleteKey, &QShortcut::activated, deleteSession, &QPushButton::click);
     renameRow->hide();
     layout->addWidget(renameRow);
     UpdateSessions();
@@ -1386,6 +1405,18 @@ void AgentWindow::Private::ConfirmArchive(const QString& id, const QString& titl
         QStringLiteral("将“%1”移到本地归档？完整记录会保留。").arg(title),
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes)
         emit q->ConversationArchiveRequested(id);
+}
+
+void AgentWindow::Private::DeleteCurrent(const QListWidget* list) {
+    if (const auto* item = list->currentItem()) ConfirmDelete(item->data(Qt::UserRole).toString(), item->data(Qt::UserRole + 1).toString());
+}
+
+void AgentWindow::Private::ConfirmDelete(const QString& id, const QString& title) {
+    if (busy || id.isEmpty()) return;
+    if (sessionsPopover) sessionsPopover->Dismiss();
+    if (QMessageBox::question(q, QStringLiteral("删除会话"), QStringLiteral("把“%1”放进回收站？").arg(title),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes)
+        emit q->ConversationDeleteRequested(id);
 }
 
 void AgentWindow::Private::UpdateSessions() {
@@ -1431,6 +1462,7 @@ void AgentWindow::Private::UpdateSessions() {
     const bool available = !sessions.isEmpty() && !busy;
     renameSession->setEnabled(available);
     archiveSession->setEnabled(available);
+    deleteSession->setEnabled(available);
 
     if (sidebarSessionList) {
         const QSignalBlocker sideBlocker(sidebarSessionList);

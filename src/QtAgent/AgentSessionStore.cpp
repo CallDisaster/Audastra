@@ -1,5 +1,7 @@
 #include "AgentSessionStore.h"
 
+#include "War3MapCore/Services/RecycleBin.h"
+
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -16,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <utility>
 #include <vector>
 
@@ -31,6 +34,12 @@ QString Now() { return QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithM
 bool ValidId(const QString& id) {
     static const QRegularExpression pattern(QStringLiteral("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"));
     return pattern.match(id).hasMatch();
+}
+
+// 旧版的会话文件以绑定的哈希为名。
+bool LegacyFileName(const QString& name) {
+    static const QRegularExpression pattern(QStringLiteral("^[0-9a-f]{64}\\.json$"));
+    return pattern.match(name).hasMatch();
 }
 
 bool SameLegacyMap(const QString& target, const QString& source, const QString& runtimeIdentity) {
@@ -443,14 +452,33 @@ bool AgentSessionStore::Archive(const QString& mapIdentity, const QString& id, Q
     return true;
 }
 
+bool AgentSessionStore::Recycle(const QString& mapIdentity, const QString& id, QString* error) const {
+    const auto session = Read(mapIdentity, id, error);
+    if (!session) return false;
+    QStringList files;
+    if (LegacyFileName(session->migratedFrom)) {
+        const QFileInfo original(QDir(directory_).filePath(QStringLiteral("sessions/") + session->migratedFrom));
+        if (original.isFile() && !original.isSymLink()) files.append(original.absoluteFilePath());
+    }
+    files.append(SessionPath(mapIdentity, id));
+    for (const auto& file : files) {
+        const auto moved = Services::MoveFileToRecycleBin(std::filesystem::path(file.toStdWString()));
+        if (moved.Succeeded()) continue;
+        const bool none = !moved.diagnostics.empty() && moved.diagnostics.front().code == Services::kRecycleBinUnavailable;
+        Error(error, none ? QStringLiteral("会话所在的磁盘没有回收站，没有删除；可以改用归档。")
+            : QStringLiteral("会话不能放进回收站，文件可能正被占用；没有删除。"));
+        return false;
+    }
+    return true;
+}
+
 bool AgentSessionStore::MigrateLegacy(const QString& mapIdentity, QString* error, const QString& legacyMapIdentity) const {
     const QDir directory(QDir(directory_).filePath(QStringLiteral("sessions")));
     const auto files = directory.entryInfoList({QStringLiteral("*.json")}, QDir::Files | QDir::NoSymLinks, QDir::Name);
     if (files.size() > kSessionCountBudget) { Error(error, QStringLiteral("旧会话超过迁移读取预算，原文件保留。")); return false; }
-    static const QRegularExpression legacyName(QStringLiteral("^[0-9a-f]{64}$"));
     qint64 totalBytes = 0;
     for (const auto& file : files) {
-        if (!legacyName.match(file.completeBaseName()).hasMatch()) continue;
+        if (!LegacyFileName(file.fileName())) continue;
         if (file.size() > kListBudget - totalBytes) { Error(error, QStringLiteral("旧会话超过 64 MiB 迁移预算，原文件保留。")); return false; }
         totalBytes += file.size();
         const auto json = ReadJson(file.absoluteFilePath(), error);

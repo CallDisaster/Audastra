@@ -1435,10 +1435,12 @@ public:
         RefreshConversations();
     }
 
-    void ArchiveConversation(const QString& id) {
+    // 归档，或者放进回收站。
+    void RemoveConversation(const QString& id, bool recycle) {
         if (!SessionOperationAllowed()) return;
         QString error;
-        if (!AgentSessionStore(historyDirectory).Archive(sessionMap, id, &error)) {
+        const AgentSessionStore store(historyDirectory);
+        if (!(recycle ? store.Recycle(sessionMap, id, &error) : store.Archive(sessionMap, id, &error))) {
             Publish({{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("text"), error}}); return;
         }
         const bool active = currentSession && currentSession->id == id;
@@ -1789,6 +1791,7 @@ void AgentController::Stop() { impl_->Stop(); }
 void AgentController::NewConversation() { impl_->NewConversation(); }
 void AgentController::SwitchConversation(QString id) { impl_->SwitchConversation(id); }
 void AgentController::RenameConversation(QString id, QString title) { impl_->RenameConversation(id, title); }
-void AgentController::ArchiveConversation(QString id) { impl_->ArchiveConversation(id); }
+void AgentController::ArchiveConversation(QString id) { impl_->RemoveConversation(id, false); }
+void AgentController::DeleteConversation(QString id) { impl_->RemoveConversation(id, true); }
 
 } // namespace War3Map::Agent

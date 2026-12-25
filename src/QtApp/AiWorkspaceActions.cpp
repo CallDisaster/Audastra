@@ -812,6 +812,8 @@ void MainWindow::PresentAgentWorkspace(int mode) {
             state->hub.get(), &War3Map::Agent::AgentHub::RenameConversation);
         connect(state->window, &War3Map::Agent::AgentWindow::ConversationArchiveRequested,
             state->hub.get(), &War3Map::Agent::AgentHub::ArchiveConversation);
+        connect(state->window, &War3Map::Agent::AgentWindow::ConversationDeleteRequested,
+            state->hub.get(), &War3Map::Agent::AgentHub::DeleteConversation);
         connect(state->window, &War3Map::Agent::AgentWindow::VisibilityChanged, this, [this, state](bool visible) {
             if (state->presenting) return;
             if (!visible) HideAgentWorkspace();

@@ -4,6 +4,7 @@
 #include "AgentTestFixtures.h"
 #include "CredentialStore.h"
 #include "PromptAttachments.h"
+#include "RecycledFiles.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -267,6 +268,7 @@ private slots:
     void queuedMessagesGoOutOneAfterAnother();
     void steeringAtTheStepLimitIsSentNext();
     void queuedMessagesBelongToTheirConversation();
+    void deletingAConversationKeepsTheOthers();
     void changingTheMapSendsNothing();
     void messagesWrittenWhileTheOldMapWindsDownGoToTheNewOne_data();
     void messagesWrittenWhileTheOldMapWindsDownGoToTheNewOne();
@@ -1386,6 +1388,38 @@ void AgentHubTests::queuedMessagesBelongToTheirConversation() {
     hub.SwitchConversation(first);
     QCOMPARE(Waiting(events), QString());
     QCOMPARE(Said(StoredTranscript(directory.filePath(QStringLiteral("history")), first), QStringLiteral("第二件")), 1);
+}
+
+// 正在看的删掉后换到最近的一个；前台在跑时照样能删别的，正在跑的那个不能删。
+void AgentHubTests::deletingAConversationKeepsTheOthers() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    server.holdOpen = true;
+    server.respond = [](const auto&, qsizetype) { return PartialTextResponse(QStringLiteral("仍在输出")); };
+    AgentHub hub; Configure(hub, directory.path(), server.Url());
+    if (QTest::currentTestFailed()) return;
+    QSignalSpy events(&hub, &AgentHub::Event);
+    const AgentSessionStore store(directory.filePath(QStringLiteral("history")));
+    const auto exists = [&store](const QString& id) { return QFile::exists(store.SessionPath(QStringLiteral("map-A"), id)); };
+    hub.NewConversation(); const auto first = hub.ForegroundSessionId();
+    hub.NewConversation(); const auto second = hub.ForegroundSessionId();
+    QVERIFY(exists(first) && exists(second) && first != second);
+    hub.DeleteConversation(second);
+    QVERIFY(!exists(second)); QCOMPARE(hub.ForegroundSessionId(), first);
+
+    hub.NewConversation(); const auto third = hub.ForegroundSessionId();
+    hub.SwitchConversation(first);
+    hub.StartPrompt(QStringLiteral("很长的任务"), kFixtureProvider, kFixtureModel);
+    QVERIFY(hub.IsSessionRunning(first));
+    events.clear();
+    hub.DeleteConversation(first);
+    QVERIFY(LastEvent(events, QStringLiteral("error")).value(QStringLiteral("text")).toString().contains(QStringLiteral("结束后再删除")));
+    QVERIFY(exists(first));
+    hub.DeleteConversation(third);
+    QVERIFY(!exists(third)); QCOMPARE(hub.ForegroundSessionId(), first); QVERIFY(hub.IsSessionRunning(first));
+    hub.StopAll();
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 15000);
+    QCOMPARE(RecycledFiles::Take(directory.path()).size(), 2);
 }
 
 void AgentHubTests::changingTheMapSendsNothing() {

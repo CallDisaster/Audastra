@@ -1081,15 +1081,21 @@ public:
         ScheduleListRefresh();
     }
 
-    void Archive(const QString& id) {
+    // 归档，或者放进回收站。
+    void Remove(const QString& id, bool recycle) {
         Entry* holder = EntryForSession(id);
-        if (holder && holder->controller->IsBusy()) { PublishError(QStringLiteral("该会话正在运行，停止并等待结束后再删除。")); return; }
+        if (holder && holder->controller->IsBusy()) {
+            PublishError(QStringLiteral("该会话正在运行，停止并等待结束后再%1。").arg(recycle ? QStringLiteral("删除") : QStringLiteral("归档")));
+            return;
+        }
         if (holder == foreground || (!holder && !foreground->controller->IsBusy())) {
-            foreground->controller->ArchiveConversation(id);
+            if (recycle) foreground->controller->DeleteConversation(id);
+            else foreground->controller->ArchiveConversation(id);
             ResolveForegroundConflict();
         } else {
             QString error;
-            if (!AgentSessionStore(HistoryDirectory()).Archive(sessionMap, id, &error)) { PublishError(error); return; }
+            const AgentSessionStore store(HistoryDirectory());
+            if (!(recycle ? store.Recycle(sessionMap, id, &error) : store.Archive(sessionMap, id, &error))) { PublishError(error); return; }
             if (holder) Retire(*holder);
             ScheduleSweep();
         }
@@ -1375,7 +1381,8 @@ void AgentHub::StopAll() { impl_->StopAll(); }
 void AgentHub::NewConversation() { impl_->NewConversation(); }
 void AgentHub::SwitchConversation(QString sessionId) { impl_->SwitchConversation(sessionId); }
 void AgentHub::RenameConversation(QString sessionId, QString title) { impl_->Rename(sessionId, title); }
-void AgentHub::ArchiveConversation(QString sessionId) { impl_->Archive(sessionId); }
+void AgentHub::ArchiveConversation(QString sessionId) { impl_->Remove(sessionId, false); }
+void AgentHub::DeleteConversation(QString sessionId) { impl_->Remove(sessionId, true); }
 void AgentHub::RefreshConversations() { impl_->Refresh(); }
 void AgentHub::RefreshContextComposition() { if (impl_->foreground) impl_->foreground->controller->RefreshContextComposition(); }
 

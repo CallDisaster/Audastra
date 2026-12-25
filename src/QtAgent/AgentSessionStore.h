@@ -47,7 +47,7 @@ struct AgentSessionHeading {
 [[nodiscard]] bool IsHiddenAgentMessage(const QJsonObject& message);
 [[nodiscard]] QString AgentMessageText(const QJsonObject& message);
 
-// 有界原子存储，删除只归档；旧版单文件按身份只读复制，保留作者原历史。
+// 有界原子存储；旧版单文件按身份只读复制，保留作者原历史。
 class AgentSessionStore final {
 public:
     explicit AgentSessionStore(QString directory);
@@ -67,6 +67,8 @@ public:
     [[nodiscard]] bool Rename(const QString& mapIdentity, const QString& id, const QString& title,
         QString* error = nullptr) const;
     [[nodiscard]] bool Archive(const QString& mapIdentity, const QString& id, QString* error = nullptr) const;
+    // 放进系统回收站。从旧版文件迁移来的，原文件一起放进去，免得下次打开地图又迁移一份。磁盘没有回收站时不删。
+    [[nodiscard]] bool Recycle(const QString& mapIdentity, const QString& id, QString* error = nullptr) const;
     [[nodiscard]] bool MigrateLegacy(const QString& mapIdentity, QString* error = nullptr,
         const QString& legacyMapIdentity = {}) const;
 

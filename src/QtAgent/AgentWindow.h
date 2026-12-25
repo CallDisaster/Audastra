@@ -65,6 +65,7 @@ signals:
     void ConversationSwitchRequested(QString sessionId);
     void ConversationRenameRequested(QString sessionId, QString title);
     void ConversationArchiveRequested(QString sessionId);
+    void ConversationDeleteRequested(QString sessionId);
     void VisibilityChanged(bool visible);
     void NavigateRequested(QString kind, QString objectId);
     // 开着“跟随修改”时，每批改动里最后一个能定位的对象；宿主只在编辑区可见时跳过去，不激活窗口。

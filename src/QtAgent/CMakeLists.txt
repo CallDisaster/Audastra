@@ -18,7 +18,7 @@ add_library(War3MapQtAgentCore STATIC
     ProviderCatalog.cpp)
 add_library(War3MapEditor::QtAgentCore ALIAS War3MapQtAgentCore)
 target_include_directories(War3MapQtAgentCore PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(War3MapQtAgentCore PUBLIC Qt6::Core Qt6::Network PRIVATE Crypt32 War3MapEditor::Core War3MapEditor::ScriptBuild)
+target_link_libraries(War3MapQtAgentCore PUBLIC Qt6::Core Qt6::Network PRIVATE Crypt32 War3MapEditor::Core War3MapEditor::ScriptBuild War3MapEditor::Services)
 target_compile_definitions(War3MapQtAgentCore PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 if(AUDASTRA_DEV_SOURCE_FALLBACKS)
     target_compile_definitions(War3MapQtAgentCore PRIVATE WAR3MAP_AGENT_RUNTIME_SOURCE_DIR="${PROJECT_SOURCE_DIR}/tools/agent-runtime")
