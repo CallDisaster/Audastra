@@ -556,6 +556,8 @@ private:
     void CreateRegion(const std::array<float, 4>& bounds); // 左、下、右、上
     // 地形、散布、新建区域这三个按住左键拖的工具一起收掉。
     void ReleaseBrushTools();
+    void ForgetBrush(); // 作者换了工具：重画、重读以后不再自动回到笔刷
+    void ResumeWantedTool();
     void LeaveTools(); // 放下手里的工具，回到选择
     // 散布和新建区域自己管视口的笔画：地形规则重读、地形重建时不打断它们。
     [[nodiscard]] bool OwnBrush() const { return CurrentTool() == Tool::Scatter || CurrentTool() == Tool::Region; }
@@ -621,7 +623,8 @@ private:
     QPushButton* regionTool_ = nullptr;
     std::optional<RegionStroke> regionStroke_;
     std::optional<std::array<double, 2>> regionCursor_; // 鼠标下的地面点，画出这一笔会从哪个格点开始
-    QString regionToolWanted_; // 等这张地图的地形显示后切到新建区域
+    struct WantedTool { QString map; Tool tool; };
+    std::optional<WantedTool> toolWanted_; // 等这张地图的地形显示后切到这个工具：新建区域；存完图重读以前正在用的笔刷
     WorldScatterBrush* scatter_ = nullptr;
     UiKit::SlidingHighlight* toolIndicator_ = nullptr;
     QPushButton* showRegions_ = nullptr;
@@ -1011,6 +1014,7 @@ private:
     std::deque<HeldStroke> heldStrokes_; // 只有最后一笔可能还没松手
     std::unique_ptr<QObject> heldStrokesToken_; // 有笔划在等，地形操作就还没提交完：保存、关闭、换图、恢复点都等它们
     QTimer heldStrokesTimer_; // 接着画记下来的笔划
+    int undoStep_ = 0; // 上次刷新时撤销栈走到第几步：变小就是作者撤销了
     bool askingStrandedUnits_ = false; // 从问出来到照回答改完（单位无法落脚）：记下来的笔划先停着，也不因为这次改动丢掉
     bool pushingTerrainStrokeUndo_ = false; // 本笔首个 QUndoStack::indexChanged 不得清除等待最终地形的恢复意图。
     // 镜头只在同一张地图上恢复：启动时来自上次会话，重新读取（如保存后）时来自读取前的视角。

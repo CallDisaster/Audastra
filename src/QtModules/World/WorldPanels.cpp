@@ -668,7 +668,7 @@ void WorldModule::ConnectEditing() {
             StopTerrainBlockTool();
             ReleaseBrushTools();
             CancelTerrainStroke();
-            resumeBrushAfterRender_ = false;
+            ForgetBrush();
         } else StopPlacing();
         UpdateToolState(); // 先切到摆放页：目录只在可见时填充
         if (shown) { RefreshAssetBrowser(); if (assetDock_) { assetDock_->show(); assetDock_->raise(); } assetBrowser_->setFocus(); }
@@ -694,7 +694,7 @@ void WorldModule::ConnectEditing() {
             if (terrainToggle_->isChecked()) terrainToggle_->setChecked(false);
             if (regionTool_->isChecked()) regionTool_->setChecked(false);
             CancelTerrainStroke();
-            resumeBrushAfterRender_ = false;
+            ForgetBrush();
             StopPlacing(); ClearSelection();
         }
         SetScatterActive(shown);
@@ -715,7 +715,7 @@ void WorldModule::ConnectEditing() {
             if (terrainToggle_->isChecked()) terrainToggle_->setChecked(false);
             if (scatterToggle_->isChecked()) scatterToggle_->setChecked(false);
             CancelTerrainStroke();
-            resumeBrushAfterRender_ = false;
+            ForgetBrush();
             StopPlacing();
         }
         UpdateToolState(); // 先结束可能还在等的点选：它会恢复原来的选择和区域显示
@@ -860,10 +860,9 @@ void WorldModule::ConnectEditing() {
         if (CurrentTool() == Tool::Scatter) scatter_->Hover(std::nullopt);
     });
     connect(viewport_, &WorldViewport::TerrainBrushExitRequested, this, [this] {
-        if (CurrentTool() == Tool::Scatter) { scatterToggle_->setChecked(false); return; }
-        if (CurrentTool() == Tool::Region) { regionTool_->setChecked(false); return; }
-        resumeBrushAfterRender_ = false;
-        terrainToggle_->setChecked(false);
+        auto* button = CurrentTool() == Tool::Scatter ? scatterToggle_ : CurrentTool() == Tool::Region ? regionTool_ : terrainToggle_;
+        ForgetBrush();
+        button->setChecked(false);
         UpdateToolState();
     });
     connect(viewport_, &WorldViewport::RendererCreated, this, [this] {
@@ -915,7 +914,7 @@ void WorldModule::ConnectEditing() {
 
 void WorldModule::ActivatePlacementTool() {
     StopTerrainBlockTool();
-    resumeBrushAfterRender_ = false;
+    ForgetBrush();
     ReleaseBrushTools();
     if (viewport_) {
         viewport_->SetBrushMode(false);
@@ -935,8 +934,7 @@ void WorldModule::LeaveTools() {
     ReleaseBrushTools();
     // 松手核验期间按钮已暂时取消勾选，不能只依赖toggled(false)取消事务。
     CancelTerrainStroke();
-    resumeBrushAfterRender_ = false;
-    regionToolWanted_.clear();
+    ForgetBrush();
     UpdateToolState();
 }
 
@@ -945,7 +943,7 @@ WorldModule::Tool WorldModule::CurrentTool() const {
     if (scatterToggle_ && scatterToggle_->isChecked()) return Tool::Scatter;
     if (placeToggle_ && placeToggle_->isChecked()) return Tool::Place;
     if (terrainBlockSelecting_ || terrainBlockPasting_ || (terrainToggle_ && (terrainToggle_->isChecked() || resumeBrushAfterRender_))) return Tool::Terrain;
-    return Tool::Select;
+    return toolWanted_ && toolWanted_->tool != Tool::Region ? toolWanted_->tool : Tool::Select; // 重读期间工具页不跳走
 }
 
 void WorldModule::UpdateToolState() {
@@ -954,7 +952,7 @@ void WorldModule::UpdateToolState() {
     if (pointLightPlacing_ && (CurrentTool() != Tool::Select || terrainBlockPasting_ || pasting_ || !viewport_ || !viewport_->Placing()))
         StopPointLightPlacing(false);
     const auto tool = CurrentTool();
-    if (tool != Tool::Select) regionToolWanted_.clear(); // 等地形的时候选了别的工具
+    if (toolWanted_ && tool != Tool::Select && tool != toolWanted_->tool) toolWanted_.reset(); // 等地形的时候选了别的工具
     // 点选期间换了工具或开始摆放 / 粘贴：结束点选，参数保持原值。
     if (mapPickShown_ && MapPicking()
         && (tool != Tool::Select || pasting_ || pointLightPlacing_ || terrainBlockSelecting_ || terrainBlockPasting_))

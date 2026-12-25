@@ -69,7 +69,8 @@ void WorldModuleTests::HeldStrokesHoldBackSaving() {
     const auto source = Sha256File(project.sourceArchivePath_); QVERIFY(source.Succeeded());
     const auto target = std::filesystem::path(painter.directory.filePath("held.w3x").toStdWString());
     painter.Paint(256);
-    QCOMPARE(painter.Drawn(), 1); QVERIFY(!project.HasPendingTerrainCommit()); // 已经画上去，只是还在重画
+    QCOMPARE(painter.Drawn(), 1); QTRY_VERIFY(!project.HasPendingTerrainCommit()); // 已经画上去、单位也核对过，只是还在重画
+    QVERIFY(!painter.viewport->BrushMode());
     painter.Paint(512); painter.Paint(768);
     QCOMPARE(painter.Drawn(), 1); QVERIFY(project.HasPendingTerrainCommit());
     QVERIFY(!project.PrepareMapSave(target, false)); QVERIFY(!project.PrepareMapSave({}, true));
@@ -113,9 +114,10 @@ void WorldModuleTests::DroppedStrokesReleaseSavingAtOnce_data() {
     QTest::newRow("select-tool") << 2 << false;
     QTest::newRow("leave-page") << 3 << true;
     QTest::newRow("reload-page") << 4 << true;
+    QTest::newRow("edited-elsewhere") << 5 << true;
 }
 
-// 排着队的笔划作废以后当场放开保存。作者自己放弃的不用说；离开世界页、整页重读时要说一声还有几笔没画上去。
+// 排着队的笔划作废以后当场放开保存。作者自己放弃的不用说；离开世界页、整页重读、地形在别处改了时要说一声还有几笔没画上去。
 void WorldModuleTests::DroppedStrokesReleaseSavingAtOnce() {
     QFETCH(int, way); QFETCH(bool, told);
     QuickPainter painter; QVERIFY(painter.Open(false));
@@ -128,13 +130,54 @@ void WorldModuleTests::DroppedStrokesReleaseSavingAtOnce() {
     } else if (way == 1) project.mapDataUndoStack_->undo();
     else if (way == 2) painter.page->findChild<QPushButton*>("worldSelectTool")->click();
     else if (way == 3) painter.page->hide();
-    else painter.module->Refresh();
-    QVERIFY(!project.HasPendingTerrainCommit());
+    else if (way == 4) painter.module->Refresh();
+    else { // 助手或别的工具直接改了地形
+        MapData::TerrainBrush brush; brush.kind = MapData::TerrainBrushKind::Raise; brush.size = 1; brush.strength = 32;
+        const MapData::TerrainStrokePoint point{128, 128};
+        QVERIFY(project.mapEdits_->EditTerrain(brush, std::span(&point, 1), false).Succeeded());
+        QtProject::PushMapDataEdit(project, QStringLiteral("别处改的地形"), "修改地形");
+    }
+    QTRY_VERIFY(!project.HasPendingTerrainCommit());
     const auto notes = painter.Reported("TERRAIN_STROKES_NOT_DRAWN");
     QCOMPARE(notes.size(), told ? 1 : 0);
     if (told) QVERIFY2(notes.front().contains(QStringLiteral(" 2 笔")), qPrintable(notes.front()));
     QTest::qWait(300);
-    QCOMPARE(painter.Drawn(), way == 1 ? 0 : 1); QVERIFY(!project.HasPendingTerrainCommit());
+    QCOMPARE(painter.Drawn(), way == 1 ? 0 : way == 5 ? 2 : 1); QVERIFY(!project.HasPendingTerrainCommit());
+}
+
+void WorldModuleTests::ToolsStayInHandWhenTheSameMapIsReadAgain_data() {
+    QTest::addColumn<QString>("tool");
+    QTest::newRow("terrain") << "worldTerrainToggle";
+    QTest::newRow("scatter") << "worldScatterToggle";
+    QTest::newRow("region") << "worldRegionTool";
+}
+
+// 存完图要整页重读一遍：手里的笔刷留着，地形显示后接着用；期间换了工具、或者换了地图就不接。
+void WorldModuleTests::ToolsStayInHandWhenTheSameMapIsReadAgain() {
+    QFETCH(QString, tool);
+    QuickPainter painter; QVERIFY(painter.Open(false));
+    auto* button = painter.page->findChild<QPushButton*>(tool); QVERIFY(button && button->isEnabled());
+    auto* select = painter.page->findChild<QPushButton*>("worldSelectTool"); QVERIFY(select);
+    const auto shown = [&] { return painter.viewport->VertexCount() == 81 && painter.page->findChild<QPushButton*>("worldTerrainToggle")->isEnabled(); };
+    painter.project.triggerDocument_ = std::make_unique<Trigger::TriggerDocument>(); // 新建区域要和触发器里的名称核对
+    if (!button->isChecked()) button->click();
+    QVERIFY(button->isChecked());
+    painter.module->Refresh(); painter.module->Refresh(); // 存一次图会连着来几次
+    QVERIFY(!button->isChecked());
+    if (tool != QStringLiteral("worldRegionTool")) QVERIFY(button->property("current").toBool() && !select->isChecked()); // 工具页不跳走
+    QTRY_VERIFY(shown() && button->isChecked()); QVERIFY(!select->isChecked());
+
+    painter.module->Refresh(); select->click();
+    QTRY_VERIFY(shown()); QTest::qWait(100);
+    QVERIFY(!button->isChecked() && select->isChecked());
+
+    button->click(); QVERIFY(button->isChecked());
+    const auto moved = painter.project.projectRoot_ / ".." / "another-map"; // 换成另一张图
+    std::filesystem::copy(painter.project.projectRoot_, moved, std::filesystem::copy_options::recursive);
+    painter.project.projectRoot_ = moved.lexically_normal();
+    painter.module->Refresh();
+    QTRY_VERIFY(shown()); QTest::qWait(100);
+    QVERIFY(!button->isChecked() && select->isChecked());
 }
 
 void WorldModuleTests::HeldStrokesWaitForTheStrandedUnitAnswer_data() {

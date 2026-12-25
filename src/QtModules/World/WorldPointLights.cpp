@@ -17,7 +17,7 @@ void WorldModule::StartPointLightPlacing(WorldPointLightPanel::Placement placeme
     StopPlacing();
     ReleaseBrushTools();
     CancelTerrainStroke();
-    resumeBrushAfterRender_ = false;
+    ForgetBrush();
     viewport_->SetBrushMode(false);
     viewport_->SetPlacing(true);
     pointLightPlacing_ = placement;

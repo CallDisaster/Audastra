@@ -81,7 +81,7 @@ using namespace WorldShapes;
 
 void WorldModule::StartNewRegion() {
     (void)Widget();
-    regionToolWanted_.clear();
+    toolWanted_.reset();
     const bool settled = !needsRefresh_; // 等着重读时，画面、按钮和读取结果都还是上一张地图的
     if (settled && regionTool_->isEnabled()) {
         regionTool_->setChecked(true);
@@ -95,7 +95,7 @@ void WorldModule::StartNewRegion() {
     }
     // 地形还没显示出来：记下是哪张地图，显示后再切过去；期间换了地图或选了别的工具就不算了。
     LeaveTools(); // 现在手里的不算“后来选的”
-    regionToolWanted_ = MapKey();
+    toolWanted_ = WantedTool{MapKey(), Tool::Region};
     selectionStatus_->setText(tr("地形显示后开始新建区域"));
 }
 
@@ -105,10 +105,16 @@ void WorldModule::UpdateRegionTool() {
     const bool ready = terrain_ && viewport_->VertexCount() == terrain_->vertices.size();
     regionTool_->setEnabled(ready);
     if (!ready && regionTool_->isChecked()) regionTool_->setChecked(false);
-    if (!ready || regionToolWanted_.isEmpty()) return;
-    const bool wanted = regionToolWanted_ == MapKey() && !MapPicking();
-    regionToolWanted_.clear();
-    if (wanted) regionTool_->setChecked(true); // 等的时候可能已经在别处打字，不把光标抢过来
+    if (ready) ResumeWantedTool();
+}
+
+void WorldModule::ResumeWantedTool() {
+    if (!toolWanted_) return;
+    const auto wanted = *std::exchange(toolWanted_, std::nullopt);
+    auto* button = wanted.tool == Tool::Terrain ? terrainToggle_ : wanted.tool == Tool::Scatter ? scatterToggle_ : regionTool_;
+    // 等的时候可能已经在别处打字，不把光标抢过来
+    if (wanted.map == MapKey() && !MapPicking() && button->isEnabled()) button->setChecked(true);
+    else UpdateToolState();
 }
 
 void WorldModule::SetRegionToolActive(bool active) {
@@ -125,6 +131,11 @@ void WorldModule::SetRegionToolActive(bool active) {
     if (!SelectedRegion()) ClearSelection();
     viewport_->SetBrushMode(true);
     viewport_->setCursor(Qt::CrossCursor);
+}
+
+void WorldModule::ForgetBrush() {
+    resumeBrushAfterRender_ = false;
+    toolWanted_.reset();
 }
 
 void WorldModule::ReleaseBrushTools() {

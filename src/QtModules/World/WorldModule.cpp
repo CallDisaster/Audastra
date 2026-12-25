@@ -596,6 +596,7 @@ void WorldModule::RecordTerrainLoad(const char* stage, std::vector<Diagnostic> d
     terrainLoadStage_ = QString::fromLatin1(stage);
     terrainLoadDiagnostics_ = std::move(diagnostics);
     terrainLoadFailed_ = failed;
+    if (failed && std::exchange(toolWanted_, std::nullopt)) UpdateToolState(); // 读不出来，手里的笔刷也接不上
 }
 
 void WorldModule::RecordModelLoad(const char* stage, std::vector<Diagnostic> diagnostics, bool failed) {
@@ -676,6 +677,11 @@ void WorldModule::Refresh() {
     instanceRegistry_.reset(); stagedInstanceRegistry_.reset(); instanceRevisionGate_.reset(); loadingRevisionGate_.reset();
     pendingPlacements_.Clear(); placementCompletedScene_.reset(); placementCompletedFrame_.reset();
     const auto generation = ++generation_;
+    // 同一张图重读（存完图就会这样）：手里的笔刷留着，地形显示后接着用。
+    const bool sameMap = !MapKey().isEmpty() && (shownMap_ == MapKey() || (toolWanted_ && toolWanted_->map == MapKey()));
+    const auto tool = CurrentTool();
+    if (!sameMap || terrainBlockSelecting_ || terrainBlockPasting_) toolWanted_.reset();
+    else if (tool == Tool::Terrain || tool == Tool::Scatter || tool == Tool::Region) toolWanted_ = WantedTool{MapKey(), tool};
     loadStarted_ = std::chrono::steady_clock::now();
     RecordTerrainLoad("awaiting-page");
     RecordModelLoad("awaiting-terrain");
@@ -1419,6 +1425,8 @@ void WorldModule::ReloadObjectData() {
 
 void WorldModule::RefreshMapEdits() {
     if (!page_ || !viewport_) return;
+    const int step = project_.mapDataUndoStack_ ? project_.mapDataUndoStack_->index() : 0;
+    const bool undone = step < std::exchange(undoStep_, step); // 作者自己撤销的
     handledRevision_ = project_.mapEdits_ ? project_.mapEdits_->Revision() : 0;
     if (terrainBlockClipboard_ && !TerrainBlockClipboardCurrent()) StopTerrainBlockTool(true);
     InvalidateTerrainBoundsControls();
@@ -1435,7 +1443,8 @@ void WorldModule::RefreshMapEdits() {
     const auto source = project_.mapEdits_ ? project_.mapEdits_->Terrain() : nullptr;
     if (source && source != rawTerrain_) {
         strokeBase_.reset(); strokePoints_.clear(); strokeWaterBrush_.reset(); strokeWaterCapture_.reset();
-        if (!askingStrandedUnits_) DropHeldStrokes(); // 撤销、重做或别处改了地形：还没画上去的几笔不再画
+        // 地形被撤销或在别处改了：还没画上去的几笔不再画。不是作者自己撤销的，说一声还有几笔。
+        if (!askingStrandedUnits_) { if (undone) DropHeldStrokes(); else LoseHeldStrokes(); }
         resumeBrushAfterRender_ = resumeBrushAfterRender_ || (terrainToggle_ && terrainToggle_->isChecked());
         if (terrainToggle_ && terrainToggle_->isChecked()) terrainToggle_->setChecked(false);
         else if (viewport_->StrokeActive() && !OwnBrush()) viewport_->SetBrushMode(false);
@@ -1722,7 +1731,7 @@ void WorldModule::StartTerrainRender() {
                 terrainStatus_->setText(selectedWaterFrame
                     ? tr("水面帧未切换：%1").arg(DiagnosticText(result->diagnostics))
                     : tr("地形预览失败：%1").arg(DiagnosticText(result->diagnostics)));
-                if (!preview) resumeBrushAfterRender_ = false;
+                if (!preview) { resumeBrushAfterRender_ = false; LoseHeldStrokes(); }
             } else if (selectedWaterFrame && !result->value->selectedWater) {
                 terrainStatus_->setText(tr("水面帧未切换：渲染结果缺少帧身份"));
             } else if (PresentTerrainRender(*result->value, preview, selectedWaterFrame.has_value(), source)
@@ -1751,7 +1760,7 @@ bool WorldModule::PresentTerrainRender(WorldTerrainLoaded& loaded, bool preview,
             loaded.cliffs ? std::span<const Render::BakedModelMesh>(loaded.cliffs->meshes) : std::span<const Render::BakedModelMesh>{}, layered)) {
         if (!viewport_->LastGroundFailure().Succeeded()) project_.AddDiagnostics(viewport_->LastGroundFailure().diagnostics);
         terrainStatus_->setText(tr("地形网格更新失败，保留此前视图"));
-        if (!preview) resumeBrushAfterRender_ = false;
+        if (!preview) { resumeBrushAfterRender_ = false; LoseHeldStrokes(); }
         return false;
     }
     (void)viewport_->SetTerrainWater(ground ? loaded.waterAnimation : nullptr); // 光照方式随地表，须在新地表之后
@@ -1847,7 +1856,7 @@ bool WorldModule::eventFilter(QObject* watched, QEvent* event) {
     if (watched == viewport_ && event->type() == QEvent::KeyPress && waterCommit_
         && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
         // 核验期间视口不在brushMode；它的普通Esc逻辑不知道这份待提交事务。
-        CancelTerrainStroke(); resumeBrushAfterRender_ = false; UpdateToolState();
+        CancelTerrainStroke(); ForgetBrush(); UpdateToolState();
         event->accept(); return true;
     }
     // 笔刷模式下视口不处理删除键；新建区域时用它删掉画错的那一个。

@@ -905,6 +905,8 @@ private slots:
     void HeldStrokesWaitForSavingAndDialogs();
     void DroppedStrokesReleaseSavingAtOnce_data();
     void DroppedStrokesReleaseSavingAtOnce();
+    void ToolsStayInHandWhenTheSameMapIsReadAgain_data();
+    void ToolsStayInHandWhenTheSameMapIsReadAgain();
     void HeldStrokesWaitForTheStrandedUnitAnswer_data();
     void HeldStrokesWaitForTheStrandedUnitAnswer();
     void HeldStrokesAreNotLostToOtherTerrainEdits();
@@ -4766,7 +4768,7 @@ void WorldModuleTests::TerrainWaterBrushDropsCancelledCommit() {
     QCOMPARE(project.mapEdits_->Revision(), std::uint64_t{0});
     QCOMPARE(project.mapDataUndoStack_->count(), 0);
     QCOMPARE(Tests::WaterTake(MapData::SerializeMapTerrain(*project.mapEdits_->Terrain())), original);
-    QVERIFY(!toggle->isChecked());
+    QCOMPARE(toggle->isChecked(), mode == 3); // 同一张图重读：这一笔不画了，笔刷还在手里
     QCOMPARE(place->isChecked(), mode == 2);
     QVERIFY(module.PrepareNavigationLeave());
     QVERIFY(!project.HasPendingTerrainCommit());
