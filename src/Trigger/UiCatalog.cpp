@@ -736,6 +736,43 @@ std::filesystem::path UiCatalog::ResolveUiRoot(const std::filesystem::path& tool
     return uiRoot;
 }
 
+std::vector<std::filesystem::path> UiCatalog::UiRootsNear(const std::filesystem::path& selected) {
+    // 读不了的目录（没有权限等）当作没有。
+    const auto config = [](const std::filesystem::path& root) {
+        try {
+            auto file = ResolveUiRoot(root) / "config";
+            return std::filesystem::is_regular_file(file) ? file : std::filesystem::path{};
+        } catch (const std::filesystem::filesystem_error&) {
+            return std::filesystem::path{};
+        }
+    };
+    if (selected.empty()) return {};
+    try {
+        const auto start = (std::filesystem::absolute(selected) / "").lexically_normal().parent_path();
+        if (!config(start).empty()) return {start};
+        std::filesystem::path outer, used;
+        auto above = start;
+        for (int level = 0; level < 3 && above.has_relative_path(); ++level) {
+            above = above.parent_path();
+            const auto found = config(above);
+            if (found.empty() || (!used.empty() && found != used)) continue;
+            outer = above;
+            used = found;
+        }
+        if (!outer.empty()) return {outer};
+        std::vector<std::filesystem::path> roots;
+        std::error_code error;
+        for (std::filesystem::directory_iterator entry(start, error), end; !error && entry != end; entry.increment(error)) {
+            std::error_code kind;
+            if (entry->is_directory(kind) && !config(entry->path()).empty()) roots.push_back(entry->path());
+        }
+        std::sort(roots.begin(), roots.end());
+        return roots;
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+
 struct UiCatalog::LayerFile {
     std::string name;
     std::vector<std::byte> bytes;

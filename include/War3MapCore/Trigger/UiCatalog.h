@@ -138,6 +138,10 @@ public:
     // toolRoot 可为含 ui/config 或旧式 share/mpq/config 的安装根，也可直接为含 config 的数据根。
     [[nodiscard]] static std::filesystem::path ResolveUiRoot(
         const std::filesystem::path& toolRoot);
+    // 人选的目录差一两层时，找出附近能用的 toolRoot：它自己；选进了里面的，取往上三层里最靠外、仍用同一份 config 的；
+    // 选在外面一层的，列出直接的子目录（可能不止一个，由人来定）。都没有时为空。
+    [[nodiscard]] static std::vector<std::filesystem::path> UiRootsNear(
+        const std::filesystem::path& selected);
 
     [[nodiscard]] const UiDefinition* Find(
         std::int32_t ecaType,

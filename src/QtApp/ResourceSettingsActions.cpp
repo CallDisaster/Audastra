@@ -26,6 +26,7 @@
 #include "War3MapCore/Trigger/TriggerPresentation.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
 #include "War3MapCore/Mpq/MpqWriter.h"
+#include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/Workspace.h"
 #include "Icons/IconProvider.h"
@@ -335,6 +336,16 @@ void MainWindow::SelectGameRoot() {
     ApplyGameRoot(std::filesystem::path(selected.toStdWString()), /*announce=*/true);
 }
 
+namespace {
+// 一批诊断里的第一个错误，给对话框用；全部内容在底部诊断里。
+QString FirstErrorText(const std::vector<War3Map::Diagnostic>& diagnostics) {
+    const auto found = std::find_if(diagnostics.begin(), diagnostics.end(),
+        [](const auto& diagnostic) { return diagnostic.severity == War3Map::DiagnosticSeverity::Error; });
+    if (found == diagnostics.end()) return {};
+    return QString::fromStdString(std::string(War3Map::Text::HeadUtf8(found->message, 600)));
+}
+} // namespace
+
 void MainWindow::SelectUiDataRoot() {
     const std::filesystem::path suggested = project_->ResolveUiDataRoot();
     const QString selected = QFileDialog::getExistingDirectory(
@@ -347,7 +358,7 @@ void MainWindow::SelectUiDataRoot() {
     if (selected.isEmpty()) {
         return;
     }
-    const std::filesystem::path externalRoot = NormalizeUiDataRoot(
+    std::filesystem::path externalRoot = NormalizeUiDataRoot(
         std::filesystem::path(selected.toStdWString()));
     // 选游戏目录就是不用 YDWE：函数表改用游戏自带的，设置里不留 YDWE 目录。
     const bool useGame = War3Map::Trigger::UiCatalog::IsGameRoot(externalRoot);
@@ -359,17 +370,25 @@ void MainWindow::SelectUiDataRoot() {
                 tr("所选的是游戏目录。要用游戏自带的函数表，请先在“设置 → Warcraft III 安装目录…”中把游戏目录设成它，再在这里选一次。"));
             return;
         }
-    } else if (!HasUiCatalogConfig(externalRoot)) {
-        AddDiagnostic(
-            tr("错误"), tr("UI"), tr("UI_NO_CONFIG"),
-            tr("所选目录不包含 ui/config、share/mpq/config 或 config，已拒绝切换：%1")
-                .arg(QString::fromStdWString(externalRoot.wstring())));
-        QMessageBox::warning(
-            this,
-            tr("UI 数据根无效"),
-            tr("所选目录不包含 ui/config、share/mpq/config 或 config。\n"
-               "请直接选择一个完整的外部 UI 数据根。"));
-        return;
+    } else {
+        const auto roots = War3Map::Trigger::UiCatalog::UiRootsNear(externalRoot);
+        if (roots.size() != 1) {
+            QStringList names;
+            for (const auto& root : roots) names << QDir::toNativeSeparators(QString::fromStdWString(root.wstring()));
+            AddDiagnostic(
+                tr("错误"), tr("UI"), tr("UI_NO_CONFIG"),
+                (roots.empty() ? tr("所选目录里没有触发器函数库（找不到 ui\\config 或 share\\mpq\\config），没有切换：%1")
+                               : tr("所选目录里不止一份触发器函数库，没有切换：%1"))
+                    .arg(QString::fromStdWString(externalRoot.wstring())));
+            QMessageBox::warning(
+                this,
+                roots.empty() ? tr("没有找到函数库") : tr("不止一份函数库"),
+                roots.empty() ? tr("这个目录里没有 YDWE 或 KKWE 的触发器函数库。\n"
+                                   "请选它们的安装目录，也就是里面直接有 ui 或 share 文件夹的那一层。")
+                              : tr("这个目录里有几份函数库，请选其中一个：\n%1").arg(names.join(QLatin1Char('\n'))));
+            return;
+        }
+        externalRoot = roots.front();
     }
 
     // 在询问用户是否放弃当前修改之前先完整解析候选 Catalog。
@@ -385,9 +404,8 @@ void MainWindow::SelectUiDataRoot() {
         }
         QMessageBox::warning(
             this,
-            tr("UI Catalog 验证失败"),
-            tr("所选数据根无法完整解析，已保留当前项目与未导出修改。\n"
-               "请查看底部诊断。"));
+            tr("函数库读不出来"),
+            tr("这份函数库有问题，没有换过去：\n%1").arg(FirstErrorText(validatedCatalog.diagnostics)));
         return;
     }
 
@@ -409,9 +427,10 @@ void MainWindow::SelectUiDataRoot() {
                 }
                 QMessageBox::warning(
                     this,
-                    tr("UI Catalog 与当前地图不兼容"),
-                    tr("候选数据根无法解析当前 WTG/WCT，已保留当前 Catalog、项目与未导出修改。\n"
-                       "诊断会显示 WTG 中的原始函数名；请补回对应库后重试。"));
+                    tr("函数库里缺这张图用到的函数"),
+                    tr("用这份函数库读不出这张图的触发器，没有换过去：\n%1\n\n"
+                       "请选做这张图时用的 YDWE / KKWE，或者在它的函数库里打开缺的那个库。")
+                        .arg(FirstErrorText(parsed.diagnostics)));
                 return;
             }
         }
@@ -431,13 +450,13 @@ void MainWindow::SelectUiDataRoot() {
     AddDiagnostic(
         tr("信息"), tr("UI"), tr("UI_ROOT_SET"),
         useGame ? tr("已改用游戏自带的函数表：%1").arg(QString::fromStdWString(externalRoot.wstring()))
-                : tr("已切换到外部 UI 数据根（仅读）：%1")
+                : tr("已换成这份触发器函数库（只读，不会改动里面的文件）：%1")
                       .arg(QString::fromStdWString(externalRoot.wstring())));
     if (!project_->projectRoot_.empty()) {
         project_->LoadTriggers();
         UpdateExportAvailability();
         ActivateModule("triggers");
     } else {
-        statusBar()->showMessage(useGame ? tr("已改用游戏自带的函数表。") : tr("已保存外部 UI 数据根。"), 8000);
+        statusBar()->showMessage(useGame ? tr("已改用游戏自带的函数表。") : tr("已设置触发器函数库目录。"), 8000);
     }
 }

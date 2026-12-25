@@ -1019,6 +1019,23 @@ void TestToolchainLayouts(const std::filesystem::path& root) {
     Require(FindTemplateW3x2lniRoot(root / "legacy-slk" / "share" / "mpq") == ScriptToolchainInstallRoot(root / "legacy-slk"),
         "w3x2lni data found when share/mpq was selected");
     Require(!FindTemplateW3x2lniRoot(root / "modern" / "ui").has_value(), "a toolchain without w3x2lni data still reports it missing");
+    // 选目录时差一两层：选进里面的回到安装目录，选在外面一层的找到里面那一份；有几份就都列出来。
+    const auto installed = root / "legacy-slk", outside = root / "outside";
+    const auto found = [](const std::filesystem::path& selected) { return Trigger::UiCatalog::UiRootsNear(selected); };
+    const auto only = [&](const std::filesystem::path& selected, const std::filesystem::path& expected) {
+        const auto roots = found(selected);
+        return roots.size() == 1 && roots.front() == expected.lexically_normal();
+    };
+    std::filesystem::create_directories(installed / "share" / "mpq" / "base");
+    std::filesystem::create_directories(installed / "bin");
+    Require(only(installed, installed) && only(root / "modern-slk" / "ui", root / "modern-slk" / "ui"), "a usable folder is kept as chosen");
+    Require(only(installed / "share", installed) && only(installed / "bin", installed)
+        && only(installed / "share" / "mpq" / "base", installed), "a folder inside the installation leads back to it");
+    WriteText(outside / "KK" / "share" / "mpq" / "config", "base\n");
+    std::filesystem::create_directories(outside / "notes");
+    Require(only(outside, outside / "KK"), "the only installation one level below is found");
+    WriteText(outside / "YD" / "ui" / "config", "base\n");
+    Require(found(outside).size() == 2 && found(outside / "notes").empty() && found({}).empty(), "several are listed, none is guessed");
     const auto frozen = ResolveScriptToolchainLayout({root / "modern", 24, {}});
     Require(frozen.Succeeded(), "layout for stale binding check");
     TestScriptUserSources(root, *frozen.value);
