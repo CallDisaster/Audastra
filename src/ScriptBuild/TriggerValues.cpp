@@ -3,6 +3,7 @@
 #include "ScriptNames.h"
 
 #include "War3MapCore/Script/MapScript.h"
+#include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/Trigger/TriggerReal.h"
 
 namespace War3Map::Script::detail {
@@ -124,7 +125,7 @@ void TriggerEmitter::PutNativeValue(const Arg& arg, const std::string& slotType)
                 diagnostic.origin = arg.origin;
                 // 写出是哪个触发器里的哪个值，作者才能找到要改的地方。
                 diagnostic.message += "（" + (trigger_ != nullptr ? "触发器“" + trigger_->name.text + "”，" : std::string{})
-                    + slotType + " 固定值：" + value.substr(0, 80) + "）";
+                    + slotType + " 固定值：" + std::string(Text::HeadUtf8(value, 80)) + "）";
                 diagnostics_.push_back(std::move(diagnostic));
             }
             return;

@@ -2,6 +2,7 @@
 
 #include "TriggerItemText.h"
 #include "War3MapCore/Collab/ItemBytes.h"
+#include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/Trigger/TriggerNodeReplacement.h"
 
 #include <algorithm>
@@ -284,12 +285,9 @@ std::optional<Trigger::RawText> RawOf(const TextItem& item) {
 std::string ShownText(const TextItem& item) {
     constexpr std::size_t kMaximum = 200;
     const auto raw = RawOf(item);
-    auto text = raw ? raw->text : Trigger::DecodeSourceText(std::as_bytes(std::span(item.bytes))).text;
+    const auto text = raw ? raw->text : Trigger::DecodeSourceText(std::as_bytes(std::span(item.bytes))).text;
     if (text.size() <= kMaximum) return text;
-    std::size_t end = kMaximum;
-    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80) --end;
-    text.resize(end);
-    return text + "…";
+    return std::string(Text::HeadUtf8(text, kMaximum)) + "…";
 }
 } // namespace Detail
 

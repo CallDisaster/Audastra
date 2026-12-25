@@ -2,6 +2,7 @@
 
 #include "War3MapCore/Feedback/Privacy.h"
 #include "War3MapCore/Feedback/RunLog.h"
+#include "War3MapCore/Text/TextUtil.h"
 
 #include <QAbstractButton>
 #include <QCheckBox>
@@ -36,13 +37,10 @@ QString Printable(const QString& text) {
 std::string Bounded(const QString& text, qsizetype maxBytes, bool fromEnd = false) {
     auto bytes = Printable(text).toUtf8();
     if (bytes.size() <= maxBytes) return bytes.toStdString();
-    qsizetype cut = fromEnd ? bytes.size() - maxBytes : maxBytes;
-    if (fromEnd) {
-        while (cut < bytes.size() && (static_cast<unsigned char>(bytes[cut]) & 0xC0) == 0x80) ++cut;
-        return bytes.mid(cut).toStdString();
-    }
-    while (cut > 0 && (static_cast<unsigned char>(bytes[cut]) & 0xC0) == 0x80) --cut;
-    return bytes.left(cut).toStdString();
+    if (!fromEnd) return std::string(War3Map::Text::HeadUtf8({bytes.constData(), static_cast<std::size_t>(bytes.size())}, static_cast<std::size_t>(maxBytes)));
+    auto cut = bytes.size() - maxBytes;
+    while (cut < bytes.size() && (static_cast<unsigned char>(bytes[cut]) & 0xC0) == 0x80) ++cut;
+    return bytes.mid(cut).toStdString();
 }
 
 QString PlainText(const QString& text) {

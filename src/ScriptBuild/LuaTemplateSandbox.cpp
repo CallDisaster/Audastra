@@ -2,6 +2,7 @@
 #include "War3MapCore/LuaSandbox/LuaSandbox.h"
 #include "War3MapCore/Script/ScriptToolchainLayout.h"
 #include "War3MapCore/Script/ScriptToolchainProfile.h"
+#include "War3MapCore/Text/TextUtil.h"
 
 #include "LuaTemplateSlkBridge.h"
 #include "ScriptNames.h"
@@ -231,7 +232,7 @@ int Print(lua_State* lua) {
         line += luaL_tolstring(lua, i, nullptr);
         lua_pop(lua, 1);
     }
-    if (host.messages.size() < 200) host.messages.push_back(line.substr(0, 4096));
+    if (host.messages.size() < 200) host.messages.emplace_back(Text::HeadUtf8(line, 4096));
     return 0;
 }
 

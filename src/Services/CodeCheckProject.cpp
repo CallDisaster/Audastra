@@ -15,6 +15,7 @@
 #include "War3MapCore/Script/ScriptQueries.h"
 #include "War3MapCore/Script/ScriptToolchainLayout.h"
 #include "War3MapCore/Services/ScriptSavePreparation.h"
+#include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/TriggerEditing.h"
 #include "War3MapCore/Trigger/TriggerTextNotation.h"
@@ -45,7 +46,7 @@ std::string BytesText(const std::vector<std::byte>& bytes) {
 }
 std::string Reason(const std::vector<Diagnostic>& diagnostics, std::string fallback) {
     if (diagnostics.empty()) return fallback;
-    return diagnostics.front().code + "：" + diagnostics.front().message.substr(0, 2048);
+    return diagnostics.front().code + "：" + std::string(Text::HeadUtf8(diagnostics.front().message, 2048));
 }
 Script::ScriptUserSourceRequest ModernUserSources(const Script::ScriptToolchainLayout& layout,
     const CodeCheckProjectSnapshot& snapshot, const std::filesystem::path& mapDirectory) {

@@ -1,6 +1,7 @@
 #include "War3MapCore/Feedback/RunLog.h"
 
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/Text/TextUtil.h"
 
 #include <algorithm>
 #include <atomic>
@@ -116,7 +117,7 @@ std::string LevelText(Level level) {
 
 std::string Line(Level level, std::string_view area, std::string_view message) {
     std::string text = Timestamp(false) + " [" + LevelText(level) + "] #" + std::to_string(ThreadId()) + " [" + std::string(area) + "] ";
-    const auto bounded = message.substr(0, kMessageLimit);
+    const auto bounded = Text::HeadUtf8(message, kMessageLimit);
     for (std::size_t i = 0; i < bounded.size(); ++i) {
         const char c = bounded[i];
         if (c == '\r') continue;

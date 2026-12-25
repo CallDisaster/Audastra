@@ -1,4 +1,5 @@
 #include "War3MapCore/Script/ScriptPipeline.h"
+#include "War3MapCore/Text/TextUtil.h"
 
 #include "TemplateImports.h"
 
@@ -650,7 +651,7 @@ TemplateResult EvaluateTemplates(std::string_view text, const TemplateContext& c
             if (!rendered) {
                 if (errors++ < 50) {
                     result.diagnostics.push_back({DiagnosticSeverity::Error, "Script.Template", "TEMPLATE_EXPRESSION",
-                        "第 " + std::to_string(lineOf(open)) + " 行：" + (error.empty() ? "表达式结果为空值" : error) + "：" + std::string(code.substr(0, 120)), {}});
+                        "第 " + std::to_string(lineOf(open)) + " 行：" + (error.empty() ? "表达式结果为空值" : error) + "：" + std::string(Text::HeadUtf8(code, 120)), {}});
                 }
             } else {
                 result.text.append(*rendered);

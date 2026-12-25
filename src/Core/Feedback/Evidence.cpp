@@ -2,6 +2,7 @@
 
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/Text/TextUtil.h"
 
 #include <algorithm>
 #include <deque>
@@ -46,15 +47,7 @@ std::string Printable(std::string_view text) {
         const auto u = static_cast<unsigned char>(c);
         result.push_back(u < 0x20 || u == 0x7f ? '?' : c);
     }
-    return result.size() > 300 ? result.substr(0, 300) : result;
-}
-
-// 按 UTF-8 字符边界截取前 maxBytes 字节。
-std::string Utf8Prefix(std::string_view text, std::size_t maxBytes) {
-    if (text.size() <= maxBytes) return std::string(text);
-    auto cut = maxBytes;
-    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
-    return std::string(text.substr(0, cut));
+    return std::string(Text::HeadUtf8(result, 300));
 }
 
 struct Collector {
@@ -167,7 +160,7 @@ void RecordFailureEvidence(std::vector<std::string> errorCodes, std::vector<Evid
     // 只留正文开头（够匹配、不囤长文本）；太短的不用来匹配，免得误配到别的报错。
     std::vector<std::string> keys;
     for (auto& message : messages) {
-        auto key = Utf8Prefix(message, 120);
+        auto key = std::string(Text::HeadUtf8(message, 120));
         if (key.size() >= 12) keys.push_back(std::move(key));
     }
     std::scoped_lock lock(BoardLock());

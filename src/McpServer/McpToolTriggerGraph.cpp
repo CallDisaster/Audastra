@@ -866,7 +866,7 @@ QJsonObject QueryDocumentImpl(const TriggerDocument& document, const UiCatalog& 
             if (begin == std::string::npos) continue;
             auto line = text.substr(begin, text.find('\n', begin) - begin);
             line.erase(0, line.find_first_not_of(' '));
-            if (line.size() > 2048) line = line.substr(0, 2048) + "…";
+            if (line.size() > 2048) line = std::string(Text::HeadUtf8(line, 2048)) + "…";
             bytes += line.size();
             const auto trigger = triggersById.find(eca.sourceTriggerId);
             examples[eca.name.text].append(QJsonObject{{"trigger", RefJson(GraphRecordKind::Trigger, eca.sourceTriggerId)},

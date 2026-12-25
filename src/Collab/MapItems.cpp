@@ -1,4 +1,5 @@
 #include "MapItemTable.h"
+#include "War3MapCore/Text/TextUtil.h"
 
 #include <algorithm>
 #include <charconv>
@@ -28,9 +29,7 @@ std::string Shown(std::string_view bytes) {
         auto text = std::string(in.Text());
         if (in.Finished() && std::ranges::none_of(text, [](unsigned char code) { return code < 32 && code != '\r' && code != '\n' && code != '\t'; })) {
             if (text.size() <= kMaximum) return text;
-            std::size_t end = kMaximum;
-            while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80) --end;
-            return text.substr(0, end) + "…";
+            return std::string(Text::HeadUtf8(text, kMaximum)) + "…";
         }
     }
     ItemReader in(bytes);

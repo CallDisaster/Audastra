@@ -15,6 +15,7 @@
 #include "War3MapCore/Runtime/LuaObjectSnapshot.h"
 #include "War3MapCore/Lua/LuaModuleScan.h"
 #include "War3MapCore/ScriptLimits.h"
+#include "War3MapCore/Text/TextUtil.h"
 #include "RuntimePeInspection.h"
 #include "MapTestPluginRuntime.h"
 
@@ -110,7 +111,7 @@ Result<ProgramFile> ParseScript(std::string_view text, std::string_view name) {
     auto parsed = ParseProgram(std::move(tokens));
     if (!parsed.errors.empty())
         return Failure<ProgramFile>("MAP_TEST_SCRIPT_MALFORMED", std::string(name) + ":"
-            + std::to_string(parsed.errors.front().line) + " " + parsed.errors.front().message.substr(0, 180));
+            + std::to_string(parsed.errors.front().line) + " " + std::string(Text::HeadUtf8(parsed.errors.front().message, 180)));
     return Result<ProgramFile>::Success(std::move(parsed));
 }
 
@@ -136,7 +137,7 @@ Status CollectSymbols(const ProgramFile& file, std::string_view name, Symbols& s
         const auto body = ParseFunctionBody(file.tokens, function);
         if (!body.errors.empty())
             return Status::Failure("Map.Test.Runtime", "MAP_TEST_SCRIPT_MALFORMED", std::string(name) + ":"
-                + std::to_string(body.errors.front().line) + " " + body.errors.front().message.substr(0, 180));
+                + std::to_string(body.errors.front().line) + " " + std::string(Text::HeadUtf8(body.errors.front().message, 180)));
         addCalls(body.pool);
     }
     addCalls(file.globalPool);

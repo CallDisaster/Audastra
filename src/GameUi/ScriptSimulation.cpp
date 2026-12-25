@@ -86,7 +86,7 @@ std::string FormatReal(double value, int precision, int width = 0) {
 
 std::string Label(std::string_view text) {
     std::string label = Text::TrimCWhitespaceCopy(text);
-    if (label.size() > kMaxLabel) label = label.substr(0, kMaxLabel) + "…";
+    if (label.size() > kMaxLabel) label = std::string(Text::HeadUtf8(label, kMaxLabel)) + "…";
     return label;
 }
 

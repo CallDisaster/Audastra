@@ -1,4 +1,5 @@
 #include "War3MapCore/Plugins/NotificationQueue.h"
+#include "War3MapCore/Text/TextUtil.h"
 
 #include <nlohmann/json.hpp>
 
@@ -16,9 +17,7 @@ constexpr std::string_view kSubsystem = "Plugins.Notifications";
 std::string Clip(std::string text, std::size_t maxBytes) {
     if (text.size() <= maxBytes) return text;
     constexpr std::string_view ellipsis = "\xE2\x80\xA6"; // …
-    std::size_t end = maxBytes - ellipsis.size();
-    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) --end;
-    text.resize(end);
+    text.resize(Text::HeadUtf8(text, maxBytes - ellipsis.size()).size());
     text += ellipsis;
     return text;
 }

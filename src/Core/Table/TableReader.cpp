@@ -1,6 +1,7 @@
 #include "TableInternal.h"
 
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/Text/TextUtil.h"
 
 #include <algorithm>
 #include <system_error>
@@ -143,9 +144,7 @@ void WindowCollector::Cell(std::uint32_t row, std::uint32_t column, std::string 
     lastColumnInRequested_ = std::max(lastColumnInRequested_, column);
     if (windowEmpty_ || row < windowFirstRow_ || row > windowLastRow_ || column > windowLastColumn_) return;
     if (text.size() > kMaxCellTextBytes) {
-        std::size_t cut = kMaxCellTextBytes;
-        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
-        text.resize(cut);
+        text.resize(Text::HeadUtf8(text, kMaxCellTextBytes).size());
         ++truncatedCells_;
     }
     cells_[{row, column}] = std::move(text);

@@ -1,6 +1,7 @@
 #include "War3MapCore/Services/WorldSelection.h"
 #include "War3MapCore/Services/CommandRegistry.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
+#include "War3MapCore/Text/TextUtil.h"
 
 #include <algorithm>
 #include <limits>
@@ -175,7 +176,7 @@ struct ObjectLookup {
     }
 };
 void BoundText(std::string& text, bool& partial) {
-    if (text.size() > kTextBytes) { text.resize(kTextBytes); partial = true; }
+    if (text.size() > kTextBytes) { text.resize(Text::HeadUtf8(text, kTextBytes).size()); partial = true; }
 }
 std::size_t RowBytes(const WorldObjectRow& row) {
     const auto identity = row.id ? std::visit([](const auto& id) -> std::size_t {

@@ -2,6 +2,7 @@
 #include "WorldViewport.h"
 #include "WorldDiagnosticJson.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Text/TextUtil.h"
 
 #include <QEvent>
 #include <QVariant>
@@ -281,7 +282,7 @@ void WorldBuildingSplatPresenter::BeginNext() {
                 for (const auto& diagnostic : diagnostics) {
                     if (cache.resourceIssues.size() == 32) break;
                     auto bounded = diagnostic;
-                    if (bounded.message.size() > 1024) bounded.message.resize(1024);
+                    bounded.message.resize(Text::HeadUtf8(bounded.message, 1024).size());
                     cache.resourceIssues.push_back(std::move(bounded));
                 }
             };
