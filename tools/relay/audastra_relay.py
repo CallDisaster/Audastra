@@ -264,7 +264,8 @@ class Relay:
                 await self._say(other_writer, OPEN)
                 await self._join(room, (reader, writer), (other_reader, other_writer))
             finally:
-                done.set_result(None)
+                if not done.done():  # 整个服务停下来时，对面那条可能已经先取消了
+                    done.set_result(None)
         finally:
             self.waiting.pop(token, None)
             room.pairs -= 1

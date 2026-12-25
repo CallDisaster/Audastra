@@ -132,6 +132,16 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         finally:
             relay.WAIT_SECONDS = saved
 
+    async def test_stopping_in_the_middle_of_a_pair_is_quiet(self):
+        """正在转发时停掉服务：几条连接一起取消，日志里不该冒出“状态不对”的异常。"""
+        await self.meet(await self.host())
+        serving = [task for task in asyncio.all_tasks() if task.get_coro().__qualname__ == "Relay.serve"]
+        self.assertEqual(len(serving), 3)
+        for task in serving:
+            task.cancel()
+        ends = await asyncio.gather(*serving, return_exceptions=True)
+        self.assertEqual([end for end in ends if isinstance(end, Exception)], [])
+
     async def test_the_host_comes_at_the_last_moment(self):
         control = await self.host()
         real = asyncio.wait_for
@@ -163,6 +173,7 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
         writer.write(b"GET / HTTP/1.1\r\nHost: somewhere.example\r\n\r\n")
         self.assertEqual(await asyncio.wait_for(reader.read(), 3), b"")
+        writer.close()
 
 
 class Speaker(asyncio.DatagramProtocol):

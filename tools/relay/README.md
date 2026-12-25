@@ -34,7 +34,7 @@ systemctl status audastra-room
 
 ## 在 Windows 上运行
 
-双击 `start-handshake.bat`（只握手）或 `start-relay.bat`（握手加中转）。文件夹里带着 `python` 的直接能用，没带的要先装 Python 3.11 以上。
+双击 `start-handshake.bat`（只握手）或 `start-relay.bat`（握手加中转）。文件夹里带着 `python` 的直接能用（要 Windows 10 或 Server 2016 以上），没带的要先装 Python 3.11 以上。
 
 第一次运行时 Windows 会问是否允许访问网络，选允许。窗口关掉就停了。要换端口或限速，用记事本打开那个文件，改 `audastra_relay.py` 后面的选项。
 
