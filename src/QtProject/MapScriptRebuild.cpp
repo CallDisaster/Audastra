@@ -214,6 +214,7 @@ EditorProject::ScriptRebuild EditorProject::PrepareScriptRebuild(MapSaveJob& job
     sources.omitWarVKObjects = testOmitWarVKObjects_;
     sources.allowMissingToolchain = !testScenarioPlan_ && !triggerDirty_ && !(mapEdits_ && mapEdits_->IsDirty()) && !ownedScriptPending
         && !testOmitWarVKObjects_;
+    if (!triggerDocument_) sources.unreadTriggers = triggerStatus_.toStdString();
 
     job.preserveUnaffectedScript = !testScenarioPlan_;
     optionsTiming.Finish();

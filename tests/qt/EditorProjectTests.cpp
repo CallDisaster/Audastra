@@ -1680,6 +1680,15 @@ void EditorProjectTests::TriggerChangesCannotSkipUnpreparedFramework() {
         QVERIFY(!job.scriptSkipped); QVERIFY(!job.script); QVERIFY(!std::filesystem::exists(job.target));
     }
     QVERIFY(ModelHasCode(*project.diagnosticsModel_, "SCRIPT_INPUT_MISSING"));
+    // 打开时说过触发器为什么没读出来：没动过触发器的（只改了物编）沿用原来的脚本，动过的照旧拒绝。
+    project.triggerStatus_ = QStringLiteral("made-up reason");
+    for (bool triggerDirty : {false, true}) {
+        project.triggerDirty_ = triggerDirty;
+        MapSaveJob job; QVERIFY(job.FreezeArchive(*opened.value).Succeeded());
+        QCOMPARE(project.PrepareScriptRebuild(job), triggerDirty ? EditorProject::ScriptRebuild::Failed : EditorProject::ScriptRebuild::Skipped);
+        QCOMPARE(job.scriptSkipped, !triggerDirty); QVERIFY(!job.script);
+    }
+    QVERIFY(ModelHasCode(*project.diagnosticsModel_, "SCRIPT_KEPT_TRIGGERS_UNREAD"));
 }
 
 // 恢复的工程用内嵌定义编辑；脚本构建与代码检查的 include、注入目录仍取本机实际数据根。

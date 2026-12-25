@@ -606,6 +606,14 @@ void TestIndependentUiPreparationGate() {
                 const auto prepared = PrepareScriptSaveInputs(task, std::move(inputs));
                 Require(!prepared.Succeeded() && HasCode(prepared.diagnostics, "SCRIPT_INPUT_MISSING") &&
                     !task.script && !task.scriptSkipped, "framework entrance cannot convert missing actual script inputs into a skip");
+                // 说得出触发器为什么没读出来，改的东西又不进脚本：沿用原来的脚本，原因写进警告。
+                MapSaveTask kept; Require(kept.FreezeArchive(*opened.value).Succeeded(), "freeze a source with unread triggers");
+                ScriptSaveInputSources unread; unread.toolRoot = ui; unread.uiRoot = ui; unread.allowMissingToolchain = allow; unread.unreadTriggers = "made-up reason";
+                const auto result = PrepareScriptSaveInputs(kept, std::move(unread));
+                Require(result.Succeeded() == allow && kept.scriptSkipped == allow && !kept.script
+                    && HasCode(result.diagnostics, allow ? "SCRIPT_KEPT_TRIGGERS_UNREAD" : "SCRIPT_INPUT_MISSING"), "unread triggers keep the script only where it is safe");
+                if (allow) Require(result.diagnostics.back().severity == DiagnosticSeverity::Warning
+                    && result.diagnostics.back().message.ends_with("made-up reason"), "the warning says why they were not read");
             }
         }
         for (const bool allow : {false, true}) {

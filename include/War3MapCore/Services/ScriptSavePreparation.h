@@ -39,6 +39,8 @@ struct ScriptSaveInputSources {
     std::string scriptMember;
     std::uint64_t documentRevision = 0;
     bool allowMissingToolchain = false; // 仅供可安全沿用源脚本的事务。
+    // 触发器没有读出来的原因。只有上面那种事务才沿用源脚本，并把原因写进警告；没有写原因的缺输入照旧拒绝。
+    std::string unreadTriggers;
     bool omitWarVKObjects = false;      // 联动测试的副本，见 MapScriptBuildRequest::omitWarVKObjects
 };
 

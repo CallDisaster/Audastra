@@ -354,6 +354,15 @@ Result<ScriptSavePreparationState> PrepareScriptSaveInputs(
             return skipped;
         }
 
+        if (!sources.triggers && !sources.unreadTriggers.empty() && sources.allowMissingToolchain && !sources.luaTarget) {
+            // 触发器没动过，改的东西（物编、导入的文件）也不进脚本：原来的脚本照样能用，不能因为触发器读不出来就什么都存不了。
+            task.scriptSkipped = true;
+            task.scriptLayers.clear();
+            auto kept = PreparationResult::Success(ScriptSavePreparationState::Skipped);
+            kept.diagnostics.push_back({DiagnosticSeverity::Warning, "ScriptSave.Prepare", "SCRIPT_KEPT_TRIGGERS_UNREAD",
+                "触发器没有读出来，这次没有重建游戏脚本，触发器和脚本都照原样留着。" + sources.unreadTriggers, {}});
+            return kept;
+        }
         if (!sources.triggers || !sources.catalog || sources.scriptMember.empty()) {
             return Fail("SCRIPT_INPUT_MISSING", "缺少已解析的触发器、函数目录或游戏脚本成员。");
         }
