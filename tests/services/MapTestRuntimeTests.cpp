@@ -1052,7 +1052,25 @@ void HandwrittenLuaEntriesSelectRuntime() {
 
     auto missing = fixture.Artifact(members(entry, {}));
     helpers(missing);
-    FailureCode(Script::BuildIndependentMapTestLaunchPlan(missing), "MAP_TEST_LUA_ENTRY_MISSING", "missing entry file stops before launch");
+    plan = Script::BuildIndependentMapTestLaunchPlan(missing);
+    Success(plan, "a missing entry file does not stop the test");
+    Require(hasCode(plan, "MAP_TEST_LUA_ENTRY_MISSING") && !plan.value->useOwnedLuaRuntime && plan.value->luaEntryModules.empty()
+        && plan.value->runtimeRoot.empty(), "without any Lua to run the map starts like in the original game, and the author is told");
+    auto stray = fixture.Artifact(members(entry, {{"lib\\bad.lua", Bytes("local x = 1\nx = \n")}}));
+    helpers(stray);
+    Success(Script::BuildIndependentMapTestLaunchPlan(stray), "files that nothing loads are not interpreted");
+    auto partly = fixture.Artifact(members(Script("    call Cheat(\"exec-lua: gone\")\n    call Cheat(\"exec-lua: main\")"), {{"main.lua", Bytes("return 1\n")}}));
+    helpers(partly);
+    plan = Script::BuildIndependentMapTestLaunchPlan(partly);
+    Success(plan, "one missing entry leaves the others alone");
+    Require(hasCode(plan, "MAP_TEST_LUA_ENTRY_MISSING") && plan.value->useOwnedLuaRuntime
+        && plan.value->luaEntryModules == std::vector<std::string>{"main"}, "the entry that exists still runs");
+    fixture.Runtime(missing, Services::MapTestRuntimeLayout::YdweTree, true);
+    missing.handwrittenLuaEngine = Services::MapTestLuaEngine::Ydwe;
+    plan = Script::BuildIndependentMapTestLaunchPlan(missing);
+    Success(plan, "the YDWE engine gets the entry");
+    Require(hasCode(plan, "MAP_TEST_LUA_ENTRY_MISSING") && !plan.value->runtimeRoot.empty()
+        && plan.value->luaEntryModules == std::vector<std::string>{"main"}, "YDWE looks for modules outside the map as well");
     auto broken = fixture.Artifact(members(entry, {{"main.lua", Bytes("return 1\n")}, {"lib\\bad.lua", Bytes("local x = 1\nx = \n")}}));
     helpers(broken);
     const auto syntax = Script::BuildIndependentMapTestLaunchPlan(broken);

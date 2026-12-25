@@ -148,6 +148,7 @@ struct RuntimeRequirement {
     Services::ExternalNativeRequirements signatures;
     Services::ExternalNativeRequirements luaNatives;
     std::vector<std::string> luaEntries; // 脚本里 Cheat("exec-lua: ...") 的模块，按出现顺序
+    std::vector<std::string> missingLua; // 其中地图里没有文件的
     std::vector<std::string> nonUtf8Lua; // 自带 Lua 环境只接受 UTF-8 正文
     std::set<std::string> luaModules;
     std::vector<std::string> embeddedDlls;
@@ -197,22 +198,23 @@ std::string LowerAscii(std::string text) {
     return text;
 }
 
-// 启动前检查手写 Lua：入口文件存在，地图里所有 .lua 文件通过 Lua 5.3 语法检查（含 |xxxx| 四字码）。
-// 出错时指出文件和行，避免进游戏后才发现。
+// 启动前检查手写 Lua：地图里所有 .lua 文件通过 Lua 5.3 语法检查（含 |xxxx| 四字码），
+// 出错时指出文件和行，避免进游戏后才发现。入口文件不在图里只记下来：游戏里不过是这一个模块不运行，不挡住测试。
 Status CheckHandwrittenLua(const Mpq::MpqArchive& map, const std::vector<Mpq::MpqStrictFileInfo>& files,
-    RuntimeRequirement& requirement, bool scanOwnedLookups) {
+    RuntimeRequirement& requirement, bool ownedEngine) {
     std::vector<std::string> names;
     std::set<std::string> seen;
     const auto add = [&](std::string member) {
         if (seen.insert(LowerAscii(member)).second) names.push_back(std::move(member));
     };
-    for (const auto& module : requirement.luaEntries) {
+    // 自带环境只从地图里读；YDWE 的引擎还会到别处找，入口照样交给它。
+    std::erase_if(requirement.luaEntries, [&](const std::string& module) {
         const auto member = Audastra::Runtime32::LuaModuleMember(module);
-        if (!map.HasFile(member))
-            return Status::Failure("Map.Test.Runtime", "MAP_TEST_LUA_ENTRY_MISSING",
-                "脚本用 exec-lua 加载模块 “" + module + "”，但地图里没有 " + member + "。请在 Lua 脚本页导入该文件后再测试。");
-        add(member);
-    }
+        if (map.HasFile(member)) { add(member); return false; }
+        requirement.missingLua.push_back(module);
+        return ownedEngine;
+    });
+    if (requirement.luaEntries.empty()) return Status::Ok(); // 没有要运行的 Lua，图里别的 .lua 也不会执行
     for (const auto& file : files) {
         if (LowerAscii(file.name) == LowerAscii(std::string(Audastra::Runtime32::kLuaObjectSnapshotMember))) continue;
         if (file.name.size() < 4 || LowerAscii(file.name.substr(file.name.size() - 4)) != ".lua") continue;
@@ -230,7 +232,7 @@ Status CheckHandwrittenLua(const Mpq::MpqArchive& map, const std::vector<Mpq::Mp
             return Status::Failure("Map.Test.Runtime", "MAP_TEST_LUA_BUDGET", "地图里的 Lua 文件合计超过 32 MiB。");
         const auto text = View(*read.value);
         if (!Audastra::Runtime32::LuaMailboxUtf8(text)) requirement.nonUtf8Lua.push_back(name);
-        if (scanOwnedLookups && requirement.nonUtf8Lua.empty() && !requirement.luaNativeBudgetExceeded) {
+        if (ownedEngine && requirement.nonUtf8Lua.empty() && !requirement.luaNativeBudgetExceeded) {
             const auto lookups = Lua::ScanJapiNativeLookups(text);
             requirement.luaNativeBudgetExceeded = !lookups.complete;
             for (const auto& lookup : lookups.lookups) {
@@ -946,6 +948,10 @@ Result<Services::MapTestLaunchPlan> BuildIndependentMapTestLaunchPlan(const Serv
                     "本次选择提供者 " + file.providerId + "，文件 " + IO::PathUtf8(file.path) + "。"});
         }
         // 作者手写 Lua 必须有 Lua 运行环境才会执行；普通游戏会把 exec-lua 当作无效作弊码忽略。
+        for (const auto& module : requirements.value->missingLua)
+            notes.push_back({DiagnosticSeverity::Warning, "Map.Test.Runtime", "MAP_TEST_LUA_ENTRY_MISSING",
+                "脚本用 exec-lua 加载模块 “" + module + "”，但地图里没有 " + Audastra::Runtime32::LuaModuleMember(module)
+                + "，这个模块不会运行。需要它的话，请在 Lua 脚本页导入该文件。"});
         bool handwrittenYdwe = false;
         if (!requirements.value->luaModules.empty()) {
             std::string list;
