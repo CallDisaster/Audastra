@@ -1,4 +1,5 @@
 #include "War3MapCore/Text/TextUtil.h"
+#include "ObjectNames.h"
 #include "ObjectClassification.h"
 
 #include "ObjectModels.h"
@@ -85,9 +86,7 @@ QString DestructableCategory(const std::string& value) {
 } // namespace
 
 QString KindName(ObjectType type) {
-    static const char* const kNames[] = {"单位", "技能", "物品", "魔法效果", "科技", "装饰物", "可破坏物"};
-    const auto index = static_cast<std::size_t>(type);
-    return index < std::size(kNames) ? Tr(kNames[index]) : QString{};
+    return ObjectTypeLabel(type);
 }
 
 QString RootLabel(ObjectType type, bool custom) {

@@ -4,6 +4,7 @@
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
+#include "War3MapCore/Services/CampaignService.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
 
 #include <array>
@@ -87,30 +88,42 @@ EditorProject::AssetMentionScan EditorProject::FindAssetMentions(const QStringLi
     return scan;
 }
 
-void EditorProject::VisitAssetBytes(const std::function<bool(const QString& key)>& accept,
-    const std::function<void(const QString& path, std::vector<std::byte> bytes)>& visit, QStringList& unread) const {
+std::vector<EditorProject::AssetFile> EditorProject::AssetFiles(const std::function<bool(const QString& key)>& accept,
+    QStringList& unread) const {
+    using Bytes = std::optional<std::vector<std::byte>>;
+    std::vector<AssetFile> files;
     const auto& folder = LuaFolderSource();
     if (folder.Active()) {
         for (const auto& file : folder.Snapshot()->files)
-            if (const auto path = QString::fromStdString(file.path); accept(AssetKey(path))) visit(path, *file.bytes);
+            if (const auto path = QString::fromStdString(file.path); accept(AssetKey(path)))
+                files.push_back({path, [bytes = file.bytes]() -> Bytes { return *bytes; }});
     } else if (folder.Linked() && !folder.Missing()) {
         unread << QStringLiteral("*.lua");
     }
     const bool foldersLua = folder.Linked() && !folder.Missing();
-    for (const auto& entry : AssetEntries()) {
+    for (auto& entry : AssetEntries()) {
         const auto key = AssetKey(entry.path);
         if (!accept(key) || (foldersLua && key.endsWith(QLatin1String(".lua")))) continue;
-        std::optional<std::vector<std::byte>> bytes;
-        if (entry.ownedPayload) bytes = *entry.ownedPayload;
-        else if (!entry.diskPath.isEmpty()) {
-            auto read = IO::ReadFileBytes(std::filesystem::path(entry.diskPath.toStdWString()), kMaxScanBytes);
-            if (read.Succeeded() && read.value) bytes = std::move(*read.value);
-        } else if (!entry.originalPath.isEmpty() && !entry.ambiguous) {
-            auto read = ReadMapMember(entry.originalPath.toStdString());
-            if (read.Succeeded() && read.value) bytes = std::move(*read.value);
-        }
-        if (bytes) visit(entry.path, std::move(*bytes));
-        else unread << entry.path;
+        const auto path = entry.path;
+        files.push_back({path, [this, entry = std::move(entry)]() -> Bytes {
+            if (entry.ownedPayload) return *entry.ownedPayload;
+            Result<std::vector<std::byte>> read;
+            if (!entry.diskPath.isEmpty())
+                read = IO::ReadFileBytes(std::filesystem::path(entry.diskPath.toStdWString()), kMaxScanBytes);
+            else if (entry.originalPath.isEmpty() || entry.ambiguous) return std::nullopt;
+            else if (campaignScope_) read = campaignScope_->ReadMember(campaignScope_->Revision(), entry.originalPath.toStdString());
+            else read = ReadMapMember(entry.originalPath.toStdString());
+            return read.Succeeded() ? std::move(read.value) : std::nullopt;
+        }});
+    }
+    return files;
+}
+
+void EditorProject::VisitAssetBytes(const std::function<bool(const QString& key)>& accept,
+    const std::function<void(const QString& path, std::vector<std::byte> bytes)>& visit, QStringList& unread) const {
+    for (const auto& file : AssetFiles(accept, unread)) {
+        if (auto bytes = file.read()) visit(file.path, std::move(*bytes));
+        else unread << file.path;
     }
 }
 

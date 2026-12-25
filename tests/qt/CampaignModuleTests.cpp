@@ -333,7 +333,8 @@ void CampaignModuleTests::ForeignRevisionKeepsLocalDraft() {
 }
 void CampaignModuleTests::ImportPropertiesUseCampaignFolder() {
     QtProject::AssetEntry entry; entry.path = "Textures\\sample.bin"; entry.originalPath = entry.path; entry.size = 4;
-    Modules::AssetPropertiesDialog dialog(entry, [](const QString& value) { return QtProject::EditorProject::CheckAssetPath(value); }, {}, nullptr, false, true);
+    QtProject::EditorProject project; project.campaignScope_ = Services::CampaignSession::Create();
+    Modules::AssetPropertiesDialog dialog(project, entry, [](const QString& value) { return QtProject::EditorProject::CheckAssetPath(value); }, {});
     auto* custom = dialog.findChild<QCheckBox*>("assetCustomPath"); QVERIFY(custom); QVERIFY(custom->isChecked());
     custom->setChecked(false); QCOMPARE(dialog.Path(), QStringLiteral("war3campaignImported\\sample.bin"));
 }

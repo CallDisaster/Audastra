@@ -1,24 +1,17 @@
 #include "War3MapCore/Services/ProjectReferenceIndex.h"
 
+#include "TriggerUsageWalker.h"
+
 #include "War3MapCore/MapDocument.h"
 #include "War3MapCore/Trigger/TriggerDocument.h"
 #include "War3MapCore/Text/TextUtil.h"
 
 #include <algorithm>
-#include <functional>
 
 namespace War3Map::Services {
 namespace {
 
 using ObjectData::IndexedReferenceOrigin;
-
-UsagePlace PlaceOf(std::int32_t ecaType) {
-    switch (ecaType) {
-    case 0: return UsagePlace::Event;
-    case 1: return UsagePlace::Condition;
-    default: return UsagePlace::Action;
-    }
-}
 
 const char* PlacementDetail(IndexedReferenceOrigin origin) {
     switch (origin) {
@@ -59,66 +52,6 @@ std::optional<Usage::Placement> PlacementOf(const MapDocument* map, IndexedRefer
     }
 }
 
-// 触发器语句遍历：参数（含嵌套调用与数组下标）中的记号与被调用函数归到所在语句。
-class TriggerWalker {
-public:
-    TriggerWalker(const Trigger::TriggerDocument& document,
-        std::function<std::size_t(Usage)> add, std::function<void(std::size_t, const std::string&)> token,
-        std::function<void(std::size_t, const std::string&)> call)
-        : document_(document), add_(std::move(add)), token_(std::move(token)), call_(std::move(call)) {}
-
-    void Walk() {
-        for (const auto& trigger : document_.triggers) {
-            ownerId_ = TriggerOwnerId(trigger.id);
-            owner_ = trigger.name.text;
-            for (const std::uint32_t root : trigger.ecas) Statement(root, trigger.enabled == 0, 0);
-        }
-    }
-
-private:
-    void Statement(std::uint32_t index, bool disabled, std::size_t depth) {
-        if (index >= document_.ecaNodes.size() || depth > 256) return;
-        const auto& eca = document_.ecaNodes[index];
-        const bool off = disabled || eca.enabled == 0;
-        Usage usage;
-        usage.module = UsageModule::Triggers;
-        usage.ownerId = ownerId_;
-        usage.owner = owner_;
-        usage.place = PlaceOf(eca.type);
-        usage.ecaIndex = index;
-        usage.disabled = off;
-        const std::size_t id = add_(std::move(usage));
-        call_(id, eca.name.text);
-        for (const std::uint32_t argument : eca.arguments) Argument(argument, id, depth + 1);
-        for (const std::uint32_t child : eca.children) Statement(child, off, depth + 1);
-    }
-
-    void Argument(std::uint32_t index, std::size_t usage, std::size_t depth) {
-        if (index >= document_.argumentNodes.size() || depth > 256) return;
-        const auto& argument = document_.argumentNodes[index];
-        if (argument.callEca && *argument.callEca < document_.ecaNodes.size()) {
-            const auto& call = document_.ecaNodes[*argument.callEca];
-            call_(usage, call.name.text);
-            for (const std::uint32_t nested : call.arguments) Argument(nested, usage, depth + 1);
-        } else {
-            const std::string_view value = War3Map::Text::TrimHorizontal(argument.value.text);
-            if (!value.empty() && value.size() <= 256) {
-                token_(usage, std::string(value));
-                // 变量参数可能带 udg_ 前缀（自定义文本转写等），同时登记裸名。
-                if (argument.type == 1 && value.starts_with("udg_")) token_(usage, std::string(value.substr(4)));
-            }
-        }
-        if (argument.indexArgument) Argument(*argument.indexArgument, usage, depth + 1);
-    }
-
-    const Trigger::TriggerDocument& document_;
-    std::function<std::size_t(Usage)> add_;
-    std::function<void(std::size_t, const std::string&)> token_;
-    std::function<void(std::size_t, const std::string&)> call_;
-    std::string ownerId_;
-    std::string owner_;
-};
-
 } // namespace
 
 std::string ObjectOwnerId(const ObjectData::ObjectKey& key) {
@@ -143,9 +76,14 @@ void ProjectReferenceIndex::Link(std::size_t usage, const std::string& token) {
 ProjectReferenceIndex ProjectReferenceIndex::Build(const ProjectReferenceInputs& inputs) {
     ProjectReferenceIndex index;
     if (inputs.triggers != nullptr) {
-        TriggerWalker walker(*inputs.triggers,
+        TriggerUsageWalker walker(*inputs.triggers,
             [&index](Usage usage) { return index.Add(std::move(usage)); },
-            [&index](std::size_t usage, const std::string& token) { index.Link(usage, token); },
+            [&index](std::size_t usage, std::string_view value, std::int32_t type) {
+                if (value.size() > 256) return;
+                index.Link(usage, std::string(value));
+                // 变量参数可能带 udg_ 前缀（自定义文本转写等），同时登记裸名。
+                if (type == 1 && value.starts_with("udg_")) index.Link(usage, std::string(value.substr(4)));
+            },
             [&index](std::size_t usage, const std::string& function) {
                 if (function.empty()) return;
                 auto& list = index.functions_[function];

@@ -68,8 +68,8 @@ public:
     // 删除列表中选中的全部行：文件，以及选中文件夹里的全部资源（一条撤销）；选中的空文件夹从视图移除。
     QString DeleteSelection();
     void NewFolder(const QString& name);
-    // 双击 / F2：导入文件属性对话框。
-    void EditProperties(const QString& path);
+    // 双击 / F2：导入文件属性对话框，下面列着用到它的地方；usages 为真时光标直接放在那里。
+    void EditProperties(const QString& path, bool usages = false);
 
     // 测试与探针：当前列表各行的文字（列之间用 | 连接）、文件夹树的全部文件夹路径、待导入的归档路径。
     [[nodiscard]] QStringList ListedRows() const;

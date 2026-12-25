@@ -43,6 +43,7 @@ qt_add_library(War3MapQtProject STATIC
     ProjectPluginData.cpp
     ProjectAssetMentions.cpp
     AssetOwnedPayload.cpp AssetOwnedPayload.h
+    AssetUsageSearch.cpp AssetUsageSearch.h
     PendingImportPayload.cpp PendingImportPayload.h
     ProjectDiagnostics.cpp
     TriggerWorkspace.cpp

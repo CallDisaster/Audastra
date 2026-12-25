@@ -234,6 +234,12 @@ ObjectPresentation ResolveProjectObjectPresentation(const War3Map::QtProject::Ed
     return QtPresentation(resolved);
 }
 
+QString ObjectTypeLabel(War3Map::ObjectData::ObjectType type) {
+    const QStringList names{QObject::tr("单位"), QObject::tr("技能"), QObject::tr("物品"), QObject::tr("魔法效果"),
+        QObject::tr("科技"), QObject::tr("装饰物"), QObject::tr("可破坏物")};
+    return names.value(static_cast<int>(type), QObject::tr("物体"));
+}
+
 std::optional<War3Map::ObjectData::ObjectType> ObjectTypeOfTriggerType(std::string_view uiType) {
     return War3Map::Services::ObjectTypeOfTriggerType(uiType);
 }

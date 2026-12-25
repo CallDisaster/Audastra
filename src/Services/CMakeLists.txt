@@ -34,6 +34,9 @@ add_library(War3MapServices STATIC
     DoodadScatter.cpp
     ObjectCommandSources.cpp
     ProjectReferenceIndex.cpp
+    TriggerUsageWalker.h
+    ResourcePathMatch.cpp
+    ResourceUsages.cpp
     AuxiliaryEditing.cpp
     AuxiliaryScriptSymbols.cpp
     MapCustomSettingsEditing.cpp

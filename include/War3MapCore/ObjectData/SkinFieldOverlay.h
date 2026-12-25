@@ -30,6 +30,8 @@ public:
     // 返回的指针在本对象存活期间有效。
     [[nodiscard]] std::vector<const ObjectModification*> Fields(std::string_view rawcode,
         const ObjectRecord* current, const LniObjectDocument* edited) const;
+    // 外观文件里写着哪些物体，按文件里的顺序。有的物体只改了名称、图标，普通物编里没有它。
+    [[nodiscard]] std::vector<std::string_view> Rawcodes() const;
     // 当前显示的这个字段是不是来自外观文件；是的话，作者改动或恢复它时要用 MarkAppearanceFieldEdited 记下来。
     [[nodiscard]] bool Covers(std::string_view rawcode, const ModificationKey& field,
         const ObjectRecord* current, const LniObjectDocument* edited) const;

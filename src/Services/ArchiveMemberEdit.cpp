@@ -3,6 +3,7 @@
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/Resources/ImportTable.h"
+#include "War3MapCore/Services/ResourcePathMatch.h"
 
 #include <algorithm>
 #include <array>
@@ -83,23 +84,6 @@ std::string UpperKey(std::string_view name) {
     return key;
 }
 
-// 查找用的归一化文本：小写 ASCII、斜杠统一为反斜杠、连续反斜杠（JASS 转义）按一个算。
-std::string NormalizePathText(std::span<const std::byte> bytes) {
-    std::string text;
-    text.reserve(bytes.size());
-    for (const auto byte : bytes) {
-        auto c = static_cast<char>(byte);
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-        else if (c == '/') c = '\\';
-        if (c == '\\' && !text.empty() && text.back() == '\\') continue;
-        text.push_back(c);
-    }
-    return text;
-}
-
-bool WordCharacter(char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; }
-bool PathCharacter(char c) { return WordCharacter(c) || c == '-' || c == '.' || c == '\\'; }
-
 // 只读这些成员找路径；.ai 等不透明导入不读。
 std::optional<const char*> MentionKind(const std::string& key) {
     if (key == "WAR3MAP.J" || key == "SCRIPTS\\WAR3MAP.J" || key == "WAR3MAP.LUA" || key == "SCRIPTS\\WAR3MAP.LUA") return "script";
@@ -119,32 +103,15 @@ std::optional<const char*> MentionKind(const std::string& key) {
     return std::nullopt;
 }
 
-std::size_t CountMentions(const std::string& text, const std::vector<std::string>& needles) {
-    std::size_t count = 0;
-    for (const auto& needle : needles)
-        for (auto position = text.find(needle); position != std::string::npos; position = text.find(needle, position + 1)) {
-            const auto end = position + needle.size();
-            if ((position == 0 || !PathCharacter(text[position - 1])) && (end == text.size() || !WordCharacter(text[end]))) ++count;
-        }
-    return count;
-}
-
 } // namespace
 
 std::vector<std::vector<ArchivePathMention>> FindArchivePathMentions(std::span<const MapArchiveMember> members,
     std::span<const std::string> targets) {
     std::set<std::string> targetKeys;
-    std::vector<std::vector<std::string>> needles;
+    std::vector<ResourcePathMatcher> paths;
     for (const auto& target : targets) {
-        auto key = UpperKey(target);
-        targetKeys.insert(key);
-        auto lower = key;
-        for (auto& c : lower) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-        std::vector<std::string> forms{lower};
-        // 物编和脚本常写 .mdl，游戏按 .mdx 读取，两种都算。
-        if (lower.ends_with(".mdx") || lower.ends_with(".mdl"))
-            forms.push_back(lower.substr(0, lower.size() - 1) + (lower.back() == 'x' ? 'l' : 'x'));
-        needles.push_back(std::move(forms));
+        targetKeys.insert(UpperKey(target));
+        paths.emplace_back(target);
     }
     std::vector<std::vector<ArchivePathMention>> result(targets.size());
     for (const auto& member : members) {
@@ -152,9 +119,9 @@ std::vector<std::vector<ArchivePathMention>> FindArchivePathMentions(std::span<c
         if (targetKeys.contains(key)) continue;
         const auto kind = MentionKind(key);
         if (!kind) continue;
-        const auto text = NormalizePathText(member.data);
+        const auto text = ResourcePathMatcher::Normalize({reinterpret_cast<const char*>(member.data.data()), member.data.size()});
         for (std::size_t index = 0; index < targets.size(); ++index)
-            if (const auto count = CountMentions(text, needles[index]); count != 0)
+            if (const auto count = paths[index].Count(text); count != 0)
                 result[index].push_back({member.name, *kind, count});
     }
     return result;

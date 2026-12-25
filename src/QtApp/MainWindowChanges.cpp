@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 #include "MapSaveJob.h"
 #include "MapSettingsModule.h"
+#include "ObjectNames.h"
 #include "SoundsModule.h"
 #include "Widgets/ChangesPanel.h"
 #include "War3MapCore/MapArchiveSession.h"
@@ -41,11 +42,6 @@ QStringList Diagnostics(const std::vector<War3Map::Diagnostic>& diagnostics) {
         result.append((Text(item.subsystem) + " / " + Text(item.code) + " · " + Text(item.message)).left(4096));
     }
     return result;
-}
-QString ObjectTypeLabel(Objects::ObjectType type) {
-    const QStringList names{QObject::tr("单位"), QObject::tr("技能"), QObject::tr("物品"), QObject::tr("魔法效果"),
-        QObject::tr("科技"), QObject::tr("装饰物"), QObject::tr("可破坏物")};
-    return names.value(static_cast<int>(type), QObject::tr("物体"));
 }
 QString ContentValue(const std::optional<Objects::Value>& value) {
     return value ? Text(Objects::ValueToDisplayString(*value)) : QObject::tr("无地图覆盖（继承）");

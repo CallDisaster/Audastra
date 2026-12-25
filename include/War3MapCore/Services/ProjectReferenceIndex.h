@@ -25,7 +25,7 @@ class UiCatalog;
 // 只收录工程数据中的直接引用；自定义脚本文本与动态拼接不在其中，零命中不能作为安全删除依据。
 namespace War3Map::Services {
 
-enum class UsageModule : std::uint8_t { Triggers, Objects, Variables, World };
+enum class UsageModule : std::uint8_t { Triggers, Objects, Variables, World, Sounds, MapSettings, Files };
 
 enum class UsagePlace : std::uint8_t {
     Event,
@@ -35,12 +35,18 @@ enum class UsagePlace : std::uint8_t {
     ObjectField,
     Placement,
     VariableInitial,
+    CustomCode,    // 自定义代码里写着：detail 是行号；整张图共用的那段的 ownerId 是 kHeaderOwnerId
+    SoundFile,     // 声音定义的文件
+    LoadingScreen, // 载入画面
+    File,          // 图里的另一个文件：detail 是写了几次
 };
+
+inline constexpr std::string_view kHeaderOwnerId = "trigger:header";
 
 struct Usage {
     UsageModule module = UsageModule::Triggers;
     // 所在的触发器 / 物体 / 变量；列表按它分组。ownerId 形如 "trigger:<id>"、"object:<类型>:<rawcode>"、
-    // "variable:<名称>"、"world"。
+    // "variable:<名称>"、"world"、"sound:<序号>"、"settings"、"file:<路径>"。
     std::string ownerId;
     std::string owner;
     UsagePlace place = UsagePlace::Action;

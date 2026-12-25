@@ -45,6 +45,8 @@ struct ObjectPresentation {
 [[nodiscard]] War3Map::Trigger::ReferencePresentation ResolveProjectReferencePresentation(
     const War3Map::QtProject::EditorProject& project, std::string_view rawValue, std::string_view uiType = {});
 
+// 七类物体的名字：单位、技能、物品……
+[[nodiscard]] QString ObjectTypeLabel(War3Map::ObjectData::ObjectType type);
 // 触发器值类型（unitcode、abilcode 等）对应的物体类别；不是物体代码的类型返回空。
 [[nodiscard]] std::optional<War3Map::ObjectData::ObjectType> ObjectTypeOfTriggerType(std::string_view uiType);
 struct ProjectObjectChoice {

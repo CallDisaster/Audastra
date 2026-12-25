@@ -206,7 +206,7 @@ void AssetsModule::NewFolder(const QString& name) {
     RebuildList();
 }
 
-void AssetsModule::EditProperties(const QString& path) {
+void AssetsModule::EditProperties(const QString& path, bool usages) {
     const auto entries = project_.AssetEntries();
     const auto found = std::find_if(entries.begin(), entries.end(), [&](const auto& entry) { return SameFolder(entry.path, path); });
     if (found == entries.end()) return;
@@ -217,17 +217,19 @@ void AssetsModule::EditProperties(const QString& path) {
             : tr("⚠ 缺少 %1，保存地图时自动生成（去色压暗）。").arg(disabled)) : tr("已有 %1").arg(disabled);
     }
     const QString original = found->path;
-    AssetPropertiesDialog dialog(*found, [this, original](const QString& candidate) -> QString {
+    AssetPropertiesDialog dialog(project_, *found, [this, original](const QString& candidate) -> QString {
         if (const QString problem = QtProject::EditorProject::CheckAssetPath(candidate); !problem.isEmpty()) return problem;
         const QString key = QtProject::EditorProject::AssetKey(candidate);
         for (const auto& entry : project_.AssetEntries()) {
             if (QtProject::EditorProject::AssetKey(entry.path) == key && !SameFolder(entry.path, original)) return tr("已有同名资源。");
         }
         return {};
-    }, iconState, page_, project_.directorySnapshot_ != nullptr && project_.archiveSession_ == nullptr, project_.campaignScope_ != nullptr);
+    }, iconState, page_);
+    if (usages) dialog.FocusUsages();
     if (dialog.exec() == QDialog::Accepted && dialog.Path() != Normalized(original)) {
         (void)RenameAsset(original, dialog.Path());
     }
+    if (dialog.Target() && host_) host_->Navigate(*dialog.Target());
 }
 
 QString AssetsModule::FolderAt(const QModelIndex& index) const {
@@ -287,6 +289,11 @@ void AssetsModule::RegisterContextMenu() {
         const QString path = contextTarget_.path;
         if (path.isEmpty()) return;
         menu.addAction(tr("属性…"), this, [this, path]() { EditProperties(path); })->setShortcut(QKeySequence(Qt::Key_F2));
+    });
+    add(Group::kAssetsFile, "usages", tr("查找引用"), [this](Menu& menu, const Context&) {
+        const QString path = contextTarget_.path;
+        if (path.isEmpty()) return;
+        menu.addAction(UiKit::SvgIcon(QStringLiteral("lucide/search")), tr("查找引用"), this, [this, path]() { EditProperties(path, true); });
     });
     add(Group::kAssetsFile, "replace", tr("替换文件…"), [this](Menu& menu, const Context&) {
         const QString path = contextTarget_.path;

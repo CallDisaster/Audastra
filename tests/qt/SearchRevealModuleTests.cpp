@@ -25,6 +25,7 @@
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTextBlock>
 #include <QTreeView>
 #include <QUndoStack>
 
@@ -151,6 +152,7 @@ private slots:
     void ActualArgumentOwnerAndArrayIndex();
     void NestedFunctionShowsContainingStatementWithoutModal();
     void WrongOwnerPreservesPendingDraft();
+    void UsagesJumpToTheLineOfCustomCode();
     void ExplicitObjectSourceCannotFallback();
     void ExactAssetIdentityRejectsConflictsBeforeViewChanges();
     void MapSizeBridgeUsesCurrentOriginalRenamedAndPendingSources();
@@ -198,6 +200,22 @@ void SearchRevealModuleTests::ActualArgumentOwnerAndArrayIndex() {
     QVERIFY(!module.Reveal(Parameter(owner, ecaId, index.id)));
     const auto after = module.CaptureNavigationBookmark(); QVERIFY(after && *after == *before);
     QVERIFY(!QApplication::activeModalWidget()); QCOMPARE(project.triggerUndoStack_->count(), 0);
+}
+// 资源的引用列表能跳到自定义代码里的那一行；全局自定义代码没有触发器编号。
+void SearchRevealModuleTests::UsagesJumpToTheLineOfCustomCode() {
+    QTemporaryDir root; QtProject::EditorProject project; QVERIFY(InstallTriggers(project, root));
+    auto& triggers = project.triggerDocument_->triggers;
+    triggers[1].customTextFlag = 1; triggers[1].customText.text = "// one\r\n// two\r\n// three\r\n";
+    project.triggerDocument_->wct.customCode.text = "// head\n// second\n";
+    Host host; Modules::TriggerModule module(project); module.AttachHost(&host); auto* page = module.Widget();
+    auto* code = page->findChild<UiKit::CodeView*>("triggerScriptView"); QVERIFY(code);
+    QVERIFY(module.Reveal({"triggers", "custom-code", QString::number(triggers[1].id), {{"line", 3}}}));
+    QTRY_COMPARE(code->textCursor().blockNumber(), 2); QCOMPARE(code->textCursor().block().text(), QStringLiteral("// three"));
+    QVERIFY(module.Reveal({"triggers", "custom-code", QString(), {{"line", 2}}}));
+    QTRY_COMPARE(code->textCursor().block().text(), QStringLiteral("// second"));
+    QVERIFY(!module.Reveal({"triggers", "custom-code", QString::number(triggers[0].id), {{"line", 1}}})); // 普通触发器没有自定义代码
+    QVERIFY(!module.Reveal({"triggers", "custom-code", QStringLiteral("9999"), {{"line", 1}}}));
+    QCOMPARE(project.triggerUndoStack_->count(), 0);
 }
 void SearchRevealModuleTests::NestedFunctionShowsContainingStatementWithoutModal() {
     QTemporaryDir root; QtProject::EditorProject project; QVERIFY(InstallTriggers(project, root));

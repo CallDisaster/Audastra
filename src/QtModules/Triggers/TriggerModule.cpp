@@ -906,6 +906,20 @@ bool TriggerModule::Reveal(const Shell::NavigationTarget& target) {
         return false;
     }
     workspaceTabs_->setCurrentIndex(0);
+    if (target.kind == QLatin1String("custom-code")) {
+        // 自定义代码里的一行；id 是触发器，空着是全局自定义代码。
+        if (target.id.isEmpty()) {
+            if (!ShowGlobalCustomCode()) return false;
+        } else {
+            const auto* trigger = Trigger::TriggerDocumentEditor::FindTrigger(*document, target.id.toULongLong());
+            if (!trigger || trigger->customTextFlag == 0) return false;
+            explorerSearch_->clear(); SelectTrigger(trigger->id);
+        }
+        const auto jump = [this, line = target.extra.value("line").toInt()] { scriptView_->GoToLine(line, 1); };
+        if (scriptView_->IsLoading()) navigationTextLoaded_ = connect(scriptView_, &UiKit::CodeView::TextLoaded, this, jump, Qt::SingleShotConnection);
+        else jump();
+        return true;
+    }
     if (target.kind == QLatin1String("code")) {
         const auto index = project_.CurrentCodeCheckIndex();
         const auto binding = target.extra.value("codeBinding").toString();

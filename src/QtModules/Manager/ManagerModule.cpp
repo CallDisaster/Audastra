@@ -12,6 +12,7 @@
 #include "Modules/ModuleHost.h"
 #include "Theme/DesignTokens.generated.h"
 #include "Theme/ThemeManager.h"
+#include "UsageText.h"
 #include "Widgets/ColumnLayout.h"
 #include "Widgets/SearchField.h"
 #include "War3MapCore/Trigger/TriggerDocument.h"
@@ -586,11 +587,11 @@ void ManagerModule::AddUsageSection(const QString& title, const std::vector<cons
     std::size_t rendered = 0;
     for (const auto& [ownerId, list] : groups) {
         auto* group = new QTreeWidgetItem(section, {QStringLiteral("%1（%2）")
-            .arg(Manager::UsageOwnerLabel(project_, *list.front())).arg(list.size())});
+            .arg(UsageOwnerLabel(project_, *list.front())).arg(list.size())});
         for (const auto* usage : list) {
             if (rendered++ >= kMaxRenderedUsages) break;
-            auto* item = new QTreeWidgetItem(group, {Manager::UsageText(project_, *usage, rawValues_->isChecked())});
-            if (const auto target = Manager::UsageTarget(project_, *usage)) {
+            auto* item = new QTreeWidgetItem(group, {UsageText(project_, *usage, rawValues_->isChecked())});
+            if (const auto target = UsageTarget(project_, *usage)) {
                 item->setData(0, kTargetRole, static_cast<int>(detailTargets_.size()));
                 detailTargets_.push_back(*target);
             }

@@ -12,6 +12,9 @@
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Resources/ImportTable.h"
 #include "War3MapCore/Mpq/MpqWriter.h"
+#include "War3MapCore/ObjectData/LniObjectCodec.h"
+#include "War3MapCore/Trigger/TriggerDocument.h"
+#include "War3MapCore/Trigger/UiCatalog.h"
 
 #include <QApplication>
 #include <QAbstractItemModel>
@@ -35,10 +38,13 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeView>
+#include <QTreeWidget>
 #include <QUndoStack>
 
 #include <algorithm>
+#include <functional>
 #include <memory>
+#include <span>
 
 using namespace War3Map;
 
@@ -62,6 +68,10 @@ std::vector<std::byte> MemberBytes(const MapArchiveSession& archive, std::string
     return member.value.value_or(std::vector<std::byte>{});
 }
 
+// 模型里写着图标两次，也写着它自己。
+using namespace std::string_view_literals;
+constexpr std::string_view kFooModel = "MDLX TEXS war3mapImported\\BTNHero.blp\0 units\\foo.mdl war3mapimported/btnhero.BLP"sv;
+
 // 原创合成归档：地图数据 + 两个按钮图标（一个有暂停图标）+ 一个模型。
 bool OpenSyntheticMap(const QTemporaryDir& dir, QtProject::EditorProject& project) {
     Image::DecodedImage icon;
@@ -76,7 +86,7 @@ bool OpenSyntheticMap(const QTemporaryDir& dir, QtProject::EditorProject& projec
         {"war3mapImported\\BTNHero.blp", *blp.value, false},
         {"ReplaceableTextures\\CommandButtons\\BTNOk.blp", *blp.value, false},
         {"ReplaceableTextures\\CommandButtonsDisabled\\DISBTNOk.blp", *blp.value, false},
-        {"Units\\Foo.mdx", Bytes("MDLX"), false},
+        {"Units\\Foo.mdx", Bytes(kFooModel), false},
     };
     if (!Mpq::WriteMpqArchive(path, files).Succeeded()) return false;
     auto session = MapArchiveSession::Open(path);
@@ -101,13 +111,15 @@ struct AssetDropResult {
     bool dropAccepted = false;
 };
 
-// 只记下模块报上来的选中。
+// 只记下模块报上来的选中和要去的地方。
 class SelectionHost final : public Shell::ModuleHost {
 public:
     std::vector<Plugins::SelectionRecord> selections;
-    void Navigate(const Shell::NavigationTarget&) override {}
+    std::vector<Shell::NavigationTarget> targets;
+    QString status;
+    void Navigate(const Shell::NavigationTarget& target) override { targets.push_back(target); }
     void ActivateModule(const Shell::ModuleId&) override {}
-    void ShowStatusMessage(const QString&, int) override {}
+    void ShowStatusMessage(const QString& text, int) override { status = text; }
     void UndoStackChanged(const Shell::ModuleId&) override {}
     void ReportSelection(const Plugins::SelectionRecord& selection) override { selections.push_back(selection); }
 };
@@ -131,6 +143,60 @@ AssetDropResult SendAssetDrop(QTreeView& view, const QPoint& position, const QMi
         enter.isAccepted(), drop.isAccepted()};
 }
 
+// 用到图标的地方：触发器 Setup 的一条动作，单位 h000 的图标。
+bool AddUsages(const QTemporaryDir& dir, QtProject::EditorProject& project) {
+    QDir(dir.path()).mkpath(QStringLiteral("ui/base"));
+    if (WriteFile(dir, QStringLiteral("ui/config"), "base\n").isEmpty()
+        || WriteFile(dir, QStringLiteral("ui/base/define.txt"), "[TriggerTypes]\nstring=0,1,1,string\n").isEmpty()
+        || WriteFile(dir, QStringLiteral("ui/base/action.txt"), "[ShowIcon]\ndescription=\"显示图标 ${图标}\"\n[[.args]]\ntype=string\n").isEmpty()) return false;
+    auto catalog = Trigger::UiCatalog::Load(dir.path().toStdWString());
+    if (!catalog.Succeeded()) return false;
+    project.uiCatalog_ = std::make_unique<Trigger::UiCatalog>(std::move(*catalog.value));
+    auto triggers = std::make_unique<Trigger::TriggerDocument>();
+    Trigger::ArgumentNode icon;
+    icon.id = 100; icon.type = 3; icon.value.text = "war3mapImported\\BTNHero.blp";
+    triggers->argumentNodes = {icon};
+    Trigger::EcaNode show;
+    show.id = 200; show.type = 2; show.name.text = "ShowIcon"; show.arguments = {0};
+    triggers->ecaNodes = {show};
+    Trigger::TriggerRecord setup;
+    setup.id = 1; setup.name.text = "Setup"; setup.ecas = {0};
+    triggers->triggers = {setup};
+    project.triggerDocument_ = std::move(triggers);
+    constexpr std::string_view units = "[h000]\n_parent=\"hfoo\"\nuico=\"war3mapImported\\\\BTNHero.blp\"\n";
+    auto parsed = ObjectData::LniObjectCodec(ObjectData::ObjectType::Unit).Parse(std::as_bytes(std::span(units.data(), units.size())));
+    project.objectDocuments_[0].reset(dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.release()));
+    return project.objectDocuments_[0] != nullptr;
+}
+
+QStringList UsageRows(const QTreeWidget& list) {
+    QStringList rows;
+    for (int row = 0; row < list.topLevelItemCount(); ++row) {
+        const auto* item = list.topLevelItem(row);
+        rows << item->text(0) + QLatin1Char('|') + item->text(1);
+        for (int child = 0; child < item->childCount(); ++child) rows << QStringLiteral("> ") + item->child(child)->text(0) + QLatin1Char('|') + item->child(child)->text(1);
+    }
+    return rows;
+}
+
+// 打开属性窗口，等图里的文件都看完再交给 look；之后窗口还开着就按取消关掉。
+QStringList LookAtUsages(Modules::AssetsModule& module, const QString& path, const std::function<void(QDialog&, QTreeWidget&)>& look = {}) {
+    QStringList rows;
+    QTimer::singleShot(0, [&] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        auto* list = dialog ? dialog->findChild<QTreeWidget*>(QStringLiteral("assetUsages")) : nullptr;
+        if (!list) return;
+        const auto searching = [&] { return UsageRows(*list).join(QLatin1Char('\n')).contains(QStringLiteral("正在查找")); };
+        (void)QTest::qWaitFor([&] { return !searching(); });
+        rows = UsageRows(*list);
+        rows.prepend(dialog->findChild<QLabel*>(QStringLiteral("assetUsagesTitle"))->text());
+        if (look) look(*dialog, *list);
+        if (dialog->isVisible()) dialog->reject();
+    });
+    module.EditProperties(path);
+    return rows;
+}
+
 } // namespace
 
 class AssetsModuleTests final : public QObject {
@@ -141,6 +207,8 @@ private slots:
     void InternalResourceDropKeepsMoveContract();
     void ExplorerFoldersMoveRenameDeleteWithUndo();
     void PropertiesDialogValidatesCustomPath();
+    void PropertiesListEveryPlaceThatUsesTheFile();
+    void UsagesOpenTheirPlace();
     void MovesInShellKeepingWidget();
     void PendingReplacementHasOneEffectiveIdentityAndJointUndo();
     void ReplacementMoveAndReturnUseExistingSavePreparation();
@@ -228,7 +296,7 @@ void AssetsModuleTests::PendingReplacementHasOneEffectiveIdentityAndJointUndo() 
     module.UndoStack()->undo(); QVERIFY(project.CaptureAssets() == before);
     module.UndoStack()->redo(); QVERIFY(project.pendingImports_.empty()); QCOMPARE(project.AssetEntries().size(), std::size_t{3});
     module.UndoStack()->undo(); QVERIFY(project.CaptureAssets() == before);
-    QCOMPARE(MemberBytes(*project.archiveSession_, "Units\\Foo.mdx"), Bytes("MDLX"));
+    QCOMPARE(MemberBytes(*project.archiveSession_, "Units\\Foo.mdx"), Bytes(kFooModel));
     QCOMPARE(Sha256File(project.archiveSession_->SourcePath()).value.value_or(""), *sourceSha.value);
     QFile pending(newFile); QVERIFY(pending.open(QIODevice::ReadOnly)); QCOMPARE(pending.readAll(), QByteArray("replacement-model"));
 }
@@ -321,7 +389,7 @@ void AssetsModuleTests::MovedSourceThenReimportedOriginalPathPreservesBothLayers
     QVERIFY(job->archive->PreflightSave(job->replacements, job->removals, output).Succeeded());
     QVERIFY(job->archive->SaveCandidate(output, job->replacements, job->removals).Succeeded());
     const auto two = MapArchiveSession::Open(output); QVERIFY(two.Succeeded());
-    QCOMPARE(MemberBytes(*two.value, "Models\\Old.mdx"), Bytes("MDLX"));
+    QCOMPARE(MemberBytes(*two.value, "Models\\Old.mdx"), Bytes(kFooModel));
     QCOMPARE(MemberBytes(*two.value, "Units\\Foo.mdx"), Bytes("replacement-model"));
     const auto imports = Resources::ImportTable::Parse(MemberBytes(*two.value, "war3map.imp")); QVERIFY(imports.Succeeded());
     for (const auto path : {"Models\\Old.mdx", "Units\\Foo.mdx"})
@@ -685,6 +753,68 @@ void AssetsModuleTests::PropertiesDialogValidatesCustomPath() {
     QVERIFY(checked);
     QCOMPARE(project.assetEdits_.size(), std::size_t{1});
     QCOMPARE(project.assetEdits_.front().to, QStringLiteral("ReplaceableTextures\\CommandButtons\\BTNHero.blp"));
+}
+
+// 触发器、物体、图里别的文件各写着一处；暂停图标跟着按钮图标用；谁也没用到的写明没有找到。
+void AssetsModuleTests::PropertiesListEveryPlaceThatUsesTheFile() {
+    QTemporaryDir dir; QVERIFY(dir.isValid());
+    QtProject::EditorProject project; QVERIFY(OpenSyntheticMap(dir, project) && AddUsages(dir, project));
+    Modules::AssetsModule module(project); module.Widget()->show();
+    const auto icon = LookAtUsages(module, QStringLiteral("war3mapImported\\BTNHero.blp"));
+    QCOMPARE(icon.size(), 4);
+    QCOMPARE(icon[0], QStringLiteral("用到它的地方（3）"));
+    QVERIFY2(icon[1].startsWith(QStringLiteral("触发器 Setup|动作 · 显示图标")), qPrintable(icon[1]));
+    QCOMPARE(icon[2], QStringLiteral("单位 h000|字段 uico"));
+    QCOMPARE(icon[3], QStringLiteral("文件 Units\\Foo.mdx|写了 2 次"));
+
+    QCOMPARE(LookAtUsages(module, QStringLiteral("Units\\Foo.mdx")),
+        (QStringList{QStringLiteral("用到它的地方（0）"), QStringLiteral("没有找到用到它的地方|")}));
+    // 用到按钮图标的地方，也就是用到它的暂停图标的地方。
+    project.objectDocuments_[0].reset();
+    project.triggerDocument_->argumentNodes[0].value.text = "ReplaceableTextures\\CommandButtons\\BTNOk.blp";
+    const auto disabled = LookAtUsages(module, QStringLiteral("ReplaceableTextures\\CommandButtonsDisabled\\DISBTNOk.blp"));
+    QCOMPARE(disabled.size(), 3);
+    QCOMPARE(disabled[0], QStringLiteral("用到它的地方（1）"));
+    QCOMPARE(disabled[1], QStringLiteral("跟着 BTNOk.blp 用（1）|"));
+    QVERIFY2(disabled[2].startsWith(QStringLiteral("> 触发器 Setup|动作 · 显示图标")), qPrintable(disabled[2]));
+}
+
+// 双击一处就去那里。路径改了还没确定：能用的一起改掉，不能用的先留在窗口里。
+void AssetsModuleTests::UsagesOpenTheirPlace() {
+    QTemporaryDir dir; QVERIFY(dir.isValid());
+    QtProject::EditorProject project; QVERIFY(OpenSyntheticMap(dir, project) && AddUsages(dir, project));
+    SelectionHost host; Modules::AssetsModule module(project); module.AttachHost(&host); module.Widget()->show();
+    const auto path = QStringLiteral("war3mapImported\\BTNHero.blp");
+    const auto open = [](QTreeWidget& list, int row) { emit list.itemActivated(list.topLevelItem(row), 0); };
+    const auto rename = [](QDialog& dialog, const QString& to) {
+        dialog.findChild<QCheckBox*>(QStringLiteral("assetCustomPath"))->setChecked(true);
+        dialog.findChild<QLineEdit*>(QStringLiteral("assetPathEdit"))->setText(to);
+    };
+    QVERIFY(!LookAtUsages(module, path, [&](QDialog&, QTreeWidget& list) { open(list, 2); }).isEmpty());
+    QCOMPARE(host.targets.size(), std::size_t{1});
+    QCOMPARE(host.targets[0].module, QStringLiteral("assets")); QCOMPARE(host.targets[0].id, QStringLiteral("Units\\Foo.mdx"));
+    QVERIFY(!LookAtUsages(module, path, [&](QDialog&, QTreeWidget& list) { open(list, 0); }).isEmpty());
+    QCOMPARE(host.targets.size(), std::size_t{2});
+    QCOMPARE(host.targets[1].kind, QStringLiteral("eca")); QCOMPARE(host.targets[1].id, QStringLiteral("200"));
+    QVERIFY(project.assetEdits_.empty());
+
+    // 手工搭的触发器没有原文可以登记修订，改路径时不带它。
+    project.triggerDocument_.reset(); project.ResetEditTracking();
+    QVERIFY(project.editTrackingReady_ && !project.editTrackingFailed_);
+    bool stayed = false;
+    QVERIFY(!LookAtUsages(module, path, [&](QDialog& dialog, QTreeWidget& list) {
+        rename(dialog, QStringLiteral("图标\\BTNHero.blp"));
+        open(list, 0);
+        stayed = dialog.isVisible();
+    }).isEmpty());
+    QVERIFY(stayed); QCOMPARE(host.targets.size(), std::size_t{2}); QVERIFY(project.assetEdits_.empty());
+    QVERIFY(!LookAtUsages(module, path, [&](QDialog& dialog, QTreeWidget& list) {
+        rename(dialog, QStringLiteral("Icons\\BTNHero.blp"));
+        open(list, 0);
+    }).isEmpty());
+    QCOMPARE(host.targets.size(), std::size_t{3}); QCOMPARE(host.targets[2].id, QStringLiteral("unit:h000"));
+    QVERIFY2(project.assetEdits_.size() == 1, qPrintable(host.status));
+    QCOMPARE(project.assetEdits_.front().to, QStringLiteral("Icons\\BTNHero.blp"));
 }
 
 void AssetsModuleTests::MovesInShellKeepingWidget() {

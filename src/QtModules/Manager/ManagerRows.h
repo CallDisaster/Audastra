@@ -75,12 +75,6 @@ struct OverviewLine {
 };
 [[nodiscard]] std::vector<OverviewLine> BuildOverview(const QtProject::EditorProject& project);
 
-// 引用的显示文字与跳转目标（触发器语句按需渲染自然语言）。
-[[nodiscard]] QString UsageText(const QtProject::EditorProject& project, const Services::Usage& usage, bool rawValues = false);
-[[nodiscard]] std::optional<Shell::NavigationTarget> UsageTarget(
-    const QtProject::EditorProject& project, const Services::Usage& usage);
-[[nodiscard]] QString UsageOwnerLabel(const QtProject::EditorProject& project, const Services::Usage& usage);
-
 // “使用了”：把记号解析为工程中的触发器 / 变量 / 物体；普通字符串不会命中。
 struct ResolvedToken {
     QString type;

@@ -515,6 +515,12 @@ public:
     };
     [[nodiscard]] AssetMentionScan FindAssetMentions(const QStringList& paths) const;
     // 当前内容里的资源（含改名、待导入与草稿），accept 按归一后的路径挑；关联了 Lua 文件夹时 .lua 取文件夹里的。
+    // 读到时才去取内容，读不出来返回空；unread 是还没读就知道看不到的来源。
+    struct AssetFile {
+        QString path;
+        std::function<std::optional<std::vector<std::byte>>()> read;
+    };
+    [[nodiscard]] std::vector<AssetFile> AssetFiles(const std::function<bool(const QString& key)>& accept, QStringList& unread) const;
     void VisitAssetBytes(const std::function<bool(const QString& key)>& accept,
         const std::function<void(const QString& path, std::vector<std::byte> bytes)>& visit, QStringList& unread) const;
     // 搜索等只读调用可请求当前序列的有界前缀；原无参数调用仍取完整资源列表。

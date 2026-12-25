@@ -161,6 +161,12 @@ target_compile_definitions(war3-map-services-tests PRIVATE NOMINMAX UNICODE _UNI
 target_compile_options(war3-map-services-tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME services-reference-index COMMAND war3-map-services-tests)
 
+add_executable(war3-map-resource-usages-tests ResourceUsagesTests.cpp)
+target_link_libraries(war3-map-resource-usages-tests PRIVATE War3MapEditor::Services)
+target_compile_definitions(war3-map-resource-usages-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_options(war3-map-resource-usages-tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME services-resource-usages COMMAND war3-map-resource-usages-tests)
+
 add_executable(war3-map-name-resolution-tests NameResolutionTests.cpp)
 target_link_libraries(war3-map-name-resolution-tests PRIVATE War3MapEditor::Services)
 target_compile_definitions(war3-map-name-resolution-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)

@@ -93,6 +93,13 @@ std::vector<const ObjectModification*> SkinFieldOverlay::Fields(std::string_view
     return result;
 }
 
+std::vector<std::string_view> SkinFieldOverlay::Rawcodes() const {
+    std::vector<std::string_view> result;
+    result.reserve(entries_.size());
+    for (const auto& entry : entries_) result.push_back(entry.skin.key.rawcode);
+    return result;
+}
+
 bool SkinFieldOverlay::Covers(std::string_view rawcode, const ModificationKey& field,
     const ObjectRecord* current, const LniObjectDocument* edited) const {
     const auto fields = Fields(rawcode, current, edited);
