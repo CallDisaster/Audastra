@@ -448,7 +448,7 @@ Result<RuntimeRequirement> InspectMapRuntime(const Services::MapTestArtifact& ar
     } else if (!members[0].present && !members[1].present && (members[2].present || members[3].present)) language = 1;
     const auto index = language == 1 ? (members[2].present ? 2u : 3u) : (members[0].present ? 0u : 1u);
     if (!members[index].present || members[index].bytes.empty())
-        return Failure<RuntimeRequirement>("MAP_TEST_SCRIPT_MISSING", "测试地图缺少与地图信息一致的非空运行脚本，请先重建脚本。");
+        return Failure<RuntimeRequirement>("MAP_TEST_SCRIPT_MISSING", "图里没有游戏脚本，开不了局。在编辑器里打开这张图按 Ctrl+S，会重新生成。");
     RuntimeRequirement requirement;
     for (const auto& file : *structure.value)
         if (LowerAscii(file.name).ends_with(".dll")) requirement.embeddedDlls.push_back(file.name);
@@ -487,7 +487,7 @@ Result<RuntimeRequirement> InspectMapRuntime(const Services::MapTestArtifact& ar
         if (!collected.Succeeded()) return {std::nullopt, collected.diagnostics};
     }
     if (!mapSymbols.functions.contains("main") || !mapSymbols.functions.contains("config"))
-        return Failure<RuntimeRequirement>("MAP_TEST_SCRIPT_ENTRYPOINT", "测试地图缺少 main 或 config 入口，请先重建地图脚本。");
+        return Failure<RuntimeRequirement>("MAP_TEST_SCRIPT_ENTRYPOINT", "图里的游戏脚本不完整，没有 main 或 config，开不了局。在编辑器里打开这张图按 Ctrl+S，会重新生成。");
     for (const auto& name : mapSymbols.natives)
         if (!base.natives.contains(name)) requirement.missing.emplace(name);
     for (const auto& native : mapFile.value->natives) if (requirement.missing.contains(native.name)) {

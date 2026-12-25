@@ -213,7 +213,7 @@ EditorProject::ScriptRebuild EditorProject::PrepareScriptRebuild(MapSaveJob& job
     // 联动测试的副本要真正重建受管初始化段（去掉点光），不能沿用源脚本。
     sources.omitWarVKObjects = testOmitWarVKObjects_;
     sources.allowMissingToolchain = !testScenarioPlan_ && !triggerDirty_ && !(mapEdits_ && mapEdits_->IsDirty()) && !ownedScriptPending
-        && !testOmitWarVKObjects_;
+        && !testOmitWarVKObjects_ && !testRebuildScript_;
     if (!triggerDocument_) sources.unreadTriggers = triggerStatus_.toStdString();
 
     job.preserveUnaffectedScript = !testScenarioPlan_;

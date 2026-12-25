@@ -21,6 +21,7 @@
 #include "War3MapCore/HLua/Test.h"
 #include "War3MapCore/Services/MapTestCopyRegistry.h"
 #include "War3MapCore/Services/MapTestWorkspace.h"
+#include "War3MapCore/Script/MapScriptBuild.h"
 #include "War3MapCore/Script/MapTestToolchain.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/IO/FileBytes.h"
@@ -196,8 +197,11 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
         return tr("WarVK 联动配对没有建立，未准备测试副本；请查看问题列表。");
     }
     const bool scenario = pendingMapTestScenario_.has_value();
-    const bool snapshot = hlua || scenario || omittedObjects > 0 || project_->HasUnsavedMapChanges() || project_->luaMapTarget_
+    const bool changed = hlua || scenario || omittedObjects > 0 || project_->HasUnsavedMapChanges() || project_->luaMapTarget_
         || settingsModule_->HasPendingDraft() || soundsModule_->HasPendingDraft();
+    // 图里没有能开局的脚本时，原样测试一定进不去：触发器读得出来就给测试副本重建一份，原图不动。
+    const bool rebuildScript = !changed && project_->triggerDocument_ && project_->uiCatalog_ && !Script::HasEntryFunctions(*project_->archiveSession_);
+    const bool snapshot = changed || rebuildScript;
     auto input = project_->sourceArchivePath_;
     std::optional<Services::MapTestScenarioPlan> scenarioPlan;
     // 测试副本写在测试目录旁的“.input”目录：候选写出锁住目标的每一级祖先且不共享删除，与持有删除权限的
@@ -226,6 +230,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
         input = inputDirectory / L"input.w3x";
         project_->testScenario_ = pendingMapTestScenario_;
         project_->testOmitWarVKObjects_ = omittedObjects > 0;
+        project_->testRebuildScript_ = rebuildScript;
         const auto firstDiagnostic = project_->diagnosticsModel_->rowCount();
         const bool saved = hlua ? BuildHLuaMap(input,War3Map::HLua::BuildTarget::Test) : RunMapSave(input, false, true, true, testHotReload,
             Services::TerrainMinimapSaveChoice::Automatic, false, Services::MapRuntimeSavePurpose::Normal,
@@ -233,6 +238,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
         scenarioPlan = std::move(project_->testScenarioPlan_);
         project_->testScenario_.reset(); project_->testScenarioPlan_.reset();
         project_->testOmitWarVKObjects_ = false;
+        project_->testRebuildScript_ = false;
         auto frozen = Services::FreezeMapTestWorkspace(inputDirectory);
         if (frozen.Succeeded() && frozen.value) inputLease = std::move(*frozen.value);
         else project_->AddDiagnostics(frozen.diagnostics);
@@ -275,7 +281,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
         // 运行日志：本次测试用到的全部目录与选项，出问题时不必再问作者怎么配置的。
         const auto version = QtFeedback::FileVersion(request.gameRoot / L"Game.dll");
         War3Map::RunLog::Info("测试", "开始准备：" + War3Map::IO::PathUtf8(project_->sourceArchivePath_)
-            + (snapshot ? "（含未保存修改，先生成测试副本）" : "") + "\n游戏目录 " + War3Map::IO::PathUtf8(request.gameRoot)
+            + (rebuildScript ? "（图里没有能开局的脚本，测试副本重建一份）" : snapshot ? "（含未保存修改，先生成测试副本）" : "") + "\n游戏目录 " + War3Map::IO::PathUtf8(request.gameRoot)
             + (version.isEmpty() ? std::string() : "（Game.dll " + version.toStdString() + "）")
             + "\nYDWE / KKWE 目录 " + (request.runtimeYdweRoot.empty() ? std::string("未设置") : War3Map::IO::PathUtf8(request.runtimeYdweRoot))
             + "\n运行库目录 " + (request.runtimeRoot.empty() ? std::string("未设置") : War3Map::IO::PathUtf8(request.runtimeRoot))

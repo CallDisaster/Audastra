@@ -108,4 +108,8 @@ struct MapScriptBuildResult {
 // 根据已解析W3I语言选择成员；Lua固定war3map.lua，经典JASS保持原位置。
 [[nodiscard]] std::string MapScriptMemberName(const MapArchiveSession& archive);
 
+// 图里的 JASS 脚本能不能开局：成员在，而且写着 main 和 config。只按行看，不做语法检查；
+// Lua 地图和读不出来的成员不在这里判断，一律当作能。
+[[nodiscard]] bool HasEntryFunctions(const MapArchiveSession& archive);
+
 } // namespace War3Map::Script

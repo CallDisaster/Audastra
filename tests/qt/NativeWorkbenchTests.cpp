@@ -76,6 +76,7 @@
 #include "War3MapCore/Services/TerrainBlightSaveService.h"
 #include "../MapDataFixtures.h"
 #include "War3MapCore/Resources/ImportTable.h"
+#include "War3MapCore/Script/MapScriptBuild.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/TriggerDirectory.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
@@ -10827,6 +10828,24 @@ void NativeWorkbenchTests::YdweScriptIsAskedAboutOnce() {
     QVERIFY(script.Succeeded() && script.value);
     const QByteArray text(reinterpret_cast<const char*>(script.value->data()), static_cast<qsizetype>(script.value->size()));
     QVERIFY(text.contains("udg_ProbeCount") && !text.contains("YDWE"));
+
+    // 图里的脚本没有 main：没改过也要能测试，测试副本重建一份能开局的，原图不动。
+    for (auto& member : members)
+        if (member.name == "war3map.j") member.data = AuxiliarySaveFixtures::Bytes(
+            "// function main\nfunction config takes nothing returns nothing\nendfunction\n");
+    const auto halfway = NativePath(fixture.filePath("halfway.w3x")), playable = NativePath(fixture.filePath("playable.w3x"));
+    QVERIFY(War3Map::WriteVerifiedArchive(halfway, members).Succeeded());
+    const auto untouched = ReadFile(halfway);
+    QVERIFY(War3Map::Script::HasEntryFunctions(*written.value));
+    QVERIFY(window.OpenMapArchivePath(halfway));
+    QVERIFY(!window.project_->HasUnsavedMapChanges() && !War3Map::Script::HasEntryFunctions(*window.project_->archiveSession_));
+    window.project_->testRebuildScript_ = true;
+    const bool rebuilt = window.RunMapSave(playable, false, true, /*testSnapshot=*/true);
+    window.project_->testRebuildScript_ = false;
+    QVERIFY2(rebuilt, qPrintable(LastMapSaveDiagnostics(*window.project_->diagnosticsModel_)));
+    const auto remade = War3Map::MapArchiveSession::Open(playable);
+    QVERIFY(remade.Succeeded() && remade.value && War3Map::Script::HasEntryFunctions(*remade.value));
+    QCOMPARE(ReadFile(halfway), untouched);
 
     // 不弹窗的保存（助手）没有得到同意就停下；重新打开地图后要重新问。
     QVERIFY(window.OpenMapArchivePath(source));

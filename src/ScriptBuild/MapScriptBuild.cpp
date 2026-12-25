@@ -216,6 +216,34 @@ std::string MapScriptMemberName(const MapArchiveSession& archive) {
     return "war3map.j";
 }
 
+bool HasEntryFunctions(const MapArchiveSession& archive) {
+    const auto name = MapScriptMemberName(archive);
+    if (name == "war3map.lua") return true;
+    if (!archive.HasMember(name)) return false;
+    const auto member = archive.ReadMember(name);
+    if (!member.Succeeded()) return true;
+    const std::string_view text(reinterpret_cast<const char*>(member.value->data()), member.value->size());
+    constexpr std::string_view blank = " \t";
+    // 跳过空白以后的一个词；text 往后挪。
+    const auto word = [blank](std::string_view& rest) {
+        rest.remove_prefix(std::min(rest.find_first_not_of(blank), rest.size()));
+        const auto found = rest.substr(0, rest.find_first_of(blank));
+        rest.remove_prefix(found.size());
+        return found;
+    };
+    bool main = false, config = false;
+    for (std::size_t at = 0; at < text.size() && !(main && config);) {
+        const auto end = std::min(text.find_first_of("\r\n", at), text.size());
+        auto line = text.substr(at, end - at);
+        at = end + 1;
+        if (word(line) != "function") continue;
+        const auto function = word(line);
+        main = main || function == "main";
+        config = config || function == "config";
+    }
+    return main && config;
+}
+
 MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
     MapScriptBuildResult result;
     auto& diagnostics = result.diagnostics;

@@ -682,6 +682,8 @@ public:
     std::optional<Services::MapTestScenarioPlan> testScenarioPlan_;
     // 下一次测试副本保存不建 WarVK 对象（点光以联动为准）；测试启动方在保存前后设置与清除。
     bool testOmitWarVKObjects_ = false;
+    // 下一次测试副本保存要真正重建脚本：图里原来的开不了局。同样由测试启动方设置与清除。
+    bool testRebuildScript_ = false;
     // 共享所有权：后台核对（运行库兼容等）直接持有同一份目录，不在界面线程上整份复制。
     std::shared_ptr<Trigger::UiCatalog> uiCatalog_;
     // 正在后台读取 uiCatalog_ 的任务数（界面线程增减）；不为零时字符串表刷新推迟，不在原处改共享目录。
