@@ -687,7 +687,7 @@ void WorldModule::Refresh() {
     waterCommitToken_.reset(); terrainPaletteCommitToken_.reset();
     StopTerrainBlockTool(true);
     InvalidateWaterBrushCapture();
-    resumeBrushAfterRender_ = false;
+    resumeBrushAfterRender_ = false; DropHeldStrokes();
     // 散布的地形、模型表面与缓存、拖到一半的区域都属于旧地图：换图或重读时关掉。
     ReleaseBrushTools();
     // 同一张地图重新读取时保留当前视角；换图时下面的比较不成立，回到默认游戏视角。
@@ -1433,12 +1433,14 @@ void WorldModule::RefreshMapEdits() {
     const auto source = project_.mapEdits_ ? project_.mapEdits_->Terrain() : nullptr;
     if (source && source != rawTerrain_) {
         strokeBase_.reset(); strokePoints_.clear(); strokeWaterBrush_.reset(); strokeWaterCapture_.reset();
-        resumeBrushAfterRender_ = terrainToggle_ && terrainToggle_->isChecked();
-        if (resumeBrushAfterRender_) terrainToggle_->setChecked(false);
+        DropHeldStrokes(); // 撤销、重做或别处改了地形：还没画上去的几笔不再画
+        resumeBrushAfterRender_ = resumeBrushAfterRender_ || (terrainToggle_ && terrainToggle_->isChecked());
+        if (terrainToggle_ && terrainToggle_->isChecked()) terrainToggle_->setChecked(false);
         else if (viewport_->StrokeActive() && !OwnBrush()) viewport_->SetBrushMode(false);
         if (terrainToggle_) terrainToggle_->setEnabled(false);
         if (page_->isVisible()) QueueTerrainRender(source, false);
         else needsRefresh_ = true;
+        UpdateBrushHold();
     }
     RefreshPlacements();
     // WPM 草稿和撤销不换 W3E 快照；仍须按会话修订刷新当前通行格标记。
@@ -1448,8 +1450,8 @@ void WorldModule::RefreshMapEdits() {
 }
 
 bool WorldModule::StructuralBrushEnforceWaterLimits() const {
-    return terrainBlockPasting_ || CurrentBrushKind() == MapData::TerrainBrushKind::CornerRamp
-        || CurrentBrushKind() == MapData::TerrainBrushKind::StraightRamp
+    return terrainBlockPasting_ || NextBrushKind() == MapData::TerrainBrushKind::CornerRamp
+        || NextBrushKind() == MapData::TerrainBrushKind::StraightRamp
         || (terrainEnforceWaterLimits_ && terrainEnforceWaterLimits_->isChecked());
 }
 
@@ -1470,13 +1472,15 @@ void WorldModule::InvalidateWaterBrushCapture() {
 void WorldModule::QueueWaterBrushCapture() {
     if (!page_ || !NeedsStructuralBrushRules() || strokeBase_ || waterCommit_ || !terrainEnforceWaterLimits_) return;
     const bool enforce = StructuralBrushEnforceWaterLimits();
-    if (WaterBrushCaptureCurrent()) return;
+    if (WaterBrushCaptureCurrent()) { // 没画成的一笔不改地图，规则不用重读；提示不能停在“正在核对”
+        terrainWaterBrushStatus_->setText(tr("水面规则已就绪")); return;
+    }
     if (waterCaptureRequest_ && QtProject::TerrainWaterEditRequestCurrent(project_, *waterCaptureRequest_, enforce)) return;
     InvalidateWaterBrushCapture();
     auto request = QtProject::CaptureTerrainWaterEditRequest(project_, enforce);
     if (!request.Succeeded()) {
         terrainWaterBrushStatus_->setText(tr("地形规则不可用：%1").arg(DiagnosticText(request.diagnostics)));
-        return;
+        UpdateBrushHold(); return;
     }
     waterCaptureRequest_ = std::make_shared<QtProject::TerrainWaterEditRequest>(std::move(*request.value));
     waterCapturePending_ = true;
@@ -1518,6 +1522,7 @@ void WorldModule::StartWaterBrushCapture() {
                 terrainWaterBrushStatus_->setProperty("ready", true);
                 if (NeedsStructuralBrushRules() && terrainToggle_->isChecked()) viewport_->SetBrushMode(true);
             }
+            UpdateBrushHold();
         }
         StartTerrainRender();
         UpdateWaterFrameControl();
@@ -1721,6 +1726,7 @@ void WorldModule::StartTerrainRender() {
                 && selectedWaterFrame) cache->water = std::move(result->value->selectedWater);
         }
         QueueWarVKGroundRebuild(); // 构建期间预览开关变了时补一次
+        UpdateBrushHold();
         StartTerrainRender();
         UpdateWaterFrameControl();
     });
@@ -1838,7 +1844,7 @@ bool WorldModule::eventFilter(QObject* watched, QEvent* event) {
     if (watched == viewport_ && event->type() == QEvent::KeyPress && waterCommit_
         && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
         // 核验期间视口不在brushMode；它的普通Esc逻辑不知道这份待提交事务。
-        CancelTerrainStroke(); resumeBrushAfterRender_ = false;
+        CancelTerrainStroke(); resumeBrushAfterRender_ = false; UpdateToolState();
         event->accept(); return true;
     }
     // 笔刷模式下视口不处理删除键；新建区域时用它删掉画错的那一个。

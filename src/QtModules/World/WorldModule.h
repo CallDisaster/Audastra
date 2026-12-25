@@ -1,5 +1,6 @@
 #pragma once
 #include <chrono>
+#include <deque>
 #include <variant>
 
 #include "Modules/EditorModule.h"
@@ -417,10 +418,17 @@ private:
     void EditTerrainTextureSlot(bool cliff, bool append);
     [[nodiscard]] MapData::TerrainBrushKind CurrentBrushKind() const;
     [[nodiscard]] std::optional<MapData::TerrainWaterBrushKind> CurrentWaterBrushKind() const;
+    [[nodiscard]] static bool StructuralBrush(MapData::TerrainBrushKind kind, bool water) {
+        return water || kind == MapData::TerrainBrushKind::CliffLevel || kind == MapData::TerrainBrushKind::CornerRamp
+            || kind == MapData::TerrainBrushKind::StraightRamp;
+    }
+    // 接下来要画的那一笔是哪一种：记下来还没画的在前，然后才是笔刷栏里选着的。
+    [[nodiscard]] MapData::TerrainBrushKind NextBrushKind() const {
+        return heldStrokes_.empty() ? CurrentBrushKind() : heldStrokes_.front().choice.brush.kind;
+    }
     [[nodiscard]] bool NeedsStructuralBrushRules() const {
-        return terrainBlockPasting_ || CurrentWaterBrushKind().has_value() || CurrentBrushKind() == MapData::TerrainBrushKind::CliffLevel
-            || CurrentBrushKind() == MapData::TerrainBrushKind::CornerRamp
-            || CurrentBrushKind() == MapData::TerrainBrushKind::StraightRamp;
+        return terrainBlockPasting_ || StructuralBrush(NextBrushKind(),
+            heldStrokes_.empty() ? CurrentWaterBrushKind().has_value() : heldStrokes_.front().choice.water.has_value());
     }
     [[nodiscard]] bool StructuralBrushEnforceWaterLimits() const;
     [[nodiscard]] bool WaterBrushCaptureCurrent() const;
@@ -455,7 +463,13 @@ private:
     void LogResourceProblems(const ResourceProblems& models);
     void ShowSceneFacts(const WorldTerrainLoaded& loaded, const Render::TerrainGroundMesh* ground, const QString& missingGround);
     // 编辑交互（WorldModuleEditing.cpp）：选择、拖动、删除、摆放、叠加线与状态文本。
-    void StartTerrainStroke(double x, double y);
+    struct TerrainBrushChoice { // 落笔那一刻笔刷栏里的设置
+        MapData::TerrainBrush brush; // 锚点和随机数到真正画的时候才定
+        std::optional<MapData::TerrainWaterBrushKind> water;
+        int cliffTexture = -1; // 悬崖贴图框里选中的序号，-1 是没有可用的
+    };
+    [[nodiscard]] TerrainBrushChoice ReadBrushChoice() const;
+    void StartTerrainStroke(double x, double y, const TerrainBrushChoice& choice);
     void ExtendTerrainStroke(double x, double y);
     void FinishTerrainStroke();
     void StartTerrainBlockSelection();
@@ -480,6 +494,11 @@ private:
     // 落笔前可站立、落笔后落在悬崖面等处的地面单位：询问移除、移到最近可站立点或撤销这一笔。
     void ResolveStrandedUnits(std::shared_ptr<const MapData::TerrainGridSnapshot> before, std::uint64_t revision);
     void CancelTerrainStroke();
+    // 上一笔还在核对、重画、重新读规则的时候画的：先按当时的设置记下来，笔刷一恢复就一笔笔画上去。
+    [[nodiscard]] bool HoldingStroke() const { return !heldStrokes_.empty() && !heldStrokes_.back().finished; }
+    void UpdateBrushHold(); // 笔刷还会不会回来、能不能接着画了，变了就调用
+    void DrawHeldStrokes();
+    void DropHeldStrokes();
     void QueueTerrainRender(std::shared_ptr<const MapData::TerrainGridSnapshot> source, bool preview);
     void QueueWaterFrame(std::uint32_t frame);
     void UpdateWaterFrameControl();
@@ -982,6 +1001,8 @@ private:
     bool waterFrameVisible_ = false;
     bool terrainPathingPending_ = false;
     bool resumeBrushAfterRender_ = false;
+    struct HeldStroke { TerrainBrushChoice choice; std::vector<MapData::TerrainStrokePoint> points; bool finished = false; };
+    std::deque<HeldStroke> heldStrokes_; // 只有最后一笔可能还没松手
     bool pushingTerrainStrokeUndo_ = false; // 本笔首个 QUndoStack::indexChanged 不得清除等待最终地形的恢复意图。
     // 镜头只在同一张地图上恢复：启动时来自上次会话，重新读取（如保存后）时来自读取前的视角。
     [[nodiscard]] QString MapKey() const;

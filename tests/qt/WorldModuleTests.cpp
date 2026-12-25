@@ -894,6 +894,10 @@ private slots:
     void ScatterToolMatchesDryRunAndRefusesMissingSurface();
     void TerrainWaterBrushRejectsChangedGameResources_data();
     void TerrainWaterBrushRejectsChangedGameResources();
+    void QuickStrokesAreAllDrawn_data();
+    void QuickStrokesAreAllDrawn();
+    void HeldStrokesFollowTheMouseAndCanBeDropped();
+    void UnchangedStrokeLeavesTheBrushReady();
     void TerrainWaterBrushDropsCancelledCommit_data();
     void TerrainWaterBrushDropsCancelledCommit();
     void TerrainTextureSlotUsesSharedTransaction();
@@ -4550,6 +4554,153 @@ void WorldModuleTests::TerrainWaterBrushRejectsChangedGameResources() {
     QVERIFY(!toggle->isChecked()); // 旧规则的一笔被拒绝；新规则重新捕获不恢复这笔。
 }
 
+namespace {
+// 连画三笔，每一笔的尺寸都不同，最后一笔换一种笔刷。wait：每一笔都等笔刷恢复了再画。
+void PaintThreeStrokes(const QString& first, const QString& last, bool wait, std::vector<std::byte>& result) {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    QtProject::EditorProject project;
+    Tests::InstallTerrainWaterProject(project, directory.path().toStdWString(), false);
+    BackendState state; activeBackend = &state;
+    WorldModule module(project, &backend);
+    auto* page = module.Widget(); auto* viewport = module.Viewport(); state.viewport = viewport;
+    page->resize(900, 600); page->show(); QTRY_COMPARE(viewport->VertexCount(), std::size_t{81});
+    auto* brush = page->findChild<QToolButton*>(first);
+    auto* other = page->findChild<QToolButton*>(last);
+    auto* toggle = page->findChild<QPushButton*>("worldTerrainToggle");
+    auto* radius = page->findChild<QSpinBox*>("worldTerrainRadius");
+    QVERIFY(brush && other && toggle && radius);
+    brush->click(); QTRY_VERIFY(toggle->isEnabled()); toggle->click();
+    for (int stroke = 0; stroke < 3; ++stroke) {
+        if (stroke == 2) other->click();
+        if (wait || stroke == 0) QTRY_VERIFY(viewport->BrushMode() && !viewport->BrushHeld());
+        radius->setValue(stroke % 2 + 1);
+        const double y = 256 + stroke * 256;
+        viewport->TerrainStrokeStarted(384, y); viewport->TerrainStrokeMoved(640, y); viewport->TerrainStrokeFinished();
+        // 松手以后笔刷要等这一笔落完才回来；这段时间照样收下新的笔划，还没有真的改地图。
+        if (!wait) QVERIFY(!viewport->BrushMode() && viewport->BrushHeld());
+    }
+    if (!wait) QVERIFY(project.mapDataUndoStack_->count() < 3);
+    QTRY_COMPARE(project.mapDataUndoStack_->count(), 3);
+    QTRY_VERIFY(viewport->BrushMode() && !viewport->BrushHeld());
+    QVERIFY(toggle->isChecked() && other->isChecked());
+    result = Tests::WaterTake(MapData::SerializeMapTerrain(*project.mapEdits_->Terrain()));
+}
+} // namespace
+
+void WorldModuleTests::QuickStrokesAreAllDrawn_data() {
+    QTest::addColumn<QString>("first"); QTest::addColumn<QString>("last");
+    QTest::newRow("water") << QStringLiteral("worldTerrainBrushShallowWater") << QStringLiteral("worldTerrainBrushShallowWater");
+    QTest::newRow("raise") << QStringLiteral("worldTerrainBrushRaise") << QStringLiteral("worldTerrainBrushRaise");
+    QTest::newRow("water-then-raise") << QStringLiteral("worldTerrainBrushShallowWater") << QStringLiteral("worldTerrainBrushRaise");
+    QTest::newRow("raise-then-water") << QStringLiteral("worldTerrainBrushRaise") << QStringLiteral("worldTerrainBrushDeepWater");
+}
+
+void WorldModuleTests::QuickStrokesAreAllDrawn() {
+    QFETCH(QString, first); QFETCH(QString, last);
+    std::vector<std::byte> patient, quick;
+    PaintThreeStrokes(first, last, true, patient); if (QTest::currentTestFailed()) return;
+    PaintThreeStrokes(first, last, false, quick); if (QTest::currentTestFailed()) return;
+    QVERIFY(patient == quick); // 一笔不漏，次序、尺寸和种类都照落笔时的
+}
+
+// 等着画的笔划：按 Esc、撤销都不再画；鼠标还按着时笔刷回来了，就接着往下画成一笔。
+void WorldModuleTests::HeldStrokesFollowTheMouseAndCanBeDropped() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    QtProject::EditorProject project;
+    Tests::InstallTerrainWaterProject(project, directory.path().toStdWString(), false);
+    BackendState state; activeBackend = &state;
+    // 完成帧固定覆盖 XY[0,1024]、Z[2048,-2048]，真实鼠标可以落在任意一点。
+    state.viewProjection = {1.0f / 512, 0, 0, 0, 0, 1.0f / 512, 0, 0,
+        0, 0, -1.0f / 4096, 0, -1, -1, 0.5f, 1};
+    WorldModule module(project, &backend);
+    auto* page = module.Widget(); auto* viewport = module.Viewport(); state.viewport = viewport;
+    page->resize(900, 600); page->show(); QTRY_COMPARE(viewport->VertexCount(), std::size_t{81});
+    auto* brush = page->findChild<QToolButton*>("worldTerrainBrushRaise");
+    auto* toggle = page->findChild<QPushButton*>("worldTerrainToggle");
+    auto* radius = page->findChild<QSpinBox*>("worldTerrainRadius");
+    QVERIFY(brush && toggle && radius); brush->click(); radius->setValue(1);
+    QTRY_VERIFY(toggle->isEnabled()); toggle->click(); QVERIFY(viewport->BrushMode());
+    const auto frameReady = [&] {
+        return state.completed.frameCount > 0 && state.completed.surfaceEpoch == state.surfaceEpoch
+            && state.completed.sceneEpoch == state.sceneEpoch && state.completed.viewEpoch == state.viewEpoch
+            && state.completed.documentRevision == viewport->DocumentRevision();
+    };
+    const auto screen = [&](double x, double y) {
+        const double scale = viewport->devicePixelRatioF();
+        return QPointF(x / 1024 * state.completed.width / scale, (1 - y / 1024) * state.completed.height / scale);
+    };
+    const auto click = [&](double x, double y) {
+        Mouse(*viewport, QEvent::MouseButtonPress, screen(x, y), Qt::LeftButton, Qt::LeftButton);
+        Mouse(*viewport, QEvent::MouseButtonRelease, screen(x, y), Qt::LeftButton, Qt::NoButton);
+    };
+    QTRY_VERIFY(frameReady());
+    // 真鼠标连点两下：第二下落在第一笔还没画完的时候，也不会变成点选
+    click(256, 256); QCOMPARE(project.mapDataUndoStack_->count(), 1);
+    QVERIFY(!viewport->BrushMode() && viewport->BrushHeld());
+    click(512, 256);
+    QTRY_COMPARE(project.mapDataUndoStack_->count(), 2);
+    QTRY_VERIFY(viewport->BrushMode() && !viewport->BrushHeld()); QTRY_VERIFY(frameReady());
+
+    // 按着不放，一直拖到笔刷回来以后才松手：合成一笔，中间没有断
+    click(256, 512); QCOMPARE(project.mapDataUndoStack_->count(), 3);
+    QSignalSpy cancelled(viewport, &WorldViewport::TerrainStrokeCancelled);
+    Mouse(*viewport, QEvent::MouseButtonPress, screen(256, 768), Qt::LeftButton, Qt::LeftButton);
+    QVERIFY(viewport->StrokeActive() && viewport->BrushHeld());
+    Mouse(*viewport, QEvent::MouseMove, screen(512, 768), Qt::NoButton, Qt::LeftButton);
+    QTRY_VERIFY(viewport->BrushMode() && !viewport->BrushHeld());
+    QVERIFY(viewport->StrokeActive()); QCOMPARE(cancelled.count(), 0);
+    QTRY_VERIFY(frameReady());
+    Mouse(*viewport, QEvent::MouseMove, screen(768, 768), Qt::NoButton, Qt::LeftButton);
+    QCOMPARE(project.mapDataUndoStack_->count(), 3);
+    const auto before = project.mapEdits_->Terrain();
+    Mouse(*viewport, QEvent::MouseButtonRelease, screen(768, 768), Qt::LeftButton, Qt::NoButton);
+    QCOMPARE(project.mapDataUndoStack_->count(), 4);
+    const auto& after = *project.mapEdits_->Terrain();
+    for (const std::size_t x : {2, 3, 4, 5, 6}) // 768 / 128 = 第 6 行，从第 2 列一直到第 6 列
+        QVERIFY(after.vertices[6 * after.header.width + x].groundHeightRaw != before->vertices[6 * after.header.width + x].groundHeightRaw);
+    QTRY_VERIFY(viewport->BrushMode() && !viewport->BrushHeld()); QTRY_VERIFY(frameReady());
+
+    // 撤销：还没画上去的一起作废，笔刷留着
+    click(256, 256); click(512, 256);
+    project.mapDataUndoStack_->undo();
+    QTRY_VERIFY(viewport->BrushMode() && !viewport->BrushHeld()); QTRY_VERIFY(frameReady());
+    QVERIFY(toggle->isChecked()); QCOMPARE(project.mapDataUndoStack_->index(), 4);
+
+    // Esc：不画了，笔刷也放下
+    click(256, 256); click(512, 256);
+    const auto index = project.mapDataUndoStack_->index();
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(viewport, &escape);
+    QVERIFY(!viewport->BrushHeld() && !viewport->BrushMode());
+    QTRY_VERIFY(toggle->isEnabled()); QTRY_VERIFY(frameReady());
+    QCOMPARE(project.mapDataUndoStack_->index(), index); QVERIFY(!toggle->isChecked() && !viewport->BrushMode());
+}
+
+// 核对完发现这一笔什么也没改（平地上“保持层级”）：地图和撤销记录不动，笔刷和提示都回到能接着画的样子。
+void WorldModuleTests::UnchangedStrokeLeavesTheBrushReady() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    QtProject::EditorProject project;
+    Tests::InstallTerrainWaterProject(project, directory.path().toStdWString(), false);
+    BackendState state; activeBackend = &state;
+    WorldModule module(project, &backend);
+    auto* page = module.Widget(); auto* viewport = module.Viewport(); state.viewport = viewport;
+    page->resize(900, 600); page->show(); QTRY_COMPARE(viewport->VertexCount(), std::size_t{81});
+    auto* brush = page->findChild<QToolButton*>("worldTerrainBrushCliff");
+    auto* keep = page->findChild<QAbstractButton*>("worldTerrainCliffDelta1");
+    auto* toggle = page->findChild<QPushButton*>("worldTerrainToggle");
+    auto* status = page->findChild<QLabel*>("worldTerrainWaterBrushStatus");
+    QVERIFY(brush && keep && toggle && status); brush->click(); keep->click();
+    QTRY_VERIFY(status->property("ready").toBool()); toggle->click();
+    const auto ready = status->text();
+    const auto original = Tests::WaterTake(MapData::SerializeMapTerrain(*project.mapEdits_->Terrain()));
+    viewport->TerrainStrokeStarted(384, 384); viewport->TerrainStrokeFinished();
+    QVERIFY(status->text() != ready); // 正在核对
+    QTRY_VERIFY(viewport->BrushMode() && !viewport->BrushHeld());
+    QCOMPARE(project.mapDataUndoStack_->count(), 0);
+    QCOMPARE(Tests::WaterTake(MapData::SerializeMapTerrain(*project.mapEdits_->Terrain())), original);
+    QVERIFY(toggle->isChecked()); QCOMPARE(status->text(), ready);
+}
+
 void WorldModuleTests::TerrainWaterBrushDropsCancelledCommit_data() {
     QTest::addColumn<int>("mode");
     QTest::newRow("escape-pending-commit") << 0;
@@ -4847,17 +4998,17 @@ void WorldModuleTests::TerrainBrushUsesSharedTransactionAndUndo() {
     QCOMPARE(strength->value(), 6.25);
     QTRY_VERIFY(!pathingWarning->isVisible());
     QTRY_VERIFY(module.Viewport()->HoverCoordinate().has_value());
-    // 第二次提交尚未展示时立即从外部 Undo；已过时的提交不得随后恢复笔刷。
+    // 第二次提交尚未展示时立即从外部 Undo：笔刷要等回退后的地形展示完毕才回来，不停在过时的那一份上。
     Mouse(*module.Viewport(), QEvent::MouseButtonPress, center, Qt::LeftButton, Qt::LeftButton);
     Mouse(*module.Viewport(), QEvent::MouseButtonRelease, center, Qt::LeftButton, Qt::NoButton);
     QCOMPARE(project.mapDataUndoStack_->count(), 1);
     QVERIFY(!toggle->isChecked());
     project.mapDataUndoStack_->undo();
-    const auto revisionBeforeInterruptedUndo = module.Viewport()->DocumentRevision();
-    QTRY_VERIFY(module.Viewport()->DocumentRevision() > revisionBeforeInterruptedUndo);
-    QVERIFY(!toggle->isChecked());
     QVERIFY(!module.Viewport()->BrushMode());
-    toggle->click(); QVERIFY(module.Viewport()->BrushMode());
+    const auto revisionBeforeInterruptedUndo = module.Viewport()->DocumentRevision();
+    QTRY_VERIFY(toggle->isChecked() && module.Viewport()->BrushMode());
+    QVERIFY(module.Viewport()->DocumentRevision() > revisionBeforeInterruptedUndo);
+    QTRY_VERIFY(module.Viewport()->HoverCoordinate().has_value());
     Mouse(*module.Viewport(), QEvent::MouseButtonPress, center, Qt::LeftButton, Qt::LeftButton);
     QTest::keyClick(module.Viewport(), Qt::Key_Escape);
     Mouse(*module.Viewport(), QEvent::MouseButtonRelease, center, Qt::LeftButton, Qt::NoButton);

@@ -289,6 +289,10 @@ public:
     [[nodiscard]] bool Placing() const noexcept { return placing_; }
     void SetBrushMode(bool enabled);
     [[nodiscard]] bool BrushMode() const noexcept { return brushMode_; }
+    // 笔刷暂时放下、马上会回来（上一笔还在核对和重画）：这段时间左键照样落笔，TerrainStroke* 照常发出，由调用方记下来等能画了再画。
+    // 等到了（先 SetBrushMode(true)，再放开），还按着的一笔接着画；不等了就取消它。
+    void SetBrushHeld(bool held);
+    [[nodiscard]] bool BrushHeld() const noexcept { return brushHeld_; }
     // 笔刷改为落在调用方给的表面上（模型表面、地形或两者）；空函数时照旧只落在地形上。
     // 射线来自完成帧的视线；返回落点世界坐标，未命中返回空。笔画信号照常是 TerrainStroke*。
     using SurfacePicker = std::function<std::optional<std::array<double, 3>>(const Render::TerrainRay& ray, double maxDistance)>;
@@ -612,6 +616,8 @@ private:
     void CancelMove();
     void DropModelMove(); // 画面换了一套模型
     void CancelTerrainStroke();
+    [[nodiscard]] bool Brushing() const noexcept { return brushMode_ || brushHeld_; }
+    void BeginStroke(QPointF position); // 在 position 落笔；画面刚换、还取不到落点时，鼠标再动或松开时重试
     void ExtendStroke(QPointF position); // 笔划里鼠标到了 position：换成落点发出 TerrainStrokeMoved
     [[nodiscard]] std::optional<std::array<double, 2>> AreaStrokePoint(QPointF position, const Render::ViewProjectionFrame& frame) const;
     [[nodiscard]] bool NearPress(QPointF position) const; // 离按下的地方不到系统规定的拖动距离
@@ -734,6 +740,8 @@ private:
     bool terrainBlockSelection_ = false;
     bool placementHoverActive_ = false;
     bool brushMode_ = false;
+    bool brushHeld_ = false;
+    bool strokeWanted_ = false; // 按下时画面还没好，落点还没取到
     SurfacePicker surfacePicker_;
     bool strokeActive_ = false;
     bool areaStroke_ = false;

@@ -881,7 +881,35 @@ void WorldModule::PasteAt(double x, double y) {
 
 // ── 地形笔刷 ──
 
-void WorldModule::StartTerrainStroke(double x, double y) {
+WorldModule::TerrainBrushChoice WorldModule::ReadBrushChoice() const {
+    using Kind = MapData::TerrainBrushKind;
+    TerrainBrushChoice choice;
+    choice.water = CurrentWaterBrushKind();
+    choice.cliffTexture = terrainCliffTexture_->currentIndex();
+    auto& brush = choice.brush;
+    brush.kind = CurrentBrushKind();
+    brush.shape = static_cast<MapData::TerrainBrushShape>(std::max(0, terrainShapes_->checkedId()));
+    brush.size = static_cast<std::uint32_t>(terrainRadius_->value());
+    brush.strength = static_cast<float>(terrainStrength_->value());
+    const bool ramp = brush.kind == Kind::Ramp || brush.kind == Kind::CornerRamp || brush.kind == Kind::StraightRamp;
+    brush.value = (ramp ? terrainRampModes_ : brush.kind == Kind::Boundary ? terrainBoundaryModes_
+        : brush.kind == Kind::PathingRestriction ? terrainPathingModes_ : terrainBlightModes_)->checkedId() != 0;
+    brush.pathingRestrictions = static_cast<std::uint8_t>(terrainPathingTypes_->checkedId());
+    brush.levelDelta = terrainCliffDeltas_->checkedId();
+    // 普通笔刷不消费隐藏的悬崖槽；无槽时保留中性值，避免-1转255污染前向记录。
+    // 真正的悬崖笔刷仍携带原索引，落笔时由缺槽检查拒绝。
+    const bool usesCliffTexture = brush.kind == Kind::CliffLevel || brush.kind == Kind::CliffTexture;
+    brush.cliffTexture = static_cast<std::uint8_t>(choice.cliffTexture < 0 && !usesCliffTexture ? 0 : choice.cliffTexture);
+    brush.waterHeight = static_cast<float>(terrainWaterHeight_->value());
+    const int variation = terrainVariation_->currentData().toInt();
+    if (variation >= 0) brush.variation = static_cast<std::uint8_t>(variation);
+    brush.randomizeVariation = variation < 0;
+    if (const auto swatch = terrainSwatches_->checkedId(); swatch >= 0 && static_cast<std::size_t>(swatch) < swatchIds_.size())
+        brush.groundTexture = swatchIds_[static_cast<std::size_t>(swatch)];
+    return choice;
+}
+
+void WorldModule::StartTerrainStroke(double x, double y, const TerrainBrushChoice& choice) {
     if (!project_.mapEdits_ || !terrainToggle_->isChecked() || !terrain_ || !viewport_) return;
     auto source = project_.mapEdits_->Terrain();
     if (!source || source != rawTerrain_) {
@@ -889,19 +917,19 @@ void WorldModule::StartTerrainStroke(double x, double y) {
         terrainToggle_->setChecked(false);
         return;
     }
-    if ((CurrentBrushKind() == MapData::TerrainBrushKind::CliffLevel
-            || CurrentBrushKind() == MapData::TerrainBrushKind::CornerRamp
-            || CurrentBrushKind() == MapData::TerrainBrushKind::StraightRamp) && !WaterBrushCaptureCurrent()) {
+    const auto kind = choice.brush.kind;
+    if ((kind == MapData::TerrainBrushKind::CliffLevel || kind == MapData::TerrainBrushKind::CornerRamp
+            || kind == MapData::TerrainBrushKind::StraightRamp) && !WaterBrushCaptureCurrent()) {
         QueueWaterBrushCapture();
         selectionStatus_->setText(tr("请等待地形规则就绪后重新落笔")); return;
     }
-    if (const auto kind = CurrentWaterBrushKind()) {
+    if (choice.water) {
         if (!WaterBrushCaptureCurrent()) {
             QueueWaterBrushCapture();
             selectionStatus_->setText(tr("请等待水面规则就绪后重新落笔"));
             return;
         }
-        if (terrainCliffTexture_->currentIndex() < 0) {
+        if (choice.cliffTexture < 0) {
             selectionStatus_->setText(tr("当前地图没有可用的悬崖贴图")); return;
         }
         const auto anchor = MapData::CaptureTerrainWaterStrokeAnchor(*source, {x, y},
@@ -909,10 +937,8 @@ void WorldModule::StartTerrainStroke(double x, double y) {
         if (!anchor.Succeeded()) {
             selectionStatus_->setText(tr("不能建立水刷锚点：%1").arg(WorldDiagnosticText(anchor.diagnostics))); return;
         }
-        strokeWaterBrush_ = MapData::TerrainWaterBrush{*kind,
-            static_cast<MapData::TerrainBrushShape>(std::max(0, terrainShapes_->checkedId())),
-            static_cast<std::uint32_t>(terrainRadius_->value()),
-            static_cast<std::uint8_t>(terrainCliffTexture_->currentIndex()),
+        strokeWaterBrush_ = MapData::TerrainWaterBrush{*choice.water, choice.brush.shape, *choice.brush.size,
+            static_cast<std::uint8_t>(choice.cliffTexture),
             static_cast<std::uint32_t>(project_.mapEdits_->Revision()), *anchor.value};
         strokeWaterCapture_ = waterCapture_;
         // 共用采样器只借普通笔刷的格点尺寸；执行与预览都由waterBrush显式分派。
@@ -926,8 +952,8 @@ void WorldModule::StartTerrainStroke(double x, double y) {
         ExtendTerrainStroke(x, y); UpdateSelectionText(); return;
     }
     strokeWaterBrush_.reset(); strokeWaterCapture_.reset();
-    const bool straightRamp = CurrentBrushKind() == MapData::TerrainBrushKind::StraightRamp;
-    if (CurrentBrushKind() == MapData::TerrainBrushKind::CornerRamp || straightRamp) {
+    const bool straightRamp = kind == MapData::TerrainBrushKind::StraightRamp;
+    if (kind == MapData::TerrainBrushKind::CornerRamp || straightRamp) {
         const auto point = straightRamp ? MapData::SnapTerrainStraightRampPoint(*source, {x, y})
             : MapData::SnapTerrainCornerRampPoint(*source, {x, y});
         Status plan;
@@ -938,34 +964,13 @@ void WorldModule::StartTerrainStroke(double x, double y) {
         if (!plan.Succeeded()) {
             selectionStatus_->setText(tr("不能创建或移除坡道：%1").arg(WorldDiagnosticText(plan.diagnostics))); return;
         }
-        strokeBrush_ = {}; strokeBrush_.kind = CurrentBrushKind();
-        strokeBrush_.value = terrainRampModes_->checkedId() != 0;
+        strokeBrush_ = {}; strokeBrush_.kind = kind;
+        strokeBrush_.value = choice.brush.value;
         strokeBase_ = std::move(source); strokeRevision_ = project_.mapEdits_->Revision();
         strokeWaterCapture_ = waterCapture_; strokePoints_ = {*point};
         QueueTerrainRender(strokeBase_, true); UpdateSelectionText(); return;
     }
-    MapData::TerrainBrush brush;
-    brush.kind = CurrentBrushKind();
-    brush.shape = static_cast<MapData::TerrainBrushShape>(std::max(0, terrainShapes_->checkedId()));
-    brush.size = static_cast<std::uint32_t>(terrainRadius_->value());
-    brush.strength = static_cast<float>(terrainStrength_->value());
-    brush.value = (brush.kind == MapData::TerrainBrushKind::Ramp ? terrainRampModes_
-        : brush.kind == MapData::TerrainBrushKind::Boundary ? terrainBoundaryModes_
-        : brush.kind == MapData::TerrainBrushKind::PathingRestriction ? terrainPathingModes_ : terrainBlightModes_)->checkedId() != 0;
-    brush.pathingRestrictions = static_cast<std::uint8_t>(terrainPathingTypes_->checkedId());
-    brush.levelDelta = terrainCliffDeltas_->checkedId();
-    const int cliffTextureIndex = terrainCliffTexture_->currentIndex();
-    const bool usesCliffTexture = brush.kind == MapData::TerrainBrushKind::CliffLevel
-        || brush.kind == MapData::TerrainBrushKind::CliffTexture;
-    // 普通笔刷不消费隐藏的悬崖槽；无槽时保留中性值，避免-1转255污染前向记录。
-    // 真正的悬崖笔刷仍携带原索引，继续由下方缺槽检查拒绝。
-    brush.cliffTexture = static_cast<std::uint8_t>(cliffTextureIndex < 0 && !usesCliffTexture ? 0 : cliffTextureIndex);
-    brush.waterHeight = static_cast<float>(terrainWaterHeight_->value());
-    const int variation = terrainVariation_->currentData().toInt();
-    if (variation >= 0) brush.variation = static_cast<std::uint8_t>(variation);
-    brush.randomizeVariation = variation < 0;
-    if (const auto swatch = terrainSwatches_->checkedId(); swatch >= 0 && static_cast<std::size_t>(swatch) < swatchIds_.size())
-        brush.groundTexture = swatchIds_[static_cast<std::size_t>(swatch)];
+    auto brush = choice.brush;
     brush.seed = static_cast<std::uint32_t>(project_.mapEdits_->Revision());
     if (brush.kind == MapData::TerrainBrushKind::RemoveWater) {
         // 去水只消费形状与尺寸；隐藏控件的旧材质、无槽位索引等不得污染普通FTJ意图。
@@ -976,7 +981,7 @@ void WorldModule::StartTerrainStroke(double x, double y) {
     }
     if ((brush.kind == MapData::TerrainBrushKind::Texture && brush.groundTexture.size() != 4) ||
         ((brush.kind == MapData::TerrainBrushKind::CliffLevel || brush.kind == MapData::TerrainBrushKind::CliffTexture)
-            && terrainCliffTexture_->currentIndex() < 0)) {
+            && choice.cliffTexture < 0)) {
         selectionStatus_->setText(tr("当前地图没有可用的笔刷贴图"));
         terrainToggle_->setChecked(false);
         return;
@@ -1138,6 +1143,7 @@ void WorldModule::FinishTerrainStroke() {
             std::move(strokePoints_), terrainToggle_->isChecked(), std::move(*captured.value), copied, std::move(sourceRequest)});
         strokeBase_.reset(); strokePoints_.clear(); strokeWaterBrush_.reset(); strokeWaterCapture_.reset();
         ++terrainRenderSerial_; pendingTerrainRender_.reset();
+        resumeBrushAfterRender_ = commit->resumeBrush; // 核对期间工具还是地形笔刷，画完会回来
         // toggled(false)同步调用Cancel；先关控件，再发布pending事务，避免自行取消。
         terrainToggle_->setChecked(false); terrainToggle_->setEnabled(false);
         waterCommit_ = std::move(commit); waterCommitPending_ = true;
@@ -1214,7 +1220,7 @@ void WorldModule::StartWaterBrushCommit() {
         terrainWaterBrushStatus_->setProperty("verifyMilliseconds", *elapsed);
         const bool block = std::holds_alternative<MapData::TerrainBlockPasteIntent>(request->brush);
         const bool current = QtProject::TerrainWaterEditRequestCurrent(project_, *input,
-            request->capture ? block || StructuralBrushEnforceWaterLimits() : input->enforceWaterLimits);
+            input->enforceWaterLimits);
         Result<MapData::TerrainStrokeResult> edited;
         if (!current) edited.diagnostics = Status::Failure("Terrain.Water", "TERRAIN_WATER_COMMIT_STALE",
             "水刷等待核验时地图或资源修订已变化，本笔未提交。").diagnostics;
@@ -1251,7 +1257,9 @@ void WorldModule::PublishTerrainStrokeResult(Result<MapData::TerrainStrokeResult
         resumeBrushAfterRender_ = resumeBrush;
         if (terrainToggle_ && terrainToggle_->isChecked()) terrainToggle_->setChecked(false);
         if (terrainToggle_) terrainToggle_->setEnabled(false);
+        if (CurrentTool() != Tool::Terrain) UpdateToolState();
     }
+    UpdateBrushHold();
     UpdateSelectionText();
     if (!edited.Succeeded()) {
         project_.AddDiagnostics(edited.diagnostics);
@@ -1381,7 +1389,46 @@ void WorldModule::CancelTerrainStroke() {
     if (resumeBrushAfterRender_) terrainToggle_->setChecked(false);
     if (terrainToggle_) terrainToggle_->setEnabled(false);
     if (project_.mapEdits_) QueueTerrainRender(project_.mapEdits_->Terrain(), false);
+    UpdateBrushHold();
     UpdateSelectionText();
+}
+
+// ── 上一笔还没落完时画的 ──
+
+void WorldModule::UpdateBrushHold() {
+    if (!viewport_ || !terrainToggle_) return;
+    const bool ready = viewport_->BrushMode();
+    // 在核对或重画上一笔，或者正在重新读悬崖和水的规则：笔刷会自己回来
+    const bool coming = CurrentTool() == Tool::Terrain && !terrainBlockSelecting_ && !terrainBlockPasting_
+        && (resumeBrushAfterRender_ || (terrainToggle_->isChecked() && NeedsStructuralBrushRules() && waterCaptureRequest_));
+    if (!ready && !coming) { DropHeldStrokes(); return; }
+    viewport_->SetBrushHeld(!ready || !heldStrokes_.empty());
+    if (ready && !heldStrokes_.empty()) QTimer::singleShot(0, this, &WorldModule::DrawHeldStrokes);
+}
+
+void WorldModule::DrawHeldStrokes() {
+    while (viewport_ && viewport_->BrushMode() && !strokeBase_) {
+        if (NeedsStructuralBrushRules() && !WaterBrushCaptureCurrent()) { // 和刚画完的种类不同：先读这一种的规则
+            viewport_->SetBrushMode(false); QueueWaterBrushCapture(); break;
+        }
+        if (heldStrokes_.empty()) break;
+        const auto stroke = heldStrokes_.front(); // 画的时候还留在队头，规则按它的种类核对
+        StartTerrainStroke(stroke.points.front().x, stroke.points.front().y, stroke.choice);
+        for (std::size_t index = 1; index < stroke.points.size() && strokeBase_; ++index)
+            ExtendTerrainStroke(stroke.points[index].x, stroke.points[index].y);
+        if (stroke.finished && strokeBase_) FinishTerrainStroke();
+        if (!heldStrokes_.empty()) heldStrokes_.pop_front();
+        if (!stroke.finished) break; // 鼠标还按着：往后就是普通的一笔
+    }
+    UpdateBrushHold();
+    UpdateOverlay();
+}
+
+void WorldModule::DropHeldStrokes() {
+    if (viewport_) viewport_->SetBrushHeld(false); // 还按着的一笔由视口取消
+    if (heldStrokes_.empty()) return;
+    heldStrokes_.clear();
+    UpdateOverlay();
 }
 
 void WorldModule::EditTerrainTextureSlot(bool cliff, bool append) {
@@ -1578,15 +1625,12 @@ void WorldModule::UpdateOverlay() {
     if (!terrainBlockSelecting_ && !terrainBlockPasting_ && CurrentTool() == Tool::Terrain && CurrentBrushKind() == MapData::TerrainBrushKind::PathingRestriction)
         AppendPathingRestrictionOverlay(lines);
     // 笔刷落点：吸附到最近顶点，按实际作用范围画出（半径外半格为边界）。
-    if (!terrainBlockSelecting_ && !terrainBlockPasting_ && brushCursor_ && terrain && CurrentTool() == Tool::Terrain) {
-        MapData::TerrainBrush brush;
-        brush.kind = CurrentBrushKind();
+    const auto outline = [&](MapData::TerrainBrush brush, const MapData::TerrainStrokePoint& point) {
         const bool corner = brush.kind == MapData::TerrainBrushKind::CornerRamp;
         const bool straight = brush.kind == MapData::TerrainBrushKind::StraightRamp;
-        if (!corner && !straight) brush.size = static_cast<std::uint32_t>(terrainRadius_->value());
+        if (corner || straight) brush.size = MapData::TerrainBrush{}.size;
         const bool pathing = brush.kind == MapData::TerrainBrushKind::PathingRestriction;
         const double size = pathing ? MapData::kPathingCellSize : MapData::TerrainGridSnapshot::tileSize;
-        const MapData::TerrainStrokePoint point{(*brushCursor_)[0], (*brushCursor_)[1]};
         const auto snapped = straight ? MapData::SnapTerrainStraightRampPoint(*terrain, point)
             : corner ? MapData::SnapTerrainCornerRampPoint(*terrain, point) : std::optional{point};
         if (const auto footprint = !snapped ? std::nullopt : pathing
@@ -1600,12 +1644,25 @@ void WorldModule::UpdateOverlay() {
                     static_cast<float>(origin[1] + (footprint->y0 - 0.5) * size),
                     static_cast<float>(origin[0] + (footprint->x1 - 0.5) * size),
                     static_cast<float>(origin[1] + (footprint->y1 - 0.5) * size), kSelected, 6.0f);
-            } else if (terrainShapes_->checkedId() == static_cast<int>(MapData::TerrainBrushShape::Square))
+            } else if (brush.shape == MapData::TerrainBrushShape::Square)
                 Render::AppendGroundRectangle(lines, terrain, static_cast<float>(cx - extent), static_cast<float>(cy - extent),
                     static_cast<float>(cx + extent), static_cast<float>(cy + extent), kSelected, 6.0f);
             else Render::AppendGroundCircle(lines, terrain, cx, cy, extent, kSelected, 6.0f);
             Render::AppendGroundCircle(lines, terrain, cx, cy, size * 0.12, kSelected, 6.0f);
         }
+    };
+    if (!terrainBlockSelecting_ && !terrainBlockPasting_ && terrain && CurrentTool() == Tool::Terrain) {
+        for (const auto& stroke : heldStrokes_) { // 记下来、还没画上去的：看得出没有漏掉
+            outline(stroke.choice.brush, stroke.points.front());
+            if (stroke.points.size() == 1) continue;
+            const auto at = [&](std::size_t index) {
+                return std::array{static_cast<float>(stroke.points[index].x), static_cast<float>(stroke.points[index].y)};
+            };
+            for (std::size_t index = 1; index < stroke.points.size(); ++index)
+                Render::AppendGroundLine(lines, terrain, at(index - 1), at(index), kSelected, 6.0f);
+            outline(stroke.choice.brush, stroke.points.back());
+        }
+        if (brushCursor_) outline(ReadBrushChoice().brush, {(*brushCursor_)[0], (*brushCursor_)[1]});
     }
     if (const auto binding = CurrentPlacementBinding())
         pendingPlacements_.AppendLines(lines, *binding, placementCompletedScene_.get(), placementCompletedFrame_.get(),

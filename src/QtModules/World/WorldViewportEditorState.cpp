@@ -31,7 +31,7 @@ void WorldViewport::keyPressEvent(QKeyEvent* event) {
     if (placing_ && event->key() == Qt::Key_Control) {
         hoverModifiers_ |= Qt::ControlModifier; hoverView_.reset(); ScheduleHover();
     }
-    if (!brushMode_ && event->modifiers().testFlag(Qt::ControlModifier)) {
+    if (!Brushing() && event->modifiers().testFlag(Qt::ControlModifier)) {
         if (event->key() == Qt::Key_C) { emit CopyRequested(); event->accept(); return; }
         if (event->key() == Qt::Key_V) { emit PasteRequested(); event->accept(); return; }
     }
@@ -41,7 +41,7 @@ void WorldViewport::keyPressEvent(QKeyEvent* event) {
     if (terrainBlockSelection_ && (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace)) {
         event->accept(); return;
     }
-    const bool idle = !terrainBlockSelection_ && !brushMode_ && !placing_ && !strokeActive_ && !moving_ && !selectionBox_ && dragButton_ == Qt::NoButton;
+    const bool idle = !terrainBlockSelection_ && !Brushing() && !placing_ && !strokeActive_ && !moving_ && !selectionBox_ && dragButton_ == Qt::NoButton;
     if (idle && !event->modifiers().testFlag(Qt::AltModifier)) {
         if (event->modifiers().testFlag(Qt::ControlModifier)) {
             if (event->key() == Qt::Key_D) { emit DuplicateRequested(); event->accept(); return; }
@@ -66,10 +66,10 @@ void WorldViewport::keyPressEvent(QKeyEvent* event) {
     if (event->key() == Qt::Key_Escape && strokeActive_) {
         CancelTerrainStroke(); event->accept(); return;
     }
-    if (event->key() == Qt::Key_Escape && brushMode_) {
-        brushMode_ = false; emit TerrainBrushExitRequested(); event->accept(); return;
+    if (event->key() == Qt::Key_Escape && Brushing()) {
+        brushMode_ = brushHeld_ = false; emit TerrainBrushExitRequested(); event->accept(); return;
     }
-    if (brushMode_ && (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace)) {
+    if (Brushing() && (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace)) {
         event->accept(); return;
     }
     if (event->key() == Qt::Key_Escape && moving_ && moved_) {
@@ -91,7 +91,7 @@ void WorldViewport::keyPressEvent(QKeyEvent* event) {
 
 void WorldViewport::dragEnterEvent(QDragEnterEvent* event) {
     dropView_.reset();
-    if (brushMode_ || strokeActive_ || moving_ || selectionBox_ || dragButton_ != Qt::NoButton
+    if (Brushing() || strokeActive_ || moving_ || selectionBox_ || dragButton_ != Qt::NoButton
         || !event->possibleActions().testFlag(Qt::CopyAction) || AssetBytes(event->mimeData()).isEmpty()) {
         event->ignore(); return;
     }
@@ -118,7 +118,7 @@ void WorldViewport::dropEvent(QDropEvent* event) {
     const auto expectedView = dropView_;
     dropView_.reset();
     const auto bytes = AssetBytes(event->mimeData());
-    if (!expectedView || dropRevision_ != revision_ || brushMode_ || strokeActive_ || moving_ || selectionBox_
+    if (!expectedView || dropRevision_ != revision_ || Brushing() || strokeActive_ || moving_ || selectionBox_
         || dragButton_ != Qt::NoButton || !event->possibleActions().testFlag(Qt::CopyAction) || bytes.isEmpty()) {
         event->ignore(); return;
     }

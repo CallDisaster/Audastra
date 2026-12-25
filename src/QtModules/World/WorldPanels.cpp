@@ -685,6 +685,7 @@ void WorldModule::ConnectEditing() {
         UpdateSelectionText();
         UpdateWaterFrameControl();
         if (shown && NeedsStructuralBrushRules()) QueueWaterBrushCapture();
+        UpdateBrushHold();
     });
     connect(scatterToggle_, &QPushButton::toggled, this, [this](bool shown) {
         if (shown) {
@@ -732,11 +733,12 @@ void WorldModule::ConnectEditing() {
     connect(terrainKinds_, &QButtonGroup::idToggled, this, [this](int, bool on) {
         if (!on) return;
         StopTerrainBlockTool();
-        CancelTerrainStroke();
+        if (strokeBase_) CancelTerrainStroke(); // 已经松手的几笔照原来的种类画完
         UpdateTerrainBrushControls();
         UpdateToolHint();
         if (NeedsStructuralBrushRules()) QueueWaterBrushCapture();
         viewport_->SetBrushMode(terrainToggle_->isChecked() && (!NeedsStructuralBrushRules() || WaterBrushCaptureCurrent()));
+        UpdateBrushHold();
     });
     connect(assetBrowser_, &WorldAssetBrowser::PlacementRequested, this, [this](const QtApp::ObjectViewEntry& entry, const WorldAssetBinding& binding) {
         if (binding != WorldAssetBinding{MapKey(), generation_, project_.mapEdits_ ? project_.mapEdits_->Revision() : 0}) return;
@@ -828,23 +830,27 @@ void WorldModule::ConnectEditing() {
         if (CurrentTool() == Tool::Scatter) { scatter_->Begin(x, y); return; }
         if (CurrentTool() == Tool::Region) { StartRegionStroke(x, y); return; }
         brushCursor_ = std::array{x, y};
-        StartTerrainStroke(x, y);
+        if (viewport_->BrushHeld()) { heldStrokes_.push_back({ReadBrushChoice(), {{x, y}}}); UpdateOverlay(); }
+        else StartTerrainStroke(x, y, ReadBrushChoice());
     });
     connect(viewport_, &WorldViewport::TerrainStrokeMoved, this, [this](double x, double y) {
         if (CurrentTool() == Tool::Scatter) { scatter_->Extend(x, y); return; }
         if (CurrentTool() == Tool::Region) { ExtendRegionStroke(x, y); return; }
         brushCursor_ = std::array{x, y};
-        ExtendTerrainStroke(x, y);
+        if (HoldingStroke()) { if (auto& points = heldStrokes_.back().points; points.size() < 65536) points.push_back({x, y}); }
+        else ExtendTerrainStroke(x, y);
         UpdateOverlay();
     });
     connect(viewport_, &WorldViewport::TerrainStrokeFinished, this, [this] {
         if (CurrentTool() == Tool::Scatter) scatter_->Finish();
         else if (CurrentTool() == Tool::Region) FinishRegionStroke();
+        else if (HoldingStroke()) { heldStrokes_.back().finished = true; UpdateBrushHold(); }
         else FinishTerrainStroke();
     });
     connect(viewport_, &WorldViewport::TerrainStrokeCancelled, this, [this] {
         if (scatter_->StrokeActive()) scatter_->Cancel();
         else if (regionStroke_) CancelRegionStroke();
+        else if (HoldingStroke()) heldStrokes_.pop_back();
         else CancelTerrainStroke();
     });
     connect(viewport_, &WorldViewport::SurfaceHovered, this, [this](double x, double y, double z) {
@@ -974,6 +980,7 @@ void WorldModule::UpdateToolState() {
     toolTitle_->setText(tool == Tool::Terrain ? tr("地形笔刷") : tool == Tool::Place ? tr("摆放")
         : tool == Tool::Scatter ? tr("散布") : tool == Tool::Region ? tr("新建区域") : tr("场景目录"));
     if (tool != Tool::Terrain && brushCursor_) { brushCursor_.reset(); UpdateOverlay(); }
+    if (tool != Tool::Terrain) UpdateBrushHold();
     shownTool_ = tool;
     UpdateToolHint();
 }
