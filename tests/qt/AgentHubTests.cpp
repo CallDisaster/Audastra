@@ -3,6 +3,7 @@
 #include "AgentSessionStore.h"
 #include "AgentTestFixtures.h"
 #include "CredentialStore.h"
+#include "PromptAttachments.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -189,6 +190,7 @@ private slots:
     void taskRunsInTheBackgroundAndReportsItsAnswer();
     void taskThatCannotStartSaysWhy();
     void readyNeedsEditsAndAnEnabledModel();
+    void attachedTextIsReadAndStaysOutOfTheLog();
 
 private:
     void Configure(AgentHub& hub, const QString& directory, const QString& url);
@@ -946,6 +948,35 @@ void AgentHubTests::readyNeedsEditsAndAnEnabledModel() {
     }
     QCOMPARE(changes.size(), static_cast<qsizetype>(1 + 2 * lacking.size()));
     for (qsizetype i = 0; i < changes.size(); ++i) QCOMPARE(changes.at(i).front().toBool(), i % 2 == 0);
+}
+
+// 附上的文本由助手自己打开；内容和路径都不进运行日志。
+void AgentHubTests::attachedTextIsReadAndStaysOutOfTheLog() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("剧情.txt"));
+    { QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly)); QVERIFY(file.write(QStringLiteral("主角叫青禾").toUtf8()) > 0); }
+    SseFixture server; QVERIFY(server.Start());
+    server.respond = [](const QJsonObject& body, qsizetype) {
+        return HasToolResult(body) ? TextResponse(QStringLiteral("读完了"))
+            : ToolCallResponse(QStringLiteral("attachment_read"), QStringLiteral("read-1"), {{QStringLiteral("path"), QStringLiteral("剧情.txt")}});
+    };
+    AgentHub hub; Configure(hub, directory.path(), server.Url());
+    static QStringList logged;
+    logged.clear();
+    const auto previous = qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString& text) { logged.append(text); });
+    hub.StartPrompt(ComposePrompt(QStringLiteral("照着写"), {path}), kFixtureProvider, kFixtureModel);
+    const bool done = QTest::qWaitFor([&] { return server.bodies.size() == 2 && !hub.IsForegroundBusy(); }, 15000);
+    qInstallMessageHandler(previous);
+    QVERIFY(done);
+    QVERIFY(BodyContains(server.bodies[0], QStringLiteral("attachment_read")));
+    QVERIFY(BodyContains(server.bodies[1], QStringLiteral("主角叫青禾")));
+    for (const auto& line : std::as_const(logged)) QVERIFY2(!line.contains(QStringLiteral("青禾")) && !line.contains(QStringLiteral("剧情")), qPrintable(line));
+    // 参数写错时说清楚怎么改。
+    const auto self = hub.ForegroundSessionId();
+    QCOMPARE(ErrorCode(hub.InvokeAgentTool(self, QStringLiteral("attachment_read"), {})), QStringLiteral("AGENT_TOOL_ARGUMENT"));
+    QCOMPARE(ErrorCode(hub.InvokeAgentTool(self, QStringLiteral("attachment_read"), {{QStringLiteral("path"), QStringLiteral("剧情.txt")}, {QStringLiteral("limit"), 1}})),
+        QStringLiteral("AGENT_TOOL_ARGUMENT"));
+    QVERIFY(hub.InvokeAgentTool(self, QStringLiteral("attachment_read"), {{QStringLiteral("path"), QStringLiteral("剧情.txt")}}).value(QStringLiteral("ok")).toBool());
 }
 
 QTEST_GUILESS_MAIN(AgentHubTests)

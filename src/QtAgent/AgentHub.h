@@ -16,8 +16,8 @@ class ProjectMemoryService;
 
 // 多 Agent 宿主：每个活动会话一个 AgentController。前台控制器绑定助手窗口，其余在后台继续运行。
 // 宿主只配置一次，hub 套用到现有及以后创建的每个控制器；编辑器工具调用经同一 FIFO 串行，
-// 跨 Agent 不重叠改图。协作工具（agents_list / agent_read / agent_send / agent_spawn）只在控制器内联派发，
-// 不注册到编辑器工具服务，因此 HTTP MCP 客户端无法调用。
+// 跨 Agent 不重叠改图。协作工具（agents_list / agent_read / agent_send / agent_spawn）和读附件的 attachment_read
+// 只在控制器内联派发，不注册到编辑器工具服务，因此 HTTP MCP 客户端无法调用。
 class AgentHub final : public QObject {
     Q_OBJECT
 public:

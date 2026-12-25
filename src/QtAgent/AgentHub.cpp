@@ -1,6 +1,7 @@
 #include "AgentHub.h"
 #include "AgentSessionStore.h"
 #include "ProjectMemoryService.h"
+#include "PromptAttachments.h"
 
 #include <QHash>
 #include <QMetaObject>
@@ -14,6 +15,7 @@
 #include <cstdint>
 #include <deque>
 #include <iterator>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -34,6 +36,7 @@ constexpr int kReadDefaultChars = 8000;
 constexpr int kReadMinChars = 200;
 constexpr int kReadMaxChars = 32000;
 constexpr qsizetype kLostExcerptChars = 2000;
+constexpr qsizetype kPathChars = 1024;
 
 QJsonObject ToolError(const QString& code, const QString& message) {
     return {{QStringLiteral("isError"), true}, {QStringLiteral("code"), code}, {QStringLiteral("message"), message}};
@@ -544,6 +547,7 @@ public:
         if (name == QStringLiteral("agent_read")) return ReadAgent(arguments);
         if (name == QStringLiteral("agent_send")) return SendToAgent(sender, arguments);
         if (name == QStringLiteral("agent_spawn")) return SpawnAgent(sender, arguments);
+        if (name == QStringLiteral("attachment_read")) return ReadFile(sender, arguments);
         return ToolError(QStringLiteral("AGENT_TOOL_UNKNOWN"), QStringLiteral("未知的协作工具。"));
     }
 
@@ -630,6 +634,18 @@ public:
             {QStringLiteral("total_entries"), static_cast<qint64>(all.size())},
             {QStringLiteral("returned"), static_cast<qint64>(ordered.size())},
             {QStringLiteral("truncated"), truncated}, {QStringLiteral("entries"), ordered}};
+    }
+
+    QJsonObject ReadFile(const Entry& sender, const QJsonObject& arguments) const {
+        if (auto bad = UnknownArgument(arguments, {QStringLiteral("path"), QStringLiteral("offset"), QStringLiteral("limit")})) return *bad;
+        QString path;
+        int offset = 0, limit = 0;
+        if (!StringArgument(arguments, QStringLiteral("path"), kPathChars, path)) return ArgumentError(QStringLiteral("path 必须是附件的路径或文件名。"));
+        if (!IntegerArgument(arguments, QStringLiteral("offset"), 0, 0, std::numeric_limits<int>::max(), offset))
+            return ArgumentError(QStringLiteral("offset 必须是不小于 0 的整数。"));
+        if (!IntegerArgument(arguments, QStringLiteral("limit"), kAttachmentPageChars, kAttachmentPageMinimum, kAttachmentPageMaximum, limit))
+            return ArgumentError(QStringLiteral("limit 必须是 %1 到 %2 的整数。").arg(kAttachmentPageMinimum).arg(kAttachmentPageMaximum));
+        return ReadAttachment(sender.controller->TranscriptSnapshot(), path, offset, limit);
     }
 
     QJsonObject SendToAgent(Entry& sender, const QJsonObject& arguments) {
@@ -1136,6 +1152,7 @@ QJsonArray AgentHub::AgentToolDefinitions() {
         const QJsonObject sessionId{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("minLength"), 1},
             {QStringLiteral("maxLength"), kSessionIdChars}, {QStringLiteral("description"), QStringLiteral("agents_list 返回的会话编号")}};
         return QJsonArray{
+            AttachmentToolDefinition(),
             QJsonObject{{QStringLiteral("name"), QStringLiteral("agents_list")},
                 {QStringLiteral("description"), QStringLiteral("列出当前地图的 Agent 会话：编号、标题、状态（running 运行中 / idle 空闲）、模型、最后更新时间和最后一条消息摘要。")},
                 {QStringLiteral("inputSchema"), schema({}, {})}},

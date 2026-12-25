@@ -104,6 +104,7 @@ add_library(War3MapCore STATIC
     MapData/TerrainSpecialDoodadPathing.cpp
     Text/TextUtil.cpp
     Text/SourceEncoding.cpp
+    Text/TextFile.cpp
     Text/SlkCells.cpp
     IO/FileBytes.cpp
     IO/SharedFile.cpp

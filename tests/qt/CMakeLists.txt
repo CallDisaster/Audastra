@@ -147,11 +147,11 @@ file(MAKE_DIRECTORY "${product_health_temp}")
 set_tests_properties(qt-product-main-health PROPERTIES TIMEOUT 180
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;TEMP=set:${product_health_temp};TMP=set:${product_health_temp}")
 
-# Controller 与 Hub 只链接无界面的 QtAgentCore，并共用 AgentTestFixtures.h 回环夹具。
-foreach(agent_unit IN ITEMS Settings Window Controller Hub)
+# Prompts、Controller 与 Hub 只链接无界面的 QtAgentCore，并共用 AgentTestFixtures.h 回环夹具。
+foreach(agent_unit IN ITEMS Settings Window Prompts Controller Hub)
     string(TOLOWER "${agent_unit}" agent_unit_lower)
     set(agent_core_only OFF)
-    if(agent_unit STREQUAL "Controller" OR agent_unit STREQUAL "Hub")
+    if(agent_unit STREQUAL "Prompts" OR agent_unit STREQUAL "Controller" OR agent_unit STREQUAL "Hub")
         set(agent_core_only ON)
     endif()
     if(agent_core_only)

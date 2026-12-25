@@ -233,7 +233,7 @@ Result<TableReadResult> ReadTable(const TableReadRequest& request) {
     const bool workbook = extension == ".xlsx" || extension == ".xlsm";
     const bool delimited = extension == ".csv" || extension == ".tsv";
     if (!workbook && !delimited)
-        return Fail("TABLE_FORMAT_UNSUPPORTED", "只支持读取 .xlsx、.xlsm、.csv、.tsv 表格。");
+        return Fail("TABLE_FORMAT_UNSUPPORTED", "只支持读取 .xlsx、.xlsm、.csv、.tsv 表格；作者附上的文本文件用 attachment_read 读。");
     const auto limit = workbook ? kMaxWorkbookFileBytes : kMaxDelimitedFileBytes;
     if (size > limit)
         return Fail("TABLE_TOO_LARGE", "表格文件超过 " + std::to_string(limit / (1024 * 1024)) + " MiB，不读取：" + display);

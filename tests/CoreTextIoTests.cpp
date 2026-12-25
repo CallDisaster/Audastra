@@ -1,5 +1,6 @@
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/IO/SharedFile.h"
+#include "War3MapCore/Text/TextFile.h"
 #include "War3MapCore/Text/TextUtil.h"
 
 #include <array>
@@ -113,11 +114,37 @@ void TestSharedFile() { // 开着的时候，别人照样能删、能换；这�
     Require(!none.IsOpen() && !none.Size() && read(none, 0, 1).empty() && !folder.IsOpen(), "nothing to read");
 }
 
+void TestTextFile() { // 作者电脑上的文本：几种常见的存法读出来都一样，不是文字的说清楚
+    using War3Map::Text::DecodeTextFile;
+    const auto read = [](std::string_view bytes, std::string_view text, std::string_view encoding, const char* reason) {
+        const auto decoded = DecodeTextFile(bytes);
+        Require(decoded.Succeeded() && decoded.value->text == text && decoded.value->encoding == encoding, reason);
+    };
+    const auto refused = [](std::string_view bytes, std::string_view code, const char* reason) {
+        const auto decoded = DecodeTextFile(bytes);
+        Require(!decoded.Succeeded() && decoded.diagnostics.front().code == code && !decoded.diagnostics.front().message.empty(), reason);
+    };
+    read("步兵\r\n骑士", "步兵\r\n骑士", "utf-8", "plain UTF-8, line ends untouched");
+    read("\xEF\xBB\xBF步兵", "步兵", "utf-8-bom", "UTF-8 with a mark");
+    read("\xB2\xBD\xB1\xF8\x80", "步兵€", "gbk", "GBK as Notepad writes it");
+    read("\xB2\xBD\x82\x35\x8F\x33", "步\xE9\xBE\xA6", "gbk", "a four-byte GB18030 character");
+    read(std::string_view("\xFF\xFE\x65\x6B\x75\x51", 6), "步兵", "utf-16le", "UTF-16 LE");
+    read(std::string_view("\xFE\xFF\x6B\x65\x51\x75", 6), "步兵", "utf-16be", "UTF-16 BE");
+    read(std::string_view("\xFF\xFE\x3D\xD8\x00\xDE", 6), "\xF0\x9F\x98\x80", "utf-16le", "a surrogate pair");
+    read("", "", "utf-8", "an empty file");
+    refused(std::string_view("PK\x03\x04\0\0", 6), "TEXT_NOT_TEXT", "a zip is no text");
+    refused("\xFF\xFF", "TEXT_ENCODING_UNKNOWN", "no encoding fits");
+    refused("\xEF\xBB\xBF\xFF", "TEXT_ENCODING_UNKNOWN", "a UTF-8 mark with something else behind it");
+    refused(std::string_view("\xFF\xFE\x3D\xD8", 4), "TEXT_ENCODING_UNKNOWN", "half a surrogate pair");
+    refused("\xFF\xFE\x65", "TEXT_ENCODING_UNKNOWN", "an odd number of bytes");
+}
+
 } // namespace
 
 int main() {
     try {
         TestText();
+        TestTextFile();
         TestFileBytes();
         TestSharedFile();
         std::cout << "Core text and file byte tests passed\n";

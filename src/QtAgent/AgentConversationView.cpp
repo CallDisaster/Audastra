@@ -13,8 +13,10 @@
 #include <QAbstractTextDocumentLayout>
 #include <QClipboard>
 #include <QDesktopServices>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEvent>
+#include <QFileInfo>
 #include <QFrame>
 #include <QGuiApplication>
 #include <QHeaderView>
@@ -453,6 +455,16 @@ QString TargetSummary(const QJsonObject& event, bool change, ToolStateKind kind)
             }
         }
         if (!error.trimmed().isEmpty()) return FirstLine(error);
+    }
+    if (event.value(QStringLiteral("tool_name")).toString() == QStringLiteral("attachment_read")) {
+        // 写明读了哪一段：没读全时作者看得到。
+        const auto read = Unwrap(event.value(QStringLiteral("details")).toObject().value(QStringLiteral("result"))).toObject();
+        if (const auto total = read.value(QStringLiteral("total_chars")).toInteger(-1); total >= 0) {
+            const auto from = read.value(QStringLiteral("offset")).toInteger(), to = read.value(QStringLiteral("next_offset")).toInteger(total);
+            const auto name = QFileInfo(QDir::fromNativeSeparators(read.value(QStringLiteral("path")).toString())).fileName();
+            return FirstLine(from == 0 && to == total ? QStringLiteral("%1 · %2 字").arg(name).arg(total)
+                : QStringLiteral("%1 · 第 %2 到 %3 字，共 %4 字").arg(name).arg(from + 1).arg(to).arg(total));
+        }
     }
     const QString target = event.value(QStringLiteral("target")).toString();
     if (!target.trimmed().isEmpty()) return FirstLine(target);
@@ -1237,6 +1249,7 @@ QString ShortToolLabel(const QJsonObject& event) {
             {QStringLiteral("editor_true_save"), QStringLiteral("原版编辑器保存")},
             {QStringLiteral("memory_read"), QStringLiteral("读取项目记忆")},
             {QStringLiteral("table_read"), QStringLiteral("读取表格")},
+            {QStringLiteral("attachment_read"), QStringLiteral("读取附件")},
             {QStringLiteral("memory_write"), QStringLiteral("记录项目记忆")}};
         if (labels.contains(toolName)) {
             title = labels.value(toolName);
