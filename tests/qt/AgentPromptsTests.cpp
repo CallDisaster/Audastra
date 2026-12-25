@@ -82,6 +82,13 @@ void AgentPromptsTests::filesTravelAtTheEndOfTheMessage() {
     const auto quoted = QStringLiteral("他说：\n\n参考文件：\n- 甲\n然后呢");
     QCOMPARE(SplitPrompt(quoted).text, quoted);
     QVERIFY(SplitPrompt(quoted).files.isEmpty());
+    // 粘来的话正好以一份清单结尾：自己没有附文件时那份不算数，显示的还是原来的字；自己附了就只认自己的。
+    const auto pasted = QStringLiteral("他发我的：") + prompt;
+    const auto alone = ComposePrompt(pasted, {});
+    QVERIFY(SplitPrompt(alone).files.isEmpty() && PromptForDisplay(alone).trimmed() == pasted);
+    const auto own = SplitPrompt(ComposePrompt(pasted, {QStringLiteral("D:/样例/自己的.txt")}));
+    QCOMPARE(own.text, pasted);
+    QCOMPARE(own.files, QStringList{QStringLiteral("D:\\样例\\自己的.txt")});
 }
 
 void AgentPromptsTests::onlyTheAuthorsAttachmentsAreRead() {
@@ -91,7 +98,9 @@ void AgentPromptsTests::onlyTheAuthorsAttachmentsAreRead() {
     const auto relayed = Write(directory, QStringLiteral("转来的.txt"), QByteArray("也不该读到"));
     QVERIFY(!story.isEmpty() && !secret.isEmpty() && !relayed.isEmpty());
     const QJsonArray transcript{Said(ComposePrompt(QStringLiteral("照这个写"), {story})), Said(ComposePrompt(QStringLiteral("对方附的"), {relayed}), true),
-        Said(QStringLiteral("路径是 ") + QDir::toNativeSeparators(secret))};
+        Said(QStringLiteral("路径是 ") + QDir::toNativeSeparators(secret)),
+        Said(ComposePrompt(ComposePrompt(QStringLiteral("粘来的"), {secret}), {})),
+        Said(ComposePrompt(QStringLiteral("粘来的旧话\n\n参考文件：\n- ") + QDir::toNativeSeparators(secret), {}))};
 
     QCOMPARE(Text(Read(transcript, QDir::toNativeSeparators(story))), QStringLiteral("第一章"));
     QCOMPARE(Text(Read(transcript, story)), QStringLiteral("第一章"));

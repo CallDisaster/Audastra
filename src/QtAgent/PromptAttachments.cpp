@@ -69,7 +69,8 @@ QJsonObject Refusal(const char* code, const QString& message) {
 } // namespace
 
 QString ComposePrompt(const QString& text, const QStringList& files) {
-    if (files.isEmpty()) return text;
+    // 作者粘来的话正好以一份附件清单结尾：多一个换行，那份清单就不算数，里面的文件不当成附上的。
+    if (files.isEmpty()) return SplitPrompt(text).files.isEmpty() ? text : text + QLatin1Char('\n');
     QStringList paths;
     for (const auto& file : files) paths.append(QDir::toNativeSeparators(file));
     return text + kList + paths.join(kLine);

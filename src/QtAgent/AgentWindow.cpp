@@ -2715,9 +2715,16 @@ void AgentWindow::Private::SendWaiting(const QString& id) {
     emit q->WaitingPromptSendRequested(id, provider, model);
 }
 
-// 取回输入框里改：先从等着的消息里拿掉，免得改到一半被发出去。输入框里已经写了的接在后面。
+// 取回输入框里改：先从等着的消息里拿掉，免得改到一半被发出去。输入框里已经写了的接在后面；附件放不下就不取回。
 void AgentWindow::Private::EditWaiting(const Waiting& item) {
     const auto parts = SplitPrompt(item.text);
+    auto together = attachments;
+    for (const auto& file : parts.files) together.append(QFileInfo(file).absoluteFilePath());
+    together.removeDuplicates();
+    if (together.size() > kMaximumAttachments) {
+        SetStatus(QStringLiteral("加上这条的附件超过 %1 个，先移掉几个再取回来").arg(kMaximumAttachments), !busy);
+        return;
+    }
     emit q->WaitingPromptRemoved(item.id);
     const QString typed = prompt->toPlainText();
     prompt->setPlainText(typed.trimmed().isEmpty() ? parts.text : parts.text + QLatin1Char('\n') + typed);

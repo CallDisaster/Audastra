@@ -350,6 +350,27 @@ void AgentWindowTests::waitingMessagesCanBeSentEditedAndRemoved() {
     QCOMPARE(sent.count(), 2);
     QCOMPARE(sent.at(1).at(0).toString(), QStringLiteral("a"));
 
+    // 附件加起来放不下：不取回，也不从等着的消息里拿掉。移掉一个就放得下了。
+    QStringList eight;
+    for (int i = 0; i < 8; ++i) eight.append(QStringLiteral("D:/样例/%1.txt").arg(i));
+    show({item("c", ComposePrompt(QStringLiteral("八个附件"), eight))}, true);
+    const auto attached = [&window] {
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        return window.findChildren<QFrame*>(QStringLiteral("agentAttachmentChip"));
+    };
+    QCOMPARE(attached().size(), 1);
+    row("c")->findChild<QToolButton*>(QStringLiteral("agentWaitingEdit"))->click();
+    QCOMPARE(removed.count(), 2);
+    QVERIFY(prompt->toPlainText().isEmpty() && attached().size() == 1);
+    QVERIFY(window.findChild<QLabel*>(QStringLiteral("agentStatus"))->text().contains(QStringLiteral("超过 8 个")));
+    attached().front()->findChild<QToolButton*>()->click();
+    row("c")->findChild<QToolButton*>(QStringLiteral("agentWaitingEdit"))->click();
+    QCOMPARE(removed.count(), 3);
+    QCOMPARE(prompt->toPlainText(), QStringLiteral("八个附件"));
+    QCOMPARE(attached().size(), 8);
+    prompt->clear();
+    while (!attached().isEmpty()) attached().front()->findChild<QToolButton*>()->click();
+
     // 多了就在里面滚动，不把输入框顶上去；每行的按钮都露得出来。
     QJsonArray many;
     for (int i = 0; i < 9; ++i) many.append(item(qPrintable(QStringLiteral("n%1").arg(i)), QStringLiteral("很长很长的一句话，用来看窄侧栏里会不会把按钮挤出去 %1").arg(i)));
