@@ -41,6 +41,7 @@ public:
         bool modified = false; // 标准物体被地图修改过
         QString tooltip;
         QIcon fallbackIcon;    // 没有自身图标时显示（装饰物/可破坏物的类别图标）
+        QString searchName;    // name 写的是 ID 时，照样能按名称搜到
     };
 
     explicit ObjectTreeBrowser(IconProvider* icons, QWidget* parent = nullptr);

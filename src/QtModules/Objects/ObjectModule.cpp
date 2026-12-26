@@ -732,7 +732,7 @@ void ObjectModule::ShowSelectedObject() {
             objectPreviewName_->setText(showRawFields_->isChecked() ? entry->id : entry->name);
             objectPreviewSource_->setText(tr("%1 · %2").arg(entry->id, entry->description));
             objectPreviewSource_->setToolTip(entry->details.join(QChar('\n')));
-            objectPreviewIcon_->setPixmap(project_->iconProvider_->IconForTexture(entry->iconPath).pixmap(64, 64));
+            ShowPreviewIcon(entry->iconPath, entry->category.toStdString());
             ShowObjectTip(entry->id);
         }
     }

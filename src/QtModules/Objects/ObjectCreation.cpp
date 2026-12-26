@@ -6,6 +6,7 @@
 #include "ObjectAppearance.h"
 #include "ProjectObjectCatalog.h"
 #include "ObjectModels.h"
+#include "ObjectModuleShared.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
@@ -94,10 +95,8 @@ bool ObjectModule::EnsureObjectDocument(int index) {
     const auto inventory = opened.value->ListFilesStrict();
     if (!inventory.Succeeded()) return fail(tr("无法确认地图成员完整性，暂不能新增物编文件"));
     auto native = NativeObjectDocument::CreateEmpty(type, 2);
-    auto lni = LniObjectCodec(type).Parse({});
-    if (!native.Succeeded() || !native.value || !lni.Succeeded()) return fail(tr("无法创建经典物编文档"));
-    auto* document = dynamic_cast<LniObjectDocument*>(lni.document.get());
-    if (!document) return fail(tr("物编文档类型错误"));
+    auto document = ObjectDetail::EmptyObjectDocument(type);
+    if (!native.Succeeded() || !native.value || !document) return fail(tr("无法创建经典物编文档"));
     project_->objectDocuments_[index] = std::make_unique<LniObjectDocument>(std::move(*document));
     project_->nativeObjectDocuments_[index] = std::make_unique<NativeObjectDocument>(std::move(*native.value));
     // 只分配内存；用户产生修改且另存成功前，不写入任何地图成员。
@@ -296,7 +295,7 @@ void ObjectModule::EditSelectedStandardObject() {
     SelectMapObject(currentObjectType_, selected->id);
 }
 
-bool ObjectModule::CommitStandardFieldValue(const QString& rawcode, const QString& sourceField,
+bool ObjectModule::CommitStandardFieldValue(const QString& rawcode, const QString& field,
     const QString& value, FieldRange range, QString* problem) {
     const int index = currentObjectType_;
     if (index < 0 || index >= static_cast<int>(project_->objectDocuments_.size()) ||
@@ -313,35 +312,19 @@ bool ObjectModule::CommitStandardFieldValue(const QString& rawcode, const QStrin
 
     // 先在临时文档中使用地图字段模型的类型、范围和原生地址校验。
     // 只有真正改变字段后才分配原生基线并提交覆盖，取消或无效输入不留空对象。
-    std::optional<LniObjectDocument> candidate;
-    if (current) candidate.emplace(*current);
-    else {
-        auto parsed = LniObjectCodec(type).Parse({});
-        auto* empty = parsed.Succeeded() ? dynamic_cast<LniObjectDocument*>(parsed.document.get()) : nullptr;
-        if (!empty || !empty->IsStructurallySafe()) return false;
-        candidate.emplace(*empty);
-    }
-    if (!candidate->FindObject(key) && !candidate->AddOriginalObject(key.rawcode).Succeeded()) return false;
-
-    const auto match = MatchStandardField(rawcode, sourceField);
-    if (!match.definition || !match.safeToEdit) return false;
+    auto candidate = current ? std::optional(*current) : ObjectDetail::EmptyObjectDocument(type);
+    if (!candidate || (!candidate->FindObject(key) && !candidate->AddOriginalObject(key.rawcode).Succeeded())) return false;
 
     ObjectFieldModel trial;
     trial.SetContext(project_->standardCatalog_.get(), project_->objectFieldSchema_.get());
     trial.SetAppearanceSource([this](ObjectType kind) { return QtProject::ProjectObjectAppearance(*project_, kind); });
     trial.SetDocument(&*candidate, &key);
-    int fieldRow = -1;
-    for (int row = 0; row < trial.rowCount(); ++row) {
-        const auto* modification = trial.ModificationAt(row);
-        if (modification && modification->key == match.modification) {
-            if (fieldRow >= 0) return false; // 多个源字段指向同一地址时拒绝猜测。
-            fieldRow = row;
-        }
-    }
-    if (fieldRow < 0 || !(trial.flags(trial.index(fieldRow, 3)) & Qt::ItemIsEditable)) return false;
+    const int fieldRow = trial.RowOf(field.toStdString());
+    const auto* definition = trial.DefinitionAt(fieldRow);
+    if (!definition || !(trial.flags(trial.index(fieldRow, 3)) & Qt::ItemIsEditable)) return false;
     const auto before = candidate->EditFingerprint();
     QString editedValue = value;
-    for (const auto& choice : match.definition->choices) {
+    for (const auto& choice : definition->choices) {
         if (value == U8(choice.displayName)) {
             editedValue = U8(choice.value);
             break;
@@ -355,9 +338,9 @@ bool ObjectModule::CommitStandardFieldValue(const QString& rawcode, const QStrin
     if (!EnsureObjectDocument(index)) return false;
     // 确认真实文档在校验期间没有被换掉；最终只产生当前分类的一条撤销记录。
     if (current && current != project_->objectDocuments_[index].get()) return false;
-    const auto spot = StandardFieldSpot(sourceField, match.modification);
+    const auto spot = StandardFieldSpot(field);
     CommitObjectCreation(index, std::move(*candidate), rawcode,
-        tr("修改标准对象 %1 的 %2").arg(rawcode, U8(match.definition->displayName)));
+        tr("修改标准对象 %1 的 %2").arg(rawcode, U8(definition->displayName)));
     PlaceField(spot); // 换到了地图字段表：正改的这一行停在屏幕上原来的地方
     ShowStatus(tr("已为 %1 创建地图字段覆盖").arg(rawcode), 5000);
     return true;

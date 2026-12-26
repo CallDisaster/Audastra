@@ -163,6 +163,7 @@ private slots:
     void BatchEditUsesOneUndoAndRejectsInvalidTarget();
     void ShiftWritesNumbersBeyondTheRange();
     void FieldTableStaysWhereItWas();
+    void StockTableListsFieldsTheGameLeavesOut();
     void ToolFolderTipIsShownWithTheAbility();
     void GeneratedDocumentReplacementPreservesSelectionAndRebindsUndo();
     void MapFieldNamesUseSharedStringResolutionWithoutWritingRawValues();
@@ -341,6 +342,12 @@ void ObjectDirectEditTests::MapFieldNamesUseSharedStringResolutionWithoutWriting
     QCOMPARE(nameValue(Qt::EditRole), QString::fromStdString(reference));
     module.showRawFields_->setChecked(true);
     QCOMPARE(nameValue(Qt::DisplayRole), QString::fromStdString(reference));
+    // 目录里这时写的是编号，按名称照样搜得到。
+    module.objectTree_->SetSearchText(QStringLiteral("红色"));
+    QCOMPARE(module.objectTree_->Find("unit", "H001").data().toString(), QStringLiteral("H001"));
+    module.objectTree_->SetSearchText(QStringLiteral("蓝色"));
+    QVERIFY(!module.objectTree_->Find("unit", "H001").isValid());
+    module.objectTree_->SetSearchText({});
     module.showRawFields_->setChecked(false);
     auto strings = *project.mapEdits_->Snapshot().Strings();
     strings.entries[0].value = "当前正文";
@@ -442,7 +449,7 @@ void ObjectDirectEditTests::InvalidAndUnavailableEditsLeaveDocumentUntouched() {
     auto* health = HealthItem(module.standardFieldModel_);
     QVERIFY(health);
     const auto original = project.objectDocuments_[0]->DocumentFingerprint();
-    QVERIFY(!module.CommitStandardFieldValue(QStringLiteral("hfoo"), QStringLiteral("hp"), QStringLiteral("200")));
+    QVERIFY(!module.CommitStandardFieldValue(QStringLiteral("hfoo"), QStringLiteral("uhpm:0:0:0"), QStringLiteral("200")));
     QCOMPARE(project.objectDocuments_[0]->DocumentFingerprint(), original);
 
     health->setText(QStringLiteral("1001")); // 超出元数据范围。
@@ -454,7 +461,7 @@ void ObjectDirectEditTests::InvalidAndUnavailableEditsLeaveDocumentUntouched() {
     QCOMPARE(project.objectUndoStacks_[0]->count(), 0);
 
     project.objectFieldSchema_.reset();
-    QVERIFY(!module.CommitStandardFieldValue(QStringLiteral("hfoo"), QStringLiteral("hp"), QStringLiteral("300")));
+    QVERIFY(!module.CommitStandardFieldValue(QStringLiteral("hfoo"), QStringLiteral("uhpm:0:0:0"), QStringLiteral("300")));
     QCOMPARE(project.objectDocuments_[0]->DocumentFingerprint(), original);
 }
 
@@ -516,6 +523,80 @@ void ObjectDirectEditTests::ShiftWritesNumbersBeyondTheRange() {
     auto readback = LniObjectCodec(ObjectType::Unit).Parse(*encoded.value);
     QVERIFY(readback.Succeeded());
     QCOMPARE(HealthOverride(dynamic_cast<const LniObjectDocument*>(readback.document.get())).value_or(0), -10);
+}
+
+// 原版物体的表和地图物体的是同一张：没有填的字段也在，一个键里写着的几个数各占一行，都能直接改。
+void ObjectDirectEditTests::StockTableListsFieldsTheGameLeavesOut() {
+    QTemporaryDir workspace;
+    QVERIFY(workspace.isValid());
+    War3Map::QtProject::EditorProject project;
+    project.projectRoot_ = std::filesystem::path(workspace.path().toStdWString());
+    project.sourceArchivePath_ = project.projectRoot_ / "synthetic.w3x";
+    project.objectDocuments_[0] = EmptyUnitDocument();
+    QVERIFY(project.objectDocuments_[0]);
+    auto native = NativeObjectDocument::CreateEmpty(ObjectType::Unit, 2);
+    QVERIFY(native.Succeeded());
+    project.nativeObjectDocuments_[0] = std::make_unique<NativeObjectDocument>(std::move(*native.value));
+    project.objectUndoStacks_[0] = new QUndoStack(&project);
+    QVERIFY(InstallSyntheticDefinitions(project,
+        "ID;PWXL\nC;X1;Y1;K\"alias\"\nC;X2;K\"HP\"\nC;X3;K\"Buttonpos\"\nC;X4;K\"engineOnly\"\n"
+        "C;X1;Y2;K\"hfoo\"\nC;X2;K200\nC;X3;K\"1,2\"\nC;X4;K\"7\"\nE\n",
+        "ID;PWXL\nC;X1;Y1;K\"ID\"\nC;X2;K\"field\"\nC;X3;K\"slk\"\nC;X4;K\"type\"\nC;X5;K\"displayName\"\nC;X6;K\"index\"\n"
+        "C;X1;Y2;K\"uhpm\"\nC;X2;K\"HP\"\nC;X3;K\"UnitBalance\"\nC;X4;K\"int\"\nC;X5;K\"生命上限\"\nC;X6;K-1\n"
+        "C;X1;Y3;K\"ubpx\"\nC;X2;K\"Buttonpos\"\nC;X3;K\"Profile\"\nC;X4;K\"int\"\nC;X5;K\"按钮位置 (X)\"\nC;X6;K0\n"
+        "C;X1;Y4;K\"ubpy\"\nC;X2;K\"Buttonpos\"\nC;X3;K\"Profile\"\nC;X4;K\"int\"\nC;X5;K\"按钮位置 (Y)\"\nC;X6;K1\n"
+        "C;X1;Y5;K\"ua1m\"\nC;X2;K\"Missileart\"\nC;X3;K\"Profile\"\nC;X4;K\"string\"\nC;X5;K\"投射物图像\"\nC;X6;K0\nE\n"));
+    War3Map::Modules::ObjectModule module(project);
+    module.Widget();
+    module.objectFieldModel_->SetContext(project.standardCatalog_.get(), project.objectFieldSchema_.get());
+    module.UpdateObjectReferenceEntries();
+    module.standardObjectBrowser_->SetCurrentId(QStringLiteral("hfoo"));
+    const auto item = [&](const QString& label) -> QStandardItem* {
+        for (int row = 0; row < module.standardFieldModel_->rowCount(); ++row)
+            if (module.standardFieldModel_->item(row, 0)->text().endsWith(label)) return module.standardFieldModel_->item(row, 1);
+        return nullptr;
+    };
+    const auto values = [&] {
+        const auto* object = project.objectDocuments_[0]->FindObject({ObjectType::Unit, "hfoo"});
+        std::map<std::string, std::string> result;
+        if (object) for (const auto& one : object->modifications) result.emplace(one.key.fieldId, ValueToDisplayString(one.value));
+        return result;
+    };
+    const auto titles = [](const QAbstractItemModel& model) {
+        QStringList result;
+        for (int row = 0; row < model.rowCount(); ++row) result << model.index(row, 0).data().toString();
+        result.sort();
+        return result;
+    };
+    const auto stock = titles(*module.standardFieldModel_);
+    QCOMPARE(stock.size(), 4);
+    QVERIFY(item(QStringLiteral("投射物图像")) && item(QStringLiteral("投射物图像"))->isEditable());
+    QCOMPARE(item(QStringLiteral("投射物图像"))->text(), QString{});
+    QCOMPARE(item(QStringLiteral("按钮位置 (X)"))->text(), QStringLiteral("1"));
+    QCOMPARE(item(QStringLiteral("按钮位置 (Y)"))->text(), QStringLiteral("2"));
+
+    item(QStringLiteral("投射物图像"))->setText(QStringLiteral("missile.mdl"));
+    QTRY_COMPARE(module.objectSourceTabs_->currentIndex(), 1);
+    QCOMPARE(values(), (std::map<std::string, std::string>{{"ua1m", "missile.mdl"}}));
+    QCOMPARE(titles(*module.objectFieldModel_), stock); // 改过以后换到地图物体的表：还是那几行，叫法也一样
+    project.objectUndoStacks_[0]->undo();
+    QVERIFY(values().empty());
+    module.objectSourceTabs_->setCurrentIndex(0);
+    QVERIFY(item(QStringLiteral("按钮位置 (Y)")));
+    item(QStringLiteral("按钮位置 (Y)"))->setText(QStringLiteral("0"));
+    QTRY_COMPARE(values(), (std::map<std::string, std::string>{{"ubpy", "0"}}));
+    project.objectUndoStacks_[0]->undo();
+
+    // 原始字段：写着几个数的键标出第几个；引擎自己用的列也看得到，不能改。
+    module.objectSourceTabs_->setCurrentIndex(0);
+    module.showRawFields_->setChecked(true);
+    const auto* base = project.standardCatalog_->Find(ObjectType::Unit, "hfoo");
+    for (const auto& [key, value] : base->fields) {
+        (void)value;
+        QVERIFY2(!module.standardFieldFilter_->match(module.standardFieldFilter_->index(0, 0), Qt::UserRole, QString::fromStdString(key), 1, Qt::MatchExactly).isEmpty(), key.c_str());
+    }
+    QVERIFY(item(QStringLiteral("hp")) && item(QStringLiteral("buttonpos[0]")) && item(QStringLiteral("buttonpos[1]")) && item(QStringLiteral("missileart")));
+    QVERIFY(item(QStringLiteral("engineonly")) && !item(QStringLiteral("engineonly"))->isEditable());
 }
 
 // 改完值按回车，字段表停在原来的地方：正改的那一行还选着，在屏幕上的位置也没动。
@@ -581,11 +662,13 @@ void ObjectDirectEditTests::FieldTableStaysWhereItWas() {
     QCOMPARE(shown(), QStringLiteral("f031:0:0:0"));
     QTest::keyClick(view, Qt::Key_Up);
     SavePicture(*page, QStringLiteral("object-stays.png"));
+    const int settled = view->verticalScrollBar()->value(); // 下一个字段在最下面、露不全时，按方向键会滚一行
     project.objectUndoStacks_[0]->undo();
     QCOMPARE(shown(), QStringLiteral("f030:0:0:0"));
-    QCOMPARE(view->verticalScrollBar()->value(), 22);
+    QCOMPARE(view->verticalScrollBar()->value(), settled);
     project.objectUndoStacks_[0]->redo();
-    QCOMPARE(view->verticalScrollBar()->value(), 22);
+    QCOMPARE(view->verticalScrollBar()->value(), settled);
+    view->verticalScrollBar()->setValue(22);
 
     // 上面多出一行（没有登记过的字段）：正看着的行在屏幕上不动。
     QVERIFY(project.objectDocuments_[0]->SetModification({ObjectType::Unit, "hfoo"}, {"a000"}, std::int32_t{7}).Succeeded());
@@ -702,7 +785,8 @@ void ObjectDirectEditTests::BatchEditUsesOneUndoAndRejectsInvalidTarget() {
     project.objectUndoStacks_[0]->undo();
     QCOMPARE(project.objectDocuments_[0]->DocumentFingerprint(), edited);
 
-    bool dialogOpened = false;
+    module.SelectMapObject(0, QStringLiteral("hrif"));
+    bool dialogOpened = false, listStartsAtChecked = false;
     QTimer::singleShot(0, &module, [&] {
         auto* dialog = module.Widget()->findChild<QDialog*>();
         if (!dialog) return;
@@ -712,6 +796,7 @@ void ObjectDirectEditTests::BatchEditUsesOneUndoAndRejectsInvalidTarget() {
         auto* entry = dialog->findChild<QLineEdit*>(QStringLiteral("batchValue"));
         auto* buttons = dialog->findChild<QDialogButtonBox*>();
         if (!objects || !fields || !entry || !buttons) { dialog->reject(); return; }
+        listStartsAtChecked = objects->currentRow() == 1 && objects->currentItem()->checkState() == Qt::Checked;
         for (int row = 0; row < objects->count(); ++row) objects->item(row)->setCheckState(Qt::Checked);
         for (int row = 0; row < fields->count(); ++row) {
             if (fields->itemText(row).contains(QStringLiteral("生命上限"))) fields->setCurrentIndex(row);
@@ -722,6 +807,7 @@ void ObjectDirectEditTests::BatchEditUsesOneUndoAndRejectsInvalidTarget() {
     });
     module.BatchEditObjects();
     QVERIFY(dialogOpened);
+    QVERIFY(listStartsAtChecked);
     QCOMPARE(project.objectUndoStacks_[0]->count(), 2);
     QCOMPARE(HealthOverride(project.objectDocuments_[0].get()).value_or(-1), 470);
 }

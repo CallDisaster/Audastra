@@ -60,6 +60,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <map>
 #include <tuple>
 
 // 字段展示：原版目录字段表、地图覆盖字段、分类筛选与控件状态。
@@ -75,6 +76,7 @@ constexpr int kStandardObjectRole = Qt::UserRole + 43;
 constexpr int kStandardEditableRole = Qt::UserRole + 44;
 constexpr int kStandardReferenceRole = Qt::UserRole + 45;
 constexpr int kStandardRawValueRole = Qt::UserRole + 46;
+constexpr int kStandardFieldRole = Qt::UserRole + 47; // 字段地址（ObjectFieldModel::FieldText），不能改的为空
 }
 
 
@@ -204,6 +206,14 @@ void ObjectModule::UpdateObjectReferenceEntries() {
 }
 
 
+// 装饰物和可破坏物没有自己的图标：和左边的目录一样，显示所在类别的图标。
+void ObjectModule::ShowPreviewIcon(const QString& texture, const std::string& category) {
+    QIcon icon = project_->iconProvider_->IconForTexture(texture);
+    if (icon.isNull()) icon = project_->iconProvider_->IconForObjectCategory(static_cast<ObjectType>(currentObjectType_), category);
+    objectPreviewIcon_->setPixmap(icon.pixmap(64, 64));
+    if (icon.isNull()) objectPreviewIcon_->setText(tr("无图标"));
+}
+
 void ObjectModule::ShowStandardObject(const ObjectViewEntry& entry) {
     selectionReporter_.Queue();
     if (!project_->standardCatalog_ || !standardFieldModel_ || objectSourceTabs_->currentIndex() != 0) return;
@@ -212,43 +222,31 @@ void ObjectModule::ShowStandardObject(const ObjectViewEntry& entry) {
     objectPreviewName_->setText(showRawFields_->isChecked() ? entry.id : entry.name);
     objectPreviewSource_->setText(tr("%1 · 标准对象").arg(entry.id));
     objectPreviewSource_->setToolTip(entry.iconPath);
-    const QIcon icon = project_->iconProvider_->IconForTexture(entry.iconPath);
-    objectPreviewIcon_->setPixmap(icon.pixmap(64, 64));
-    if (icon.isNull()) objectPreviewIcon_->setText(tr("无图标"));
+    ShowPreviewIcon(entry.iconPath, object->category);
     ShowObjectTip(entry.id);
     standardFieldModel_->removeRows(0, standardFieldModel_->rowCount());
     const bool raw = showRawFields_->isChecked();
     standardFieldModel_->setHorizontalHeaderLabels({raw ? tr("原始字段") : tr("字段"), tr("默认值")});
-    ObjectFieldContext context;
-    context.rawcode = object->key.rawcode;
-    context.baseCode = std::string(object->Field("code"));
-    context.building = object->Field("isbldg") == "1";
-    context.hero = !object->key.rawcode.empty() && object->key.rawcode.front() >= 'A' && object->key.rawcode.front() <= 'Z';
-    context.item = object->key.type == ObjectType::Item;
-    std::vector<std::pair<std::string, std::string>> fields(object->fields.begin(), object->fields.end());
     struct DisplayField {
-        QString key, label, value, rawValue, category, tip;
+        QString key, address, title, label, value, rawValue, category, tip;
         QIcon icon;
         bool editable = false;
         bool reference = false;
     };
     QVector<DisplayField> display;
-    for (const auto& [key, value] : fields) {
-        const auto match = project_->objectFieldSchema_ ? project_->objectFieldSchema_->MatchSourceField(object->key.type, key, context) : ObjectFieldMatch{};
-        const auto* definition = match.definition;
-        // 普通模式显示原版编辑字段；引擎内部列仍可在原始模式中检查。
-        if (project_->objectFieldSchema_ && !definition && !raw) continue;
-        QString category = definition ? U8(definition->categoryDisplayName) : tr("其他");
-        if (category.isEmpty()) category = tr("其他");
-        QString label = raw || !definition ? U8(key) : U8(definition->displayName);
-        if (label.isEmpty()) label = U8(key);
-        if (!raw && definition) {
-            if (definition->repeat > 0 && match.modification.level)
-                label += tr(" · 等级 %1").arg(*match.modification.level);
-            if (match.modification.variation)
-                label += tr(" · 变体 %1").arg(*match.modification.variation);
-            label = category + QStringLiteral("  /  ") + label;
-        }
+    const auto effective = QtProject::ProjectEffectiveObjectCatalog(*project_);
+    const bool writable = object->nativeOverridesSupported && !project_->projectRoot_.empty();
+    // address 为空的只能看：原始模式里引擎自己用的列、还不会写回的字段。
+    std::map<std::string, int> shared; // 一个键里写着几个字段：按钮位置的 X 和 Y、各级的说明文字
+    const auto append = [&](const std::string& key, const std::string& value, const ObjectFieldDefinition* definition,
+                            const ModificationKey& field, const QString& address, bool unset) {
+        const QString category = definition ? ObjectFieldCategory(definition) : tr("其他");
+        QString title = raw || !definition || definition->displayName.empty() ? U8(key) : U8(definition->displayName);
+        QString label = title;
+        if (raw && definition) {
+            const auto part = project_->objectFieldSchema_->MatchNativeField(object->key.type, field).sourceIndex;
+            if (part && shared[key] > 1) label += QStringLiteral("[%1]").arg(*part);
+        } else if (definition) label = ::ObjectModelsDetail::FieldTitle(category, label, field);
         QString shownValue = U8(value);
         QIcon referenceIcon;
         if (!raw && definition) {
@@ -272,32 +270,53 @@ void ObjectModule::ShowStandardObject(const ObjectViewEntry& entry) {
                 }
             }
         }
-        QString tip = tr("原始字段：%1\n原始值：%2").arg(U8(key), U8(value));
-        if (const auto effective = QtProject::ProjectEffectiveObjectCatalog(*project_)) {
-            const auto file = object->fieldSourceFiles.find(key);
-            const auto* input = file == object->fieldSourceFiles.end() ? nullptr : effective->Input(file->second);
-            if (input) tip += tr("\n对象值来源：%1 · %2\n成员：%3\nSHA-256：%4")
-                .arg(U8(input->location.sourceId), U8(input->containerIdentity), U8(input->location.sourcePath), U8(input->sha256));
-        }
+        QString tip = tr("原始字段：%1\n原始值：%2").arg(U8(key), unset ? tr("没有填") : U8(value));
+        const auto file = object->fieldSourceFiles.find(key);
+        const auto* input = !effective || file == object->fieldSourceFiles.end() ? nullptr : effective->Input(file->second);
+        if (input) tip += tr("\n对象值来源：%1 · %2\n成员：%3\nSHA-256：%4")
+            .arg(U8(input->location.sourceId), U8(input->containerIdentity), U8(input->location.sourcePath), U8(input->sha256));
         if (!object->nativeOverridesSupported) tip += tr("\n地图/战役 SLK 基础数据只读，未授予原生覆盖写回资格");
         if (definition) tip += tr("\n字段 ID：%1\n类型：%2\n来源：%3")
             .arg(U8(definition->fieldId), U8(definition->valueType), U8(definition->sourceTable));
-        const bool resource = definition && resourcePickerFactory_ && Services::DescribeObjectResourceField(*definition).has_value();
-        const bool editable = object->nativeOverridesSupported && !project_->projectRoot_.empty() && definition && match.safeToEdit &&
-            definition->nativeValueType && definition->referenceTypes.empty() && !resource;
-        const bool reference = object->nativeOverridesSupported && !project_->projectRoot_.empty() && definition && match.safeToEdit &&
-            definition->nativeValueType && (!definition->referenceTypes.empty() || resource);
-        if (editable || reference) tip += tr("\n双击修改：首次提交时自动建立地图覆盖");
-        display.push_back({U8(key), label, shownValue, U8(value), category, tip, referenceIcon, editable, reference});
+        const bool changeable = writable && definition && !address.isEmpty();
+        const bool picked = changeable && (!definition->referenceTypes.empty()
+            || (resourcePickerFactory_ && Services::DescribeObjectResourceField(*definition).has_value()));
+        if (changeable) tip += tr("\n双击修改：首次提交时自动建立地图覆盖");
+        display.push_back({U8(key), address, title, label, shownValue, U8(value), category, tip, referenceIcon, changeable && !picked, picked});
+    };
+    // 和地图里的物体同一张字段表：分等级的、按钮位置的 X 和 Y 各占一行，原版没有填的也列出来。
+    auto untouched = EmptyObjectDocument(object->key.type);
+    ObjectFieldModel fields;
+    if (untouched && project_->objectFieldSchema_ && untouched->AddOriginalObject(object->key.rawcode).Succeeded()) {
+        fields.SetContext(project_->standardCatalog_.get(), project_->objectFieldSchema_.get());
+        fields.SetDocument(&*untouched, &object->key);
     }
-    std::sort(display.begin(), display.end(), [](const auto& left, const auto& right) {
-        return std::tie(left.category, left.label, left.key) < std::tie(right.category, right.label, right.key);
+    for (int row = 0; row < fields.rowCount(); ++row) ++shared[fields.ModificationAt(row)->sourceKey];
+    for (int row = 0; row < fields.rowCount(); ++row) {
+        const auto* definition = fields.DefinitionAt(row);
+        const auto* field = fields.ModificationAt(row);
+        if (!definition || !field) continue;
+        const bool editable = fields.flags(fields.index(row, 3)).testFlag(Qt::ItemIsEditable);
+        append(field->sourceKey, ValueToDisplayString(field->value), definition, field->key,
+            editable ? U8(ObjectFieldModel::FieldText(field->key)) : QString{}, !object->fields.contains(field->sourceKey));
+    }
+    // 上面没有的：原始模式全部列出，普通模式只列认得、可是还不会写回的字段。没有字段资料时都照原样列。
+    const auto context = FieldContextOf(object->key, *object);
+    for (const auto& [key, value] : object->fields) {
+        if (shared.contains(key)) continue;
+        const auto match = project_->objectFieldSchema_ ? project_->objectFieldSchema_->MatchSourceField(object->key.type, key, context) : ObjectFieldMatch{};
+        if (project_->objectFieldSchema_ && !raw && (!match.definition || match.safeToEdit)) continue;
+        append(key, value, match.definition, match.modification, {}, false);
+    }
+    std::stable_sort(display.begin(), display.end(), [](const auto& left, const auto& right) {
+        return std::tie(left.category, left.title) < std::tie(right.category, right.title);
     });
     for (const auto& field : display) {
         auto* keyItem = new QStandardItem(field.label);
         keyItem->setEditable(false);
         keyItem->setData(field.category, kFieldCategoryRole);
         keyItem->setData(field.key, Qt::UserRole);
+        keyItem->setData(field.address, kStandardFieldRole);
         keyItem->setToolTip(field.tip);
         auto* valueItem = new QStandardItem(field.icon, field.value);
         valueItem->setEditable(field.editable);
@@ -320,18 +339,9 @@ void ObjectModule::ShowObjectTip(const QString& rawcode) {
     objectTip_->setVisible(!text.empty());
 }
 
-ObjectFieldMatch ObjectModule::MatchStandardField(const QString& rawcode, const QString& sourceField) const {
-    const auto type = static_cast<ObjectType>(currentObjectType_);
-    const auto* base = project_->standardCatalog_ ? project_->standardCatalog_->Find(type, rawcode.toStdString()) : nullptr;
-    if (!base || !project_->objectFieldSchema_) return {};
-    ObjectFieldContext context;
-    context.rawcode = base->key.rawcode;
-    context.baseCode = std::string(base->Field("code"));
-    if (context.baseCode.empty()) context.baseCode = base->key.rawcode;
-    context.hero = base->category == "hero";
-    context.building = base->category == "building";
-    context.item = type == ObjectType::Item;
-    return project_->objectFieldSchema_->MatchSourceField(type, sourceField.toStdString(), context);
+const ObjectFieldDefinition* ObjectModule::StandardFieldDefinition(const QString& field) const {
+    return !project_->objectFieldSchema_ ? nullptr : project_->objectFieldSchema_->FindNative(
+        static_cast<ObjectType>(currentObjectType_), field.section(QLatin1Char(':'), 0, 0).toStdString());
 }
 
 void ObjectModule::EditStandardField(const QModelIndex& proxyIndex, bool forced) {
@@ -342,8 +352,7 @@ void ObjectModule::EditStandardField(const QModelIndex& proxyIndex, bool forced)
     if (!forced) return;
     // 说明贴在正编辑的格子旁边：平时的范围，以及填负数会怎样。
     const auto* keyItem = standardFieldModel_->item(standardFieldFilter_->mapToSource(proxyIndex).row(), 0);
-    const auto* definition = keyItem ? MatchStandardField(proxyIndex.data(kStandardObjectRole).toString(),
-        keyItem->data(Qt::UserRole).toString()).definition : nullptr;
+    const auto* definition = keyItem ? StandardFieldDefinition(keyItem->data(kStandardFieldRole).toString()) : nullptr;
     if (definition && definition->nativeValueType && *definition->nativeValueType != NativeValueType::String)
         UiKit::CellNote::Show(*view, proxyIndex, ::ObjectModelsDetail::ForcedEditNote(*definition), UiKit::CellNote::Kind::Editing);
 }
@@ -355,17 +364,17 @@ void ObjectModule::OnStandardFieldChanged(QStandardItem* item) {
     const QString submitted = item->text();
     const QString rawcode = item->data(kStandardObjectRole).toString();
     const auto* keyItem = standardFieldModel_->item(item->row(), 0);
-    const QString sourceField = keyItem ? keyItem->data(Qt::UserRole).toString() : QString{};
+    const QString field = keyItem ? keyItem->data(kStandardFieldRole).toString() : QString{};
     const int type = currentObjectType_;
     const auto range = standardEditRange_;
     const QPersistentModelIndex pending(standardFieldModel_->indexFromItem(item));
     // 提交后会重建对象目录和属性模型，不能在 itemChanged 调用栈中销毁当前 item。
-    QTimer::singleShot(0, this, [this, pending, previous, submitted, rawcode, sourceField, type, range] {
+    QTimer::singleShot(0, this, [this, pending, previous, submitted, rawcode, field, type, range] {
         const auto selected = standardObjectBrowser_->CurrentEntry();
         QString problem;
         if (type == currentObjectType_ && selected && selected->id == rawcode &&
             objectSourceTabs_->currentIndex() == 0 &&
-            CommitStandardFieldValue(rawcode, sourceField, submitted, range, &problem)) return;
+            CommitStandardFieldValue(rawcode, field, submitted, range, &problem)) return;
         if (pending.isValid() && pending.data(kStandardObjectRole).toString() == rawcode) {
             {
                 const QSignalBlocker restoring(standardFieldModel_);
@@ -388,13 +397,13 @@ void ObjectModule::BeginStandardReferenceEdit(const QModelIndex& proxyIndex) {
     if (!valueItem || !keyItem || !valueItem->data(kStandardReferenceRole).toBool() || !selected) return;
     const QString rawcode = valueItem->data(kStandardObjectRole).toString();
     if (selected->id != rawcode) return;
-    const QString sourceField = keyItem->data(Qt::UserRole).toString();
-    const auto match = MatchStandardField(rawcode, sourceField);
-    if (!match.definition || !match.safeToEdit) return;
+    const QString field = keyItem->data(kStandardFieldRole).toString();
+    const auto* definition = StandardFieldDefinition(field);
+    if (!definition) return;
 
     QVector<ObjectViewEntry> candidates;
     for (const auto& entry : objectViewEntries_) {
-        for (const auto accepted : match.definition->referenceTypes) {
+        for (const auto accepted : definition->referenceTypes) {
             if (entry.kind == Kind(accepted)) {
                 candidates.push_back(entry);
                 break;
@@ -410,7 +419,7 @@ void ObjectModule::BeginStandardReferenceEdit(const QModelIndex& proxyIndex) {
         return currentObjectType_ == typeIndex && objectSourceTabs_->currentIndex() == 0 &&
             now && now->id == rawcode;
     };
-    if (const auto resource = resourcePickerFactory_ ? Services::DescribeObjectResourceField(*match.definition) : std::nullopt) {
+    if (const auto resource = resourcePickerFactory_ ? Services::DescribeObjectResourceField(*definition) : std::nullopt) {
         const QPointer<ObjectModule> self(this);
         const QPointer<QTableView> viewGuard(view);
         const QPersistentModelIndex persistent(proxyIndex);
@@ -418,21 +427,21 @@ void ObjectModule::BeginStandardReferenceEdit(const QModelIndex& proxyIndex) {
         auto services = factory();
         if (!self || !viewGuard || !persistent.isValid() || !stillSelected()) return;
         auto* picker = new ObjectResourcePicker(*resource, rawValue, std::move(services), view);
-        picker->SetCommit([self, stillSelected, rawcode, sourceField](const QString& submitted) {
-            return self && stillSelected() && self->CommitStandardFieldValue(rawcode, sourceField, submitted);
+        picker->SetCommit([self, stillSelected, rawcode, field](const QString& submitted) {
+            return self && stillSelected() && self->CommitStandardFieldValue(rawcode, field, submitted);
         });
         picker->show(); UiKit::AnchorTablePopup(picker, view, proxyIndex); picker->raise(); return;
     }
-    if (match.definition->referenceTypes.empty()) return;
-    if (!match.definition->isList) {
+    if (definition->referenceTypes.empty()) return;
+    if (!definition->isList) {
         auto* picker = new ObjectPickerPopup(project_->iconProvider_.get(), view);
         picker->setAttribute(Qt::WA_DeleteOnClose);
         picker->SetEntries(candidates);
-        picker->SetTitle(U8(match.definition->displayName));
+        picker->SetTitle(U8(definition->displayName));
         picker->SetCurrentId(rawValue);
         connect(picker, &ObjectPickerPopup::EntryChosen, picker,
-            [this, picker, stillSelected, rawcode, sourceField, rawValue](const ObjectViewEntry& entry) {
-                if (stillSelected() && (entry.id == rawValue || CommitStandardFieldValue(rawcode, sourceField, entry.id)))
+            [this, picker, stillSelected, rawcode, field, rawValue](const ObjectViewEntry& entry) {
+                if (stillSelected() && (entry.id == rawValue || CommitStandardFieldValue(rawcode, field, entry.id)))
                     picker->close();
             });
         auto* cellAnchor = new QWidget(view->viewport());
@@ -449,12 +458,12 @@ void ObjectModule::BeginStandardReferenceEdit(const QModelIndex& proxyIndex) {
     panel->setWindowModality(Qt::NonModal);
     panel->setAttribute(Qt::WA_DeleteOnClose);
     auto* layout = new QVBoxLayout(panel);
-    layout->addWidget(new QLabel(U8(match.definition->displayName), panel));
+    layout->addWidget(new QLabel(U8(definition->displayName), panel));
     auto* list = new OrderedObjectListWidget(project_->iconProvider_.get(), panel);
     list->SetEntries(candidates);
     list->SetKnownEntries(objectViewEntries_);
-    if (match.definition->referenceTypes.size() == 1)
-        list->SetKindFilter(Kind(match.definition->referenceTypes.front()));
+    if (definition->referenceTypes.size() == 1)
+        list->SetKindFilter(Kind(definition->referenceTypes.front()));
     list->SetIds(rawValue.isEmpty() || rawValue == QStringLiteral("_")
         ? QStringList{} : rawValue.split(QChar(','), Qt::KeepEmptyParts));
     list->SetInlineCatalogEnabled(true);
@@ -462,9 +471,9 @@ void ObjectModule::BeginStandardReferenceEdit(const QModelIndex& proxyIndex) {
     auto* actions = new QDialogButtonBox(QDialogButtonBox::Apply | QDialogButtonBox::Cancel, panel);
     layout->addWidget(actions);
     connect(actions->button(QDialogButtonBox::Apply), &QPushButton::clicked, panel,
-        [this, panel, list, stillSelected, rawcode, sourceField, rawValue] {
+        [this, panel, list, stillSelected, rawcode, field, rawValue] {
             const QString submitted = list->Ids().join(QChar(','));
-            if (stillSelected() && (submitted == rawValue || CommitStandardFieldValue(rawcode, sourceField, submitted)))
+            if (stillSelected() && (submitted == rawValue || CommitStandardFieldValue(rawcode, field, submitted)))
                 panel->close();
         });
     connect(actions, &QDialogButtonBox::rejected, panel, &QWidget::close);
@@ -539,10 +548,10 @@ void ObjectModule::RememberFieldSpot() {
     fieldSpot_.anchor = objectFieldModel_->FieldAt(fieldSpot_.top + fieldSpot_.above);
 }
 
-ObjectModule::FieldSpot ObjectModule::StandardFieldSpot(const QString& sourceField, const ModificationKey& field) const {
+ObjectModule::FieldSpot ObjectModule::StandardFieldSpot(const QString& field) const {
     const auto* view = qobject_cast<const QTableView*>(objectDetailPages_->widget(0));
-    const auto rows = standardFieldFilter_->match(standardFieldFilter_->index(0, 0), Qt::UserRole, sourceField, 1, Qt::MatchExactly);
-    const auto text = ObjectFieldModel::FieldText(field);
+    const auto rows = standardFieldFilter_->match(standardFieldFilter_->index(0, 0), kStandardFieldRole, field, 1, Qt::MatchExactly);
+    const auto text = field.toStdString();
     return {.current = text, .column = 3, .anchor = text, .above = view && !rows.isEmpty() ? RowsAbove(*view, rows.front()) : 0,
         .focused = view && HasFocusInside(*view)};
 }

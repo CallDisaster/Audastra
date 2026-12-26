@@ -124,9 +124,10 @@ private:
     void DeleteSelectedObject();
     // 字段展示（ObjectFieldsView.cpp）
     void ShowStandardObject(const QtApp::ObjectViewEntry& entry);
+    void ShowPreviewIcon(const QString& texture, const std::string& category);
     void ShowObjectTip(const QString& rawcode); // 空编号时收起
-    // 当前类别的标准对象里，一个源字段对应的字段定义与地址。
-    [[nodiscard]] ObjectData::ObjectFieldMatch MatchStandardField(const QString& rawcode, const QString& sourceField) const;
+    // 原版字段表里的一格是哪个字段；field 是 ObjectFieldModel::FieldText 的写法。
+    [[nodiscard]] const ObjectData::ObjectFieldDefinition* StandardFieldDefinition(const QString& field) const;
     // 标准对象的数值字段就地编辑；forced 为真时不受字段表上下限限制（按住 Shift 打开）。
     void EditStandardField(const QModelIndex& proxyIndex, bool forced);
     void OnStandardFieldChanged(QStandardItem* item);
@@ -162,7 +163,7 @@ private:
     void RestoreFieldSpot();
     void PlaceField(const FieldSpot& spot);
     // 原版物体第一次改字段后换到地图字段表：这个字段在原版字段表里停在哪里。
-    [[nodiscard]] FieldSpot StandardFieldSpot(const QString& sourceField, const ObjectData::ModificationKey& field) const;
+    [[nodiscard]] FieldSpot StandardFieldSpot(const QString& field) const;
     [[nodiscard]] QString CurrentObjectRawcode() const;
     void AutofillObjectFieldLevels(int row);
     // 原版风格目录树（ObjectTreeActions.cpp）
@@ -190,8 +191,8 @@ private:
     [[nodiscard]] QStringList SelectedCustomObjects() const;
     void DuplicateSelectedCustomObject();
     void EditSelectedStandardObject();
-    // 没有提交时 problem（若给出）写明原因；没有特别原因时留空。
-    bool CommitStandardFieldValue(const QString& rawcode, const QString& sourceField, const QString& value,
+    // field 是 ObjectFieldModel::FieldText 的写法。没有提交时 problem（若给出）写明原因；没有特别原因时留空。
+    bool CommitStandardFieldValue(const QString& rawcode, const QString& field, const QString& value,
         ObjectData::FieldRange range = ObjectData::FieldRange::Listed, QString* problem = nullptr);
     void CreateNewCustomObject();
     // 多个地图对象的同一可编辑字段以单条撤销命令提交。

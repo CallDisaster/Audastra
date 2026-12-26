@@ -2,6 +2,7 @@
 
 #include "ObjectModels.h"
 
+#include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/ObjectTypes.h"
 
 #include <QFrame>
@@ -24,6 +25,13 @@ inline QString U8(std::string_view text) {
 
 inline QString Kind(ObjectData::ObjectType type) {
     return U8(ObjectData::ToString(type));
+}
+
+// 一个物体都没有的物编文档；建不出来时为空。
+[[nodiscard]] inline std::optional<ObjectData::LniObjectDocument> EmptyObjectDocument(ObjectData::ObjectType type) {
+    auto parsed = ObjectData::LniObjectCodec(type).Parse({});
+    auto* document = parsed.Succeeded() ? dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.get()) : nullptr;
+    return document && document->IsStructurallySafe() ? std::optional(std::move(*document)) : std::nullopt;
 }
 
 inline constexpr int kFieldCategoryRole = Qt::UserRole + 41;
