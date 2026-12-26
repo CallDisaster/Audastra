@@ -24,6 +24,7 @@
 #include "McpMapRuntimeTools.h"
 #include "McpToolInternal.h"
 #include "War3MapCore/Services/MinimapPreview.h"
+#include "War3MapCore/Services/ToolTitles.h"
 #include "McpImportTools.h"
 #include "McpObjectResourceTools.h"
 #include <QFileSystemWatcher>
@@ -574,6 +575,13 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
     QCOMPARE(Names(f.tools->Tools()), built);
     QCOMPARE(f.tools->RegisteredToolNames(), built);
     QCOMPARE(f.tools->Server().RejectedDuplicateTools(), QStringList{});
+    // 每个工具都有给作者看的中文短名（对话里的工具卡、设置里的开关、联机动态），清单里用 title 带给外部客户端。
+    for (const auto& value : f.tools->Tools()) {
+        const auto title = value.toObject().value("title").toString();
+        QVERIFY2(!title.isEmpty() && title.size() <= 16, qPrintable(value.toObject().value("name").toString()));
+    }
+    for (const auto& name : warvkTools + QStringList{"room_status", "room_task", "room_say", "room_report"})
+        QVERIFY2(!War3Map::Services::ToolTitle(name.toStdString()).empty(), qPrintable(name));
     // 第三方插件的工具名单（sdk/plugins/api/tools.json）：每个工具都实际登记了，档位与登记的权限一致
     // （读地图 = 查询，改地图 = 编辑），名单里没有插件管理工具。
     QVERIFY(std::size(War3Map::Plugins::Api::kPluginTools) > 0);

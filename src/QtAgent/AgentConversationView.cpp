@@ -7,6 +7,7 @@
 #include "Icons/SvgIcons.h"
 #include "Markdown/MarkdownRenderer.h"
 #include "Theme/ThemeManager.h"
+#include "War3MapCore/Services/ToolTitles.h"
 #include "Widgets/ElidedLabel.h"
 #include "Widgets/Motion.h"
 
@@ -1210,49 +1211,8 @@ QString ShortToolLabel(const QJsonObject& event) {
     const QString toolName = event.value(QStringLiteral("tool_name")).toString();
     if (!toolName.isEmpty()) {
         // MCP description 是完整使用说明；工具卡只显示简短操作名，原说明在展开区保留。
-        static const QHash<QString, QString> labels{
-            {QStringLiteral("editor_state"), QStringLiteral("读取编辑器状态")},
-            {QStringLiteral("objects_list"), QStringLiteral("查找物编对象")},
-            {QStringLiteral("objects_get"), QStringLiteral("读取对象字段")},
-            {QStringLiteral("objects_text"), QStringLiteral("读取对象字段文本")},
-            {QStringLiteral("objects_set_fields"), QStringLiteral("修改对象字段")},
-            {QStringLiteral("objects_apply_text"), QStringLiteral("按文本修改对象字段")},
-            {QStringLiteral("objects_create"), QStringLiteral("创建物编对象")},
-            {QStringLiteral("objects_delete"), QStringLiteral("删除物编对象")},
-            {QStringLiteral("objects_field_options"), QStringLiteral("查询字段选项")},
-            {QStringLiteral("variables_list"), QStringLiteral("浏览变量")},
-            {QStringLiteral("variables_get"), QStringLiteral("读取变量")},
-            {QStringLiteral("variables_create"), QStringLiteral("创建变量")},
-            {QStringLiteral("variables_update"), QStringLiteral("修改变量")},
-            {QStringLiteral("variables_rename"), QStringLiteral("重命名变量")},
-            {QStringLiteral("variables_delete"), QStringLiteral("删除变量")},
-            {QStringLiteral("variables_batch_delete"), QStringLiteral("批量删除变量")},
-            {QStringLiteral("entities_query"), QStringLiteral("查询地图实体")},
-            {QStringLiteral("entities_set_fields"), QStringLiteral("修改实体字段")},
-            {QStringLiteral("entities_rotate"), QStringLiteral("调整实体朝向")},
-            {QStringLiteral("entities_transform"), QStringLiteral("移动或缩放实体")},
-            {QStringLiteral("entities_copy"), QStringLiteral("复制预放实体")},
-            {QStringLiteral("sounds_list"), QStringLiteral("查询声音定义")},
-            {QStringLiteral("sounds_get"), QStringLiteral("读取声音定义")},
-            {QStringLiteral("sounds_update"), QStringLiteral("修改声音参数")},
-            {QStringLiteral("imports_list"), QStringLiteral("查询导入资源")},
-            {QStringLiteral("imports_get"), QStringLiteral("读取导入信息")},
-            {QStringLiteral("imports_add"), QStringLiteral("导入资源文件")},
-            {QStringLiteral("imports_remove"), QStringLiteral("批量删除导入文件")},
-            {QStringLiteral("lua_files_delete"), QStringLiteral("批量删除 Lua 文件")},
-            {QStringLiteral("editor_query_trigger_graph"), QStringLiteral("查询触发器结构")},
-            {QStringLiteral("editor_edit_trigger_graph"), QStringLiteral("编辑触发器")},
-            {QStringLiteral("editor_check_trigger_graph"), QStringLiteral("检查触发器脚本")},
-            {QStringLiteral("triggers_batch_delete"), QStringLiteral("批量删除触发器")},
-            {QStringLiteral("editor_get_ui_catalog"), QStringLiteral("查询触发器函数库")},
-            {QStringLiteral("editor_save_map"), QStringLiteral("保存地图")},
-            {QStringLiteral("editor_true_save"), QStringLiteral("原版编辑器保存")},
-            {QStringLiteral("memory_read"), QStringLiteral("读取项目记忆")},
-            {QStringLiteral("table_read"), QStringLiteral("读取表格")},
-            {QStringLiteral("attachment_read"), QStringLiteral("读取附件")},
-            {QStringLiteral("memory_write"), QStringLiteral("记录项目记忆")}};
-        if (labels.contains(toolName)) {
-            title = labels.value(toolName);
+        if (const auto known = Services::ToolTitle(toolName.toStdString()); !known.empty()) {
+            title = QString::fromUtf8(known.data(), static_cast<qsizetype>(known.size()));
         } else if (toolName.startsWith(QStringLiteral("mcp__"))) {
             const QString rest = toolName.mid(5);
             const auto sep = rest.indexOf(QStringLiteral("__"));

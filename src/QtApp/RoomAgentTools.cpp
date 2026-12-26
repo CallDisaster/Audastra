@@ -4,6 +4,7 @@
 
 #include "LiveEditorTools.h"
 #include "McpToolInternal.h"
+#include "War3MapCore/Services/ToolTitles.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -299,7 +300,8 @@ void RoomController::ReportAgent(const QString& activity, const RoomTarget& targ
 void RoomController::NoteAgentTool(const QString& tool, const QString& title) {
     // AI 自己说过在做什么就不拿工具名去盖它。
     if (!session_.Live() || agentHeld_ || tool.startsWith(QLatin1String("room_"))) return;
-    auto activity = title;
+    auto activity = Text(Services::ToolTitle(tool.toStdString()));
+    if (activity.isEmpty()) activity = title;
     if (const auto end = activity.indexOf(QRegularExpression(QStringLiteral("[；。（：，]"))); end > 0) activity.truncate(end);
     ReportAgent(activity.left(40), {});
 }

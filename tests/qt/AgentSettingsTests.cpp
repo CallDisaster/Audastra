@@ -413,6 +413,16 @@ void AgentSettingsTests::toolSwitchesPreserveUnavailableDisabledNames() {
     auto* tools = dialog.findChild<QListWidget*>(QStringLiteral("agentMcpTools"));
     QVERIFY(tools != nullptr);
     QCOMPARE(tools->count(), 3);
+    // 开关旁边写中文名，原名留着；两样都能筛选。
+    QStringList shown;
+    for (int row = 0; row < tools->count(); ++row) shown.append(tools->item(row)->text());
+    QCOMPARE(shown, (QStringList{QStringLiteral("编辑触发器 · edit_trigger_graph"), QStringLiteral("future-tool · 当前未提供"),
+        QStringLiteral("查询触发器结构 · query_trigger_graph")}));
+    auto* search = dialog.findChild<QLineEdit*>(QStringLiteral("agentToolSearch"));
+    QVERIFY(search != nullptr);
+    search->setText(QStringLiteral("结构"));
+    QVERIFY(tools->item(0)->isHidden() && tools->item(1)->isHidden() && !tools->item(2)->isHidden());
+    search->clear();
     for (int row = 0; row < tools->count(); ++row) {
         if (tools->item(row)->data(Qt::UserRole).toString() == QStringLiteral("edit_trigger_graph")) tools->item(row)->setCheckState(Qt::Unchecked);
     }

@@ -35,6 +35,6 @@ add_library(War3MapQtAgent STATIC
     AgentDetachedFrame.cpp)
 add_library(War3MapEditor::QtAgent ALIAS War3MapQtAgent)
 target_include_directories(War3MapQtAgent PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(War3MapQtAgent PUBLIC War3MapEditor::QtAgentCore War3MapEditor::QtUiKit Qt6::Widgets)
+target_link_libraries(War3MapQtAgent PUBLIC War3MapEditor::QtAgentCore War3MapEditor::QtUiKit Qt6::Widgets PRIVATE War3MapEditor::Services)
 target_compile_definitions(War3MapQtAgent PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 target_compile_options(War3MapQtAgent PRIVATE /W4 /permissive- /utf-8)

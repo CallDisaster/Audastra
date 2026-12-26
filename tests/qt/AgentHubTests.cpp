@@ -5,6 +5,7 @@
 #include "CredentialStore.h"
 #include "PromptAttachments.h"
 #include "RecycledFiles.h"
+#include "War3MapCore/Services/ToolTitles.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -645,6 +646,8 @@ void AgentHubTests::agentSpawnStartsNamedSessionAndAgentToolsStayLocal() {
     for (const auto& value : AgentHub::AgentToolDefinitions()) {
         const auto schema = value.toObject().value(QStringLiteral("inputSchema")).toObject();
         QCOMPARE(schema.value(QStringLiteral("additionalProperties")).toBool(true), false);
+        const auto name = value.toObject().value(QStringLiteral("name")).toString();
+        QVERIFY2(!War3Map::Services::ToolTitle(name.toStdString()).empty(), qPrintable(name));
     }
 }
 

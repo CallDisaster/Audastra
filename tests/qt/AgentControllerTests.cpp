@@ -7,6 +7,7 @@
 #include "McpLaunchCommand.h"
 #include "ProjectMemoryService.h"
 #include "TokenMeter.h"
+#include "War3MapCore/Services/ToolTitles.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -1117,6 +1118,7 @@ void AgentControllerTests::projectMemoryRequiresAuthorConfirmationAndEscapes() {
     QJsonArray writeScopes;
     for (const auto& value : ProjectMemoryService::ToolDefinitions()) {
         const auto tool = value.toObject();
+        QVERIFY(!War3Map::Services::ToolTitle(tool.value(QStringLiteral("name")).toString().toStdString()).empty());
         if (tool.value(QStringLiteral("name")).toString() != QStringLiteral("memory_write")) continue;
         writeScopes = tool.value(QStringLiteral("inputSchema")).toObject().value(QStringLiteral("properties")).toObject()
             .value(QStringLiteral("scope")).toObject().value(QStringLiteral("enum")).toArray();

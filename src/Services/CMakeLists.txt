@@ -16,6 +16,7 @@ add_library(War3MapServices STATIC
     CampaignSourceCapture.cpp
     ObjectCatalogSources.cpp
     CommandRegistry.cpp
+    ToolTitles.cpp
     ProjectSearch.cpp
     RecycleBin.cpp
     SkinObjectSync.cpp

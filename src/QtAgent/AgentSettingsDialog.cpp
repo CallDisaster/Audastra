@@ -7,6 +7,7 @@
 #include "Fonts/FontLoader.h"
 #include "Icons/SvgIcons.h"
 #include "Theme/ThemeManager.h"
+#include "War3MapCore/Services/ToolTitles.h"
 #include "Widgets/SearchField.h"
 
 #include <QApplication>
@@ -1343,7 +1344,9 @@ void AgentSettingsDialog::SetAvailableTools(const QStringList& tools) {
     auto names = tools;
     names.append(impl_->settings.disabledTools); names.removeDuplicates(); names.sort();
     for (const auto& name : names) {
-        auto* item = new QListWidgetItem(name + (tools.contains(name) ? QString{} : QStringLiteral(" · 当前未提供")), impl_->toolList);
+        const auto title = Services::ToolTitle(name.toStdString());
+        const auto shown = title.empty() ? name : QString::fromUtf8(title.data(), static_cast<qsizetype>(title.size())) + QStringLiteral(" · ") + name;
+        auto* item = new QListWidgetItem(shown + (tools.contains(name) ? QString{} : QStringLiteral(" · 当前未提供")), impl_->toolList);
         item->setData(Qt::UserRole, name); item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
         item->setCheckState(impl_->settings.disabledTools.contains(name) ? Qt::Unchecked : Qt::Checked);
     }

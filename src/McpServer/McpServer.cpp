@@ -6,6 +6,7 @@
 
 #include "War3MapCore/EditorSession.h"
 #include "War3MapCore/Feedback/RunLog.h"
+#include "War3MapCore/Services/ToolTitles.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -355,6 +356,9 @@ JsonRpcResponse McpServer::HandleToolsList(const JsonRpcRequest& req) {
         const auto& tool = tools_.at(name);
         QJsonObject toolObj;
         toolObj["name"] = tool.name;
+        // 协议里 title 是给人看的名字，外部客户端用它写工具名。
+        if (const auto title = Services::ToolTitle(tool.name.toStdString()); !title.empty())
+            toolObj["title"] = QString::fromUtf8(title.data(), static_cast<qsizetype>(title.size()));
         toolObj["description"] = tool.description;
         toolObj["inputSchema"] = tool.inputSchema;
         toolsArray.append(toolObj);

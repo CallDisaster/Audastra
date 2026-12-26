@@ -237,6 +237,7 @@ void TestToolSurface() {
     std::set<std::string> names;
     for (const QJsonValue& value : tools) {
         names.insert(value.toObject().value("name").toString().toStdString());
+        Expect(!value.toObject().value("title").toString().isEmpty(), "every tool has a title for people");
     }
 
     for (const char* required : {
