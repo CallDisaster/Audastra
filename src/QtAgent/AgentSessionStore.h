@@ -8,6 +8,7 @@
 #include <functional>
 #include <optional>
 
+class QDateTime;
 class QFileInfo;
 
 namespace War3Map::Agent {
@@ -69,6 +70,10 @@ public:
     [[nodiscard]] bool Archive(const QString& mapIdentity, const QString& id, QString* error = nullptr) const;
     // 放进系统回收站。从旧版文件迁移来的，原文件一起放进去，免得下次打开地图又迁移一份。磁盘没有回收站时不删。
     [[nodiscard]] bool Recycle(const QString& mapIdentity, const QString& id, QString* error = nullptr) const;
+    // 每一轮的任务记录写在哪。完整的对话会话里都有，它只在出了问题时用来查；会话放进回收站时直接删掉。
+    [[nodiscard]] QString RunRecordPath(const QString& id, const QString& run) const;
+    // 放了三十天的任务记录清掉，返回清了几份。
+    int RemoveOldRunRecords(const QDateTime& now) const;
     [[nodiscard]] bool MigrateLegacy(const QString& mapIdentity, QString* error = nullptr,
         const QString& legacyMapIdentity = {}) const;
 

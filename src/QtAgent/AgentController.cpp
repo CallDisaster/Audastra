@@ -868,9 +868,9 @@ public:
         activeLastUsage = currentSession->lastUsage;
         activeUsageTotals = currentSession->usageTotals;
 
-        const auto logDirectory = QDir(historyDirectory).filePath(QStringLiteral("events"));
-        if (!QDir().mkpath(logDirectory)) { Failure(QStringLiteral("无法创建本地 AI 任务记录目录，未启动模型请求。")); return; }
-        eventLog.setFileName(QDir(logDirectory).filePath(runId + QStringLiteral(".jsonl")));
+        const auto record = AgentSessionStore(historyDirectory).RunRecordPath(currentSession->id, runId);
+        if (!QDir().mkpath(QFileInfo(record).path())) { Failure(QStringLiteral("无法创建本地 AI 任务记录目录，未启动模型请求。")); return; }
+        eventLog.setFileName(record);
         if (!eventLog.open(QIODevice::WriteOnly | QIODevice::NewOnly)) { Failure(QStringLiteral("无法创建本地 AI 任务记录，未启动模型请求。")); return; }
 
         const auto thinkingCap = ResolveThinkingCapability(*model, provider->protocol, provider->baseUrl);

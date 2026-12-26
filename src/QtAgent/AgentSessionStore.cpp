@@ -28,6 +28,7 @@ namespace {
 constexpr qint64 kSessionBudget = 8 * 1024 * 1024;
 constexpr qsizetype kSessionCountBudget = 4096;
 constexpr qint64 kListBudget = 64 * 1024 * 1024;
+constexpr int kRunRecordDays = 30;
 
 void Error(QString* error, const QString& message) { if (error) *error = message; }
 QString Now() { return QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs); }
@@ -468,7 +469,23 @@ bool AgentSessionStore::Recycle(const QString& mapIdentity, const QString& id, Q
             : QStringLiteral("会话不能放进回收站，文件可能正被占用；没有删除。"));
         return false;
     }
+    const QDir records(QDir(directory_).filePath(QStringLiteral("events")));
+    for (const auto& record : records.entryList({id + QStringLiteral(".*.jsonl")}, QDir::Files | QDir::NoSymLinks)) QFile::remove(records.filePath(record));
     return true;
+}
+
+QString AgentSessionStore::RunRecordPath(const QString& id, const QString& run) const {
+    return QDir(directory_).filePath(QStringLiteral("events/%1.%2.jsonl").arg(id, run));
+}
+
+int AgentSessionStore::RemoveOldRunRecords(const QDateTime& now) const {
+    int removed = 0;
+    for (const auto& record : QDir(QDir(directory_).filePath(QStringLiteral("events"))).entryInfoList({QStringLiteral("*.jsonl")}, QDir::Files | QDir::NoSymLinks)) {
+        const auto ids = record.completeBaseName().split(QLatin1Char('.')); // 以前的只有这一轮的编号，没有会话的
+        if (ids.size() <= 2 && std::all_of(ids.begin(), ids.end(), ValidId) && record.lastModified() < now.addDays(-kRunRecordDays)
+            && QFile::remove(record.filePath())) ++removed;
+    }
+    return removed;
 }
 
 bool AgentSessionStore::MigrateLegacy(const QString& mapIdentity, QString* error, const QString& legacyMapIdentity) const {

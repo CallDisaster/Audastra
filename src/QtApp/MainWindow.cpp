@@ -226,7 +226,7 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
         // 启动忙完再清理以前留下的测试副本，不和打开地图抢磁盘。
         QTimer::singleShot(20000, this, &MainWindow::SweepLeftoverMapTestCopies);
         QTimer::singleShot(5000, this, &MainWindow::PrepareMapLibrary);
-        QTimer::singleShot(20000, this, &MainWindow::SweepAbnormalExitLeftovers);
+        QTimer::singleShot(20000, this, &MainWindow::SweepOldLeftovers);
     }
     phase.reset();
     UpdateBreadcrumb();

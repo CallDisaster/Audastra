@@ -17,6 +17,7 @@
 #include <QAction>
 #include <QInputMethodEvent>
 #include <QDateTime>
+#include <QUuid>
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
@@ -150,6 +151,7 @@ private slots:
     void conversationListOnlyRereadsWhatChanged();
     void legacyHistoryMigrationIsReadOnlyAndDoesNotResurrectArchive();
     void deletedConversationsGoToTheRecycleBin();
+    void oldRunRecordsAreCleared();
     void deletingAConversationAsksFirst();
     void controllerRestoresSelectedConversationsWithoutNetwork();
     void contextPopoverUsesActualUsageAndKeyboard();
@@ -1587,8 +1589,14 @@ void AgentWindowTests::deletedConversationsGoToTheRecycleBin() {
     const auto bytesOf = [](const QString& path) { QFile file(path); return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray(); };
     const auto path = store.SessionPath(map, gone->id);
     const auto bytes = bytesOf(path); QVERIFY(!bytes.isEmpty());
+    const auto run = [] { return QUuid::createUuid().toString(QUuid::WithoutBraces); };
+    const auto others = store.RunRecordPath(kept->id, run());
+    const QStringList records{store.RunRecordPath(gone->id, run()), store.RunRecordPath(gone->id, run()), others};
+    QVERIFY(QDir().mkpath(QFileInfo(others).path()));
+    for (const auto& record : records) { QFile file(record); QVERIFY(file.open(QIODevice::WriteOnly) && file.write("{}\n") == 3); }
     QString error;
     QVERIFY2(store.Recycle(map, gone->id, &error), qPrintable(error));
+    QCOMPARE(QDir(QFileInfo(others).path()).entryList(QDir::Files), QStringList{QFileInfo(others).fileName()}); // 它每一轮的记录也没了
     QVERIFY(!QFile::exists(path) && !QFileInfo::exists(directory.filePath(QStringLiteral("archives"))));
     QCOMPARE(store.List(map).size(), 1); QCOMPARE(store.List(map).front().id, kept->id);
     auto recycled = RecycledFiles::Take(directory.path());
@@ -1612,6 +1620,27 @@ void AgentWindowTests::deletedConversationsGoToTheRecycleBin() {
     QVERIFY(store.List(QStringLiteral("legacy-map")).isEmpty());
     recycled = RecycledFiles::Take(directory.path());
     QCOMPARE(recycled.size(), 2); QVERIFY(recycled.contains(legacyName) && recycled.contains(migrated.front().id + QStringLiteral(".json")));
+}
+
+// 任务记录放三十天。以前的文件名里只有这一轮的编号，也认；别的文件不动。
+void AgentWindowTests::oldRunRecordsAreCleared() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const AgentSessionStore store(directory.path());
+    const auto id = [] { return QUuid::createUuid().toString(QUuid::WithoutBraces); };
+    const auto now = QDateTime::currentDateTime();
+    QVERIFY(QDir().mkpath(directory.filePath(QStringLiteral("events"))));
+    const auto write = [&](const QString& name, int days) {
+        QFile file(directory.filePath(QStringLiteral("events/") + name));
+        return file.open(QIODevice::WriteOnly) && file.write("{}\n") == 3 && file.flush()
+            && file.setFileTime(now.addDays(-days), QFileDevice::FileModificationTime);
+    };
+    const auto recent = QFileInfo(store.RunRecordPath(id(), id())).fileName();
+    QVERIFY(write(QFileInfo(store.RunRecordPath(id(), id())).fileName(), 31) && write(id() + QStringLiteral(".jsonl"), 40));
+    QStringList kept{recent, QStringLiteral("notes.jsonl"), id() + QStringLiteral(".txt")};
+    QVERIFY(write(kept[0], 29) && write(kept[1], 99) && write(kept[2], 99));
+    QCOMPARE(store.RemoveOldRunRecords(now), 2);
+    auto left = QDir(directory.filePath(QStringLiteral("events"))).entryList(QDir::Files); left.sort(); kept.sort(); QCOMPARE(left, kept);
+    QCOMPARE(AgentSessionStore(directory.filePath(QStringLiteral("none"))).RemoveOldRunRecords(now), 0);
 }
 
 // 按钮和 Del 键都先问一声；答“否”什么也不做，正在跑的时候不能删。

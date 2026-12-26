@@ -454,6 +454,12 @@ void AgentControllerTests::stopClosesOnlyModelTaskAndKeepsFinishedToolChanges() 
     QVERIFY(LastEvent(events, QStringLiteral("run_end")).value(QStringLiteral("cancelled")).toBool());
     QVERIFY(!controller.IsBusy()); QCOMPARE(edits, 1);
     QVERIFY(AllFiles(directory.filePath(QStringLiteral("history/events"))).contains("edited-1"));
+    // 记录的文件名以会话的编号开头：删会话时按它一起删。
+    const auto records = QDir(directory.filePath(QStringLiteral("history/events"))).entryList(QDir::Files); QCOMPARE(records.size(), 1);
+    QVERIFY(!QDir(directory.filePath(QStringLiteral("history/sessions"))).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+    const auto sessions = QDir(directory.filePath(QStringLiteral("history/sessions/")
+        + QDir(directory.filePath(QStringLiteral("history/sessions"))).entryList(QDir::Dirs | QDir::NoDotAndDotDot).front())).entryList({QStringLiteral("*.json")});
+    QCOMPARE(sessions.size(), 1); QVERIFY(records.front().startsWith(QFileInfo(sessions.front()).completeBaseName() + QLatin1Char('.')));
 }
 
 void AgentControllerTests::mapSwitchStopsAndDoesNotReuseOtherMapHistory() {
