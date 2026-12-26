@@ -2,10 +2,12 @@
 #include "ObjectModule.h"
 #include "ObjectModels.h"
 #include "ObjectNames.h"
+#include "ObjectViewEntries.h"
 #include "SyntheticObjectCatalogFixture.h"
 #include "Fonts/FontLoader.h"
 #include "Theme/ThemeManager.h"
 #include "Widgets/CellNote.h"
+#include "Widgets/ObjectCatalogWidgets.h"
 #include "Widgets/ObjectTreeBrowser.h"
 
 #include "War3MapCore/PluginEntries.h"
@@ -114,6 +116,22 @@ bool InstallManyFields(War3Map::QtProject::EditorProject& project) {
     return InstallSyntheticDefinitions(project, units + first + second + "E\n", fields + "E\n");
 }
 
+// 七类物体的合成数据都装进工程：空的地图文档、原版目录和字段定义。
+bool InstallSevenKinds(War3Map::QtProject::EditorProject& project, War3Map::Tests::ObjectCommandsFixture& fixture, const QString& folder) {
+    project.projectRoot_ = std::filesystem::path(folder.toStdWString());
+    project.sourceArchivePath_ = project.projectRoot_ / "synthetic.w3x";
+    for (std::size_t index = 0; index < project.objectDocuments_.size(); ++index) {
+        auto native = NativeObjectDocument::CreateEmpty(static_cast<ObjectType>(index), 2);
+        if (!native.Succeeded()) return false;
+        project.nativeObjectDocuments_[index] = std::make_unique<NativeObjectDocument>(std::move(*native.value));
+        project.objectDocuments_[index] = std::make_unique<LniObjectDocument>(*fixture.documents[index]);
+        project.objectUndoStacks_[index] = new QUndoStack(&project);
+    }
+    if (!War3Map::Tests::InstallSyntheticGameCatalog(project, fixture.standard)) return false;
+    project.objectFieldSchema_ = std::make_unique<ObjectFieldSchema>(std::move(fixture.schema));
+    return true;
+}
+
 std::unique_ptr<LniObjectDocument> EmptyUnitDocument() {
     auto parsed = LniObjectCodec(ObjectType::Unit).Parse({});
     if (!parsed.Succeeded()) return {};
@@ -166,6 +184,7 @@ private slots:
     void FieldTableStaysWhereItWas();
     void StockTableListsFieldsTheGameLeavesOut();
     void NewObjectsAreNamedLikeInTheWorldEditor();
+    void ObjectsAreFoundByTheirOwnNameToo();
     void ToolFolderTipIsShownWithTheAbility();
     void GeneratedDocumentReplacementPreservesSelectionAndRebindsUndo();
     void MapFieldNamesUseSharedStringResolutionWithoutWritingRawValues();
@@ -607,17 +626,7 @@ void ObjectDirectEditTests::NewObjectsAreNamedLikeInTheWorldEditor() {
     QTemporaryDir workspace;
     QVERIFY(workspace.isValid());
     War3Map::QtProject::EditorProject project;
-    project.projectRoot_ = std::filesystem::path(workspace.path().toStdWString());
-    project.sourceArchivePath_ = project.projectRoot_ / "synthetic.w3x";
-    for (std::size_t index = 0; index < project.objectDocuments_.size(); ++index) {
-        auto native = NativeObjectDocument::CreateEmpty(static_cast<ObjectType>(index), 2);
-        QVERIFY(native.Succeeded());
-        project.nativeObjectDocuments_[index] = std::make_unique<NativeObjectDocument>(std::move(*native.value));
-        project.objectDocuments_[index] = std::make_unique<LniObjectDocument>(*fixture.documents[index]);
-        project.objectUndoStacks_[index] = new QUndoStack(&project);
-    }
-    QVERIFY(War3Map::Tests::InstallSyntheticGameCatalog(project, fixture.standard));
-    project.objectFieldSchema_ = std::make_unique<ObjectFieldSchema>(std::move(fixture.schema));
+    QVERIFY(InstallSevenKinds(project, fixture, workspace.path()));
 
     War3Map::Modules::ObjectModule module(project);
     (void)module.Widget();
@@ -644,6 +653,70 @@ void ObjectDirectEditTests::NewObjectsAreNamedLikeInTheWorldEditor() {
     // 照 A 开头的魔法效果新建，编号也是 B 开头，不和技能重号。B001 是原版的。
     QCOMPARE(module.SuggestObjectId(static_cast<int>(ObjectType::Buff), QStringLiteral("AEsd")), QStringLiteral("B002"));
     QCOMPARE(module.SuggestObjectId(static_cast<int>(ObjectType::Buff), QStringLiteral("XHbz")), QStringLiteral("X000"));
+}
+
+// 目录里显示的是专名和后缀时，按物体自己的名字也搜得到；照它新建，名字框里是它自己的名字。
+void ObjectDirectEditTests::ObjectsAreFoundByTheirOwnNameToo() {
+    War3Map::Tests::ObjectCommandsFixture fixture(false, false, true);
+    QTemporaryDir workspace;
+    QVERIFY(workspace.isValid());
+    War3Map::QtProject::EditorProject project;
+    QVERIFY(InstallSevenKinds(project, fixture, workspace.path()));
+    War3Map::Modules::ObjectModule module(project);
+    auto* page = module.Widget();
+    page->resize(1200, 700);
+    page->show();
+    module.objectFieldModel_->SetContext(project.standardCatalog_.get(), project.objectFieldSchema_.get());
+    module.UpdateObjectReferenceEntries();
+    module.ShowObjectType(0);
+    const auto hero = QStringLiteral("甲名 (测试)"), own = QStringLiteral("原始对象");
+    auto* tree = module.objectTree_;
+    const auto shown = [&](const QString& query) {
+        tree->SetSearchText(query);
+        const auto found = tree->Find(QStringLiteral("unit"), QStringLiteral("u001"));
+        return found.isValid() ? found.data().toString() : QString{};
+    };
+    QCOMPARE(shown({}), hero);
+    QCOMPARE(shown(own), hero);
+    QCOMPARE(shown(QStringLiteral("乙名")), QString{});
+    QCOMPARE(shown({}), hero);
+
+    // 摆放面板用的查询、触发器取值用的列表也一样。
+    War3Map::QtApp::ObjectViewQuery query;
+    query.kind = QStringLiteral("unit");
+    query.search = own;
+    auto found = War3Map::QtApp::QueryObjectViewEntries(project, query);
+    for (int round = 0; found.preparing && round < 100; ++round) {
+        query.offset = found.nextOffset;
+        found = War3Map::QtApp::QueryObjectViewEntries(project, query);
+    }
+    QCOMPARE(found.rows.size(), qsizetype{1});
+    QCOMPARE(found.rows.front().entry.name, hero);
+    const auto choices = ProjectObjectChoices(project, "unitcode");
+    QCOMPARE(choices.size(), std::size_t{1});
+    QCOMPARE(choices.front().name, hero);
+    QVERIFY(choices.front().searchName.contains(hero) && choices.front().searchName.contains(own));
+
+    module.CreateNewCustomObject();
+    QVERIFY(module.newObjectPicker_);
+    module.newObjectPicker_->Catalog()->SetSearchText(own);
+    auto* search = module.newObjectPicker_->findChild<QLineEdit*>(QStringLiteral("objectCatalogSearch"));
+    QVERIFY(search);
+    QString heading, offered;
+    QTimer::singleShot(0, &module, [&] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        heading = dialog->findChild<QLabel*>(QStringLiteral("workspaceTitle"))->text();
+        offered = dialog->findChild<QLineEdit*>(QStringLiteral("newObjectName"))->text();
+        dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+    });
+    QTest::keyClick(search, Qt::Key_Return);
+    QCOMPARE(heading, hero + QStringLiteral(" · u001"));
+    QCOMPARE(offered, own);
+    // 名字是作者写下的，就显示它，不再显示原来那位的专名；后缀照原版的带上。
+    const ObjectKey created{ObjectType::Unit, "u000"};
+    QVERIFY(project.objectDocuments_[0]->FindObject(created));
+    QCOMPARE(ResolveProjectObjectPresentation(project, created).name, own + QStringLiteral(" (测试)"));
 }
 
 // 改完值按回车，字段表停在原来的地方：正改的那一行还选着，在屏幕上的位置也没动。

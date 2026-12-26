@@ -55,7 +55,8 @@ struct ObjectCommandsFixture {
     // modelFields：为装饰物与单位追加模型字段（dfil/umdl，原值 Base\Model.mdl），供摆放导入等测试新建类型后写模型。
     // poseFields：可破坏物 b001 写固定朝向 90° 和只有 0.9 一档的缩放（和原版的门一样）；
     // 装饰物 D001 朝向不限，大小可以在 0.8 到 1.2 之间随机（和原版的石头一样）。
-    explicit ObjectCommandsFixture(bool modelFields = false, bool poseFields = false) {
+    // nameFields：单位 u001 是战役单位，有两个专名和编辑器后缀，编辑器里显示“甲名 (测试)”。
+    explicit ObjectCommandsFixture(bool modelFields = false, bool poseFields = false, bool nameFields = false) {
         using namespace ObjectData;
         std::map<std::string, std::string> files;
         CatalogLoadOptions catalogOptions; catalogOptions.stringFiles.clear();
@@ -83,6 +84,13 @@ struct ObjectCommandsFixture {
                     metadata.push_back({{"ID", id}, {"field", "Buttonpos"}, {"slk", "Profile"}, {"type", "int"}, {"index", index},
                         {"displayName", "按钮位置"}, {"minVal", "0"}, {"maxVal", most}});
                 metadata.push_back({{"ID", "uabi"}, {"field", "abilList"}, {"slk", "UnitAbilities"}, {"type", "abilityList"}, {"canBeEmpty", "1"}});
+                if (nameFields) {
+                    for (const auto& [field, value] : {std::array{"campaign", "1"}, std::array{"Propernames", "甲名,乙名"}, std::array{"EditorSuffix", "(测试)"}})
+                        data.front()[field] = value;
+                    metadata.push_back({{"ID", "ucam"}, {"field", "campaign"}, {"slk", "UnitUI"}, {"type", "bool"}});
+                    metadata.push_back({{"ID", "upro"}, {"field", "Propernames"}, {"slk", "Profile"}, {"type", "stringList"}});
+                    metadata.push_back({{"ID", "unsf"}, {"field", "EditorSuffix"}, {"slk", "Profile"}, {"type", "string"}});
+                }
             }
             if (kind.type == ObjectType::Ability) {
                 metadata.push_back({{"ID", "adat"}, {"field", "Data"},

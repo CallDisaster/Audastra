@@ -20,6 +20,7 @@ QString Code(const QJsonObject& value) {
     return rows.isEmpty() ? QString{} : rows.first().toObject().value("code").toString();
 }
 struct Fixture {
+    explicit Fixture(bool nameFields) : Fixture() { objects = Tests::ObjectCommandsFixture(false, false, nameFields); }
     Tests::ObjectCommandsFixture objects;
     McpServer server;
     std::uint64_t revision = 0;
@@ -90,6 +91,18 @@ void SevenKindsAndSharedSchemas() {
         const auto created = f.Invoke("objects_create", request);
         Require(created.value("ok").toBool() && created.value("id").toString() == kind.custom && !created.value("saved").toBool(), "seven kinds shared command create");
     }
+}
+void NamesAsTheEditorShowsThem() {
+    // 列表两个名字都给；按哪一个都查得到，按编号也行。
+    Fixture f(true);
+    for (const char* query : {"甲名", "原始", "(测试)", "u001"}) {
+        auto request = f.Request(ObjectType::Unit); request.insert("query", query);
+        const auto rows = f.Invoke("objects_list", request).value("items").toArray();
+        Require(rows.size() == 1 && rows[0].toObject().value("name") == QStringLiteral("原始对象")
+            && rows[0].toObject().value("display_name") == QStringLiteral("甲名 (测试)"), "both names listed and searched");
+    }
+    auto request = f.Request(ObjectType::Unit); request.insert("query", "乙名");
+    Require(f.Invoke("objects_list", request).value("items").toArray().isEmpty(), "only the first proper name is shown");
 }
 void SetOptionsRevisionAndAtomicity() {
     Fixture f;
@@ -322,7 +335,7 @@ void QueriedScalarAddressesRemainWritable() {
 }
 }
 int main() {
-    try { SevenKindsAndSharedSchemas(); SetOptionsRevisionAndAtomicity(); CompactTextTools(); FieldsWithoutAValue(); NumbersBeyondTheRange(); ButtonsAreHiddenByBothFields(); TextKeepsItsColourCodes(); PolicyAndDeletionCoverage(); QueriedScalarAddressesRemainWritable();
+    try { SevenKindsAndSharedSchemas(); NamesAsTheEditorShowsThem(); SetOptionsRevisionAndAtomicity(); CompactTextTools(); FieldsWithoutAValue(); NumbersBeyondTheRange(); ButtonsAreHiddenByBothFields(); TextKeepsItsColourCodes(); PolicyAndDeletionCoverage(); QueriedScalarAddressesRemainWritable();
         std::cout << "McpObjectTools tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "McpObjectTools test failure: " << error.what() << '\n'; return 1; }
 }

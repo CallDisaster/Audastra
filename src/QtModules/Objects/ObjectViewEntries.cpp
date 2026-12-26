@@ -43,6 +43,13 @@ ObjectViewClassification ClassificationForChain(const ObjectInheritanceChain& ch
     return result;
 }
 
+// 显示的是专名时，把物体自己的名字也写出来：游戏里两个都会出现。
+void SetNames(ObjectViewEntry& entry, QString shown, QString own) {
+    entry.name = std::move(shown);
+    entry.ownName = std::move(own);
+    if (!entry.ownName.isEmpty() && !entry.name.contains(entry.ownName)) entry.details.push_back(QObject::tr("名字：%1").arg(entry.ownName));
+}
+
 ObjectViewEntry StandardEntry(const ObjectData::StandardObjectEntry& object, const ObjectData::StandardObjectCatalog* catalog,
     const ObjectData::EffectiveObjectCatalog* effective = nullptr) {
     ObjectViewEntry entry;
@@ -51,7 +58,6 @@ ObjectViewEntry StandardEntry(const ObjectData::StandardObjectEntry& object, con
     Services::NameResolutionContext context;
     context.standardObjects = catalog;
     const auto shown = Services::ResolveObjectName(context, object.key);
-    entry.name = U8(shown.displayName);
     entry.iconPath = U8(shown.iconPath);
     entry.race = U8(object.race);
     entry.category = U8(object.category);
@@ -60,6 +66,7 @@ ObjectViewEntry StandardEntry(const ObjectData::StandardObjectEntry& object, con
     if (tip != object.fields.end()) entry.description = U8(tip->second);
     entry.details = {object.nativeOverridesSupported ? QObject::tr("基础数据：游戏资源")
         : QObject::tr("基础数据含地图/战役 SLK · 当前只读"), entry.iconPath};
+    SetNames(entry, U8(shown.displayName), U8(shown.plainName));
     auto files = object.sourceFiles;
     for (const auto& file : {object.definitionSourceFile, object.nameSourceFile, object.iconSourceFile})
         if (!file.empty() && std::find(files.begin(), files.end(), file) == files.end()) files.push_back(file);
@@ -93,7 +100,6 @@ ObjectViewEntry MapEntry(const QtProject::EditorProject& project,
         else return ResolveObjectPresentation(object.key, &document, project.standardCatalog_.get(),
             names ? names : project.mapDocument_.get(), appearance);
     }();
-    entry.name = presentation.name;
     entry.iconPath = presentation.iconPath;
     if (const auto race = ObjectFieldValue(chain, {"urac", "arac", "frac", "grac", "race"})) entry.race = U8(*race);
     if (const auto category = ObjectFieldValue(chain, {"dcat", "bcat", "icla", "category", "class"})) entry.category = U8(*category);
@@ -104,6 +110,7 @@ ObjectViewEntry MapEntry(const QtProject::EditorProject& project,
     entry.description = (object.parentRawcode ? QObject::tr("自定义 · 修改了 %1 个字段") : QObject::tr("已修改的标准对象 · %1 个字段"))
         .arg(object.modifications.size());
     entry.details = {QObject::tr("父对象：%1").arg(object.parentRawcode ? U8(*object.parentRawcode) : entry.id), entry.iconPath};
+    SetNames(entry, presentation.name, presentation.ownName);
     if (!presentation.nameReference.isEmpty()) entry.details.push_back(QObject::tr("来自地图字符串表：%1").arg(presentation.nameReference));
     if (!presentation.issue.isEmpty()) entry.details.push_back(presentation.issue);
     if (base) entry.details.push_back(QObject::tr("原版基础：%1 · %2").arg(U8(base->displayName), U8(base->key.rawcode)));
@@ -119,6 +126,7 @@ void ApplyStandardAppearance(ObjectViewEntry& entry, const ObjectData::ObjectKey
     const auto shown = ResolveObjectPresentation(key, document, project.standardCatalog_.get(),
         names ? names : project.mapDocument_.get(), appearance);
     entry.name = shown.name;
+    entry.ownName = shown.ownName;
     entry.iconPath = shown.iconPath;
 }
 
@@ -437,7 +445,7 @@ ObjectViewPage QueryObjectViewEntries(const QtProject::EditorProject& project, c
             || row.classification.folders.size() < 2 || row.classification.folders[1] != query.catalogSet)) continue;
         if (!query.catalogCategory.isEmpty() && (row.classification.folders.isEmpty()
             || row.classification.folders.back() != query.catalogCategory)) continue;
-        if (!query.search.isEmpty() && !row.entry.name.contains(query.search, Qt::CaseInsensitive)
+        if (!query.search.isEmpty() && !ObjectSearchText(row.entry.name, row.entry.ownName).contains(query.search, Qt::CaseInsensitive)
             && !row.entry.id.contains(query.search, Qt::CaseInsensitive)) continue;
         row.entry.name = row.entry.name.left(1024); row.entry.description = row.entry.description.left(1024);
         row.entry.details.clear();

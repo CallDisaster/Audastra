@@ -318,7 +318,8 @@ std::vector<ToolDefinition> ObjectToolDefinitions() {
     auto list = properties;
     list.insert("scope", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"standard", "custom", "all"}}, {"default", "all"}});
     list.insert("query", QJsonObject{{"type", "string"}, {"maxLength", 256}});
-    add("objects_list", "分页读取七类物编的 id、名称、来源及父对象；page.limit 上限128。返回当前 project_identity/revision供后续修改使用。",
+    add("objects_list", "分页读取七类物编的 id、名称、来源及父对象；page.limit 上限128。name 是物体自己的名字，display_name 是编辑器里显示的："
+        "战役英雄用专名，同名的带区分用的后缀，如“水元素 (等级 1)”；跟作者说到某个物体时用 display_name，query 两个都查。返回当前 project_identity/revision供后续修改使用。",
         list, {"kind"}, ToolPermission::Query);
     auto get = properties; get.insert("id", Id());
     get.insert("fields", QJsonObject{{"type", "array"}, {"maxItems", 128}, {"items", String()}});
@@ -342,7 +343,7 @@ std::vector<ToolDefinition> ObjectToolDefinitions() {
         "只改作者要的字段；改写文字前先读原文，沿用它的颜色代码（|cffRRGGBB…|r）和换行（|n）。返回里有 notes 时照着处理。",
         set, {"kind", "id", "changes", "project_identity", "expected_revision"}, ToolPermission::Edit);
     auto create = properties; create.remove("page"); create.insert("base_id", Id()); create.insert("new_id", Id()); create.insert("name", String());
-    add("objects_create", "复制已有标准或自定义对象；new_id省略时分配不冲突的四字节id，name按真实名称字段元数据修改。创建也必须绑定修订，进入原事务/撤销栈，不保存。",
+    add("objects_create", "复制已有标准或自定义对象；new_id省略时分配不冲突的四字节id，name写进物体的名字（科技每一级各有一个名字，这里只写第1级，其余用objects_set_fields）。创建也必须绑定修订，进入原事务/撤销栈，不保存。",
         create, {"kind", "base_id", "project_identity", "expected_revision"}, ToolPermission::Edit);
     auto remove = properties; remove.remove("page"); remove.insert("id", Id());
     add("objects_delete", "先用共用引用审计检查确定/可能引用和覆盖缺口；未证明完整无引用时拒绝删除并返回位置，不用静态零命中放行。",
@@ -412,7 +413,8 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
         QJsonArray items; qint64 total = 0;
         for (const auto& row : *rows.value) {
             if (!QString::fromStdString(row.key.rawcode).contains(query, Qt::CaseInsensitive) &&
-                !QString::fromStdString(row.name).contains(query, Qt::CaseInsensitive)) continue;
+                !QString::fromStdString(row.name).contains(query, Qt::CaseInsensitive) &&
+                !QString::fromStdString(row.nameResolution.displayName).contains(query, Qt::CaseInsensitive)) continue;
             if (total >= page.value->offset && items.size() < page.value->limit) items.append(QJsonObject{
                 {"id", QString::fromStdString(row.key.rawcode)}, {"stable_id", QString::number(row.stableId)},
                 {"name", QString::fromStdString(row.name)}, {"display_name", QString::fromStdString(row.nameResolution.displayName)},
@@ -476,7 +478,7 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
                         auto [cache, fresh] = objectNames.try_emplace(targetType);
                         if (fresh) if (const auto target = host.context(targetType); target.Succeeded())
                             if (const auto listed = ListObjects(*target.value, ObjectListScope::All); listed.Succeeded())
-                                for (const auto& object : *listed.value) cache->second.emplace(object.key.rawcode, object.name);
+                                for (const auto& object : *listed.value) cache->second.emplace(object.key.rawcode, object.nameResolution.displayName);
                         if (const auto found = cache->second.find(item); found != cache->second.end() && !found->second.empty()) {
                             out += (out.empty() ? "" : "、") + found->second;
                             break;
@@ -532,7 +534,7 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
             if (!rows.Succeeded()) return Failure(rows);
             for (const auto& row : *rows.value) options.append(QJsonObject{{"value", QString::fromStdString(row.key.rawcode)},
                 {"id", QString::fromStdString(row.key.rawcode)}, {"kind", QString::fromUtf8(ToString(targetType))},
-                {"name", QString::fromStdString(row.name)}, {"source", QString::fromStdString(row.source)}});
+                {"name", QString::fromStdString(row.nameResolution.displayName)}, {"source", QString::fromStdString(row.source)}});
         }
         QJsonArray items;
         for (qsizetype i = page.value->offset; i < options.size() && items.size() < page.value->limit; ++i) items.append(options[i]);

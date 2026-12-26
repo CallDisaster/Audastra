@@ -5,6 +5,7 @@
 #include "War3MapCore/ObjectData/ObjectImport.h"
 #include "War3MapCore/Services/ObjectFieldText.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -74,6 +75,29 @@ void NewBuffsNeverShareIdsWithAbilities() {
     const std::vector<ObjectCreationRequest> requests{{donor, {}, {}}, {effect, {}, {}}};
     const auto batch = PlanObjectCreationBatch(fixture.Context(ObjectType::Buff), requests); // B001 是原版的
     Require(batch.Succeeded() && batch.value->createdIds == std::vector<std::string>{"B002", "X001"}, "batches use the same letters");
+}
+void ListedNamesAreTheEditorsAndTheirOwn() {
+    // name 是物体自己的名字，编辑器里显示的（专名、后缀）另给；新建时写的是自己的名字。
+    ObjectCommandsFixture fixture(false, false, true);
+    const auto listed = [&](std::string_view id) {
+        const auto rows = ListObjects(fixture.Context(ObjectType::Unit), ObjectListScope::All);
+        Require(rows.Succeeded(), "objects listed");
+        const auto row = std::ranges::find(*rows.value, id, [](const auto& item) { return std::string_view(item.key.rawcode); });
+        Require(row != rows.value->end(), "object in the list");
+        return std::pair{row->name, row->nameResolution.displayName};
+    };
+    Require(listed("u001") == std::pair{std::string("原始对象"), std::string("甲名 (测试)")}, "campaign units show their first proper name");
+    const auto publish = [&](const auto& plan) {
+        Require(plan.Succeeded(), "object edited");
+        *fixture.documents[static_cast<std::size_t>(ObjectType::Unit)] = plan.value->after;
+    };
+    publish(PlanObjectCreation(fixture.Context(ObjectType::Unit), "u001", std::string("U101"), {}));
+    Require(listed("U101") == std::pair{std::string("原始对象"), std::string("甲名 (测试)")}, "copies look like their base");
+    publish(PlanObjectCreation(fixture.Context(ObjectType::Unit), "u001", std::string("U102"), std::string("我的英雄")));
+    Require(listed("U102") == std::pair{std::string("我的英雄"), std::string("我的英雄 (测试)")}, "a name written by the author wins over the stock proper name");
+    publish(PlanObjectFieldChanges(fixture.Context(ObjectType::Unit), "U102", std::vector<ObjectFieldChange>{
+        {"upro", {}, {}, RawcodeListValue{{"丙名", "丁名"}}}, {"unsf", {}, {}, std::string()}}));
+    Require(listed("U102") == std::pair{std::string("我的英雄"), std::string("丙名")}, "own proper names and an own empty suffix");
 }
 void BatchCreationMatchesSequentialCreation() {
     // 批量新建只复制一次文档：id 分配、名称和字段结果须与逐个新建完全相同。
@@ -460,7 +484,7 @@ void CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly() {
 }
 }
 int main() {
-    try { AllKindsReadCreateAndRoundtrip(); DoodadColoursPerVariation(); NewBuffsNeverShareIdsWithAbilities(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); FieldsWithoutAValue(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
+    try { AllKindsReadCreateAndRoundtrip(); ListedNamesAreTheEditorsAndTheirOwn(); DoodadColoursPerVariation(); NewBuffsNeverShareIdsWithAbilities(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); FieldsWithoutAValue(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
         std::cout << "ObjectCommands tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "ObjectCommands test failure: " << error.what() << '\n'; return 1; }
 }

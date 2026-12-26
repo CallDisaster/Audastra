@@ -690,7 +690,8 @@ void TriggerModule::EditFirstArgument() {
 
 std::vector<TriggerValueObject> TriggerModule::ObjectsFor(const std::string& uiType) const {
     std::vector<TriggerValueObject> objects;
-    for (auto& choice : ProjectObjectChoices(project_, uiType)) objects.push_back({std::move(choice.rawcode), std::move(choice.name)});
+    for (auto& choice : ProjectObjectChoices(project_, uiType))
+        objects.push_back({std::move(choice.rawcode), std::move(choice.name), std::move(choice.searchName)});
     return objects;
 }
 

@@ -74,8 +74,9 @@ void ObjectModule::RebuildObjectTree() {
             const auto* record = document != nullptr ? document->FindObject(entry.key) : nullptr;
             object.modified = record != nullptr && !record->parentRawcode;
             const auto* shown = object.modified ? mapEntries.value(object.id) : nullptr;
-            object.searchName = shown != nullptr ? shown->name : U8(entry.displayName);
-            object.name = showRawFields_->isChecked() ? object.id : object.searchName;
+            object.name = shown != nullptr ? shown->name : U8(entry.displayName);
+            object.searchName = ObjectSearchText(object.name, shown != nullptr ? shown->ownName : U8(entry.nameParts.name));
+            if (showRawFields_->isChecked()) object.name = object.id;
             object.iconPath = showRawFields_->isChecked() ? QString{} : shown != nullptr ? shown->iconPath : U8(entry.iconPath);
             object.folders = ClassifyStandard(entry);
             object.fallbackIcon = categoryIcon(entry.category);
@@ -92,8 +93,9 @@ void ObjectModule::RebuildObjectTree() {
             object.custom = true;
             const auto* shown = mapEntries.value(object.id);
             const auto presentation = shown ? ObjectPresentation{} : ResolveProjectObjectPresentation(*project_, record.key);
-            object.searchName = shown != nullptr ? shown->name : presentation.name;
-            object.name = showRawFields_->isChecked() ? object.id : object.searchName;
+            object.name = shown != nullptr ? shown->name : presentation.name;
+            object.searchName = ObjectSearchText(object.name, shown != nullptr ? shown->ownName : presentation.ownName);
+            if (showRawFields_->isChecked()) object.name = object.id;
             object.iconPath = showRawFields_->isChecked() ? QString{} : shown != nullptr ? shown->iconPath : presentation.iconPath;
             const auto chain = ResolveObjectInheritance(*document, record.key, catalog);
             object.folders = ClassifyCustom(chain, type, record.key.rawcode);

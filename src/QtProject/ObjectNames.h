@@ -29,7 +29,10 @@ struct ObjectPresentation {
     QString iconPath;
     QString issue;
     QString nameReference;
+    QString ownName; // 物体自己的名字：显示的是专名或带后缀时，按它也要能搜到，新建时也用它
 };
+// 按名字搜索时用的文字：显示的名字，里面没有自己的名字时再加上。
+[[nodiscard]] QString ObjectSearchText(const QString& shown, const QString& own);
 
 // 当前工程 overlay 的共用 N1 解析适配；只借用物编来源，缓存地图数据快照随会话/修订失效。
 // 查询不写回 rawValue，也不取得编辑资格；无法解析时仍返回原值及明确原因。
@@ -52,6 +55,7 @@ struct ObjectPresentation {
 struct ProjectObjectChoice {
     QString rawcode;
     QString name;
+    QString searchName; // 见 ObjectSearchText
 };
 // 触发器取值、变量初值等固定物体选择共用的候选：地图物体在前，原版目录中未被覆盖的随后；名称按当前地图解析。
 [[nodiscard]] std::vector<ProjectObjectChoice> ProjectObjectChoices(

@@ -43,6 +43,7 @@ struct TriggerValueChoice {
 struct TriggerValueObject {
     QString rawcode;
     QString name;
+    QString searchName; // 搜索时用的文字，见 ObjectSearchText
 };
 
 // 取值面板（对应原型 SharedValuePicker）：点击语句中的参数后贴在参数下方的非模态浮层。

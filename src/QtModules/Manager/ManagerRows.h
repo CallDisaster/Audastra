@@ -45,6 +45,7 @@ struct Row {
     std::optional<Shell::NavigationTarget> open;
     bool unused = false;
     QString tag;                 // 过滤标签：custom / modified / standard / off / closed / 函数种类
+    QString searchName;          // 物体按名字搜索时用的文字；其他行为空，只搜表格里的字
 };
 
 struct Column {
@@ -61,6 +62,7 @@ struct Filter {
 [[nodiscard]] std::vector<Column> PageColumns(Page page);
 [[nodiscard]] std::vector<Filter> PageFilters(Page page);
 [[nodiscard]] bool RowPasses(Page page, const Row& row, const QString& filter);
+[[nodiscard]] bool RowMatches(const Row& row, const QString& query);
 
 // 生成一页的行。project 只读；索引须来自 project.References()。
 [[nodiscard]] std::vector<Row> BuildRows(const QtProject::EditorProject& project, Page page, bool allFunctions, bool rawValues = false);

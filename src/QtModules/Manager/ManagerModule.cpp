@@ -458,7 +458,7 @@ void ManagerModule::PopulateTable() {
     for (std::size_t index = 0; index < rows_.size(); ++index) {
         const auto& row = rows_[index];
         if (!Manager::RowPasses(current_, row, filter)) continue;
-        if (!query.isEmpty() && !row.cells.join(' ').contains(query, Qt::CaseInsensitive)) continue;
+        if (!Manager::RowMatches(row, query)) continue;
         auto* item = new RowItem(table_, row.cells);
         item->setToolTip(0, row.tooltip);
         item->setData(0, kRowRole, static_cast<qulonglong>(index));
@@ -829,8 +829,7 @@ Shell::NavigationRestoreResult ManagerModule::RestoreNavigationBookmark(const QJ
             candidatePage == Page::Function && filter == QLatin1String("all"), state.value("rawValues").toBool());
         std::size_t matches = 0;
         for (const auto& row : candidates) if (row.key == key) {
-            if (!Manager::RowPasses(candidatePage, row, filter)
-                || (!search.trimmed().isEmpty() && !row.cells.join(' ').contains(search.trimmed(), Qt::CaseInsensitive))) return Restore::Invalid;
+            if (!Manager::RowPasses(candidatePage, row, filter) || !Manager::RowMatches(row, search.trimmed())) return Restore::Invalid;
             ++matches;
         }
         if (matches != 1) return Restore::Invalid;

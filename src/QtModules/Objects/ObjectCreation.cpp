@@ -360,6 +360,7 @@ void ObjectModule::CreateNewCustomObject() {
         War3Map::QtApp::ObjectViewEntry entry;
         entry.kind = U8(ToString(base.key.type)); entry.id = U8(base.key.rawcode);
         entry.name = U8(base.displayName); entry.iconPath = U8(base.iconPath);
+        entry.ownName = U8(base.nameParts.name.empty() ? base.nameParts.tooltip : base.nameParts.name);
         entry.category = U8(base.category); entry.race = U8(base.race);
         bases.push_back(std::move(entry));
     }
@@ -378,7 +379,7 @@ void ObjectModule::CreateNewCustomObject() {
             heading->setObjectName("workspaceTitle");
             layout->addWidget(heading);
             auto* form = new QFormLayout;
-            auto* name = new QLineEdit(entry.name);
+            auto* name = new QLineEdit(entry.ownName.isEmpty() ? entry.name : entry.ownName); // 后缀会照原版的带上，不写进名字
             name->setObjectName("newObjectName");
             auto* rawcode = new QLineEdit(SuggestObjectId(typeAtOpen, entry.id));
             rawcode->setObjectName("newObjectId");

@@ -38,6 +38,7 @@ struct ObjectViewEntry {
     QString description;
     QStringList details;
     bool available = true;
+    QString ownName; // 物体自己的名字；name 是显示的名字，可能是专名、带后缀
 };
 
 // 同一目录可嵌入资源页或选择浮窗。单击/Enter 发出 EntryChosen，方向键仅更新高亮。

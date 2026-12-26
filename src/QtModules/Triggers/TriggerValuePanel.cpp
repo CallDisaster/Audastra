@@ -535,7 +535,7 @@ void TriggerValuePanel::RebuildValues(const QString& query) {
     if (!objectItems_.empty()) {
         int shown = 0;
         for (const auto& object : objectItems_) {
-            if (!matches(object.name) && !matches(object.rawcode)) continue;
+            if (!matches(object.searchName) && !matches(object.rawcode)) continue;
             if (++shown > 400) {
                 note_->setText(tr("只列出前 400 个"));
                 break;

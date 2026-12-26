@@ -295,7 +295,7 @@ Result<std::vector<ObjectListRow>> ListObjects(const ObjectCommandContext& conte
     for (auto& [id, row] : rows) {
         (void)id;
         row.nameResolution = ResolveObjectName(names, row.key);
-        row.name = row.nameResolution.displayName;
+        row.name = row.nameResolution.plainName.empty() ? row.nameResolution.displayName : row.nameResolution.plainName;
         result.push_back(std::move(row));
     }
     return Result<std::vector<ObjectListRow>>::Success(std::move(result));
@@ -480,7 +480,7 @@ std::vector<CrashingButton> FindCrashingButtons(const ObjectCommandContext& cont
             if (position.Where() != ButtonPosition::Place::Crash) continue;
             if (names.empty())
                 if (const auto listed = ListObjects(context, ObjectListScope::All); listed.Succeeded())
-                    for (const auto& row : *listed.value) names.emplace(row.key.rawcode, row.name);
+                    for (const auto& row : *listed.value) names.emplace(row.key.rawcode, row.nameResolution.displayName);
             const auto name = names.find(record.key.rawcode);
             found.push_back({record.key, name == names.end() ? std::string{} : name->second, kind, position});
         }

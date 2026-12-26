@@ -78,6 +78,7 @@ std::vector<Row> ObjectRows(const QtProject::EditorProject& project, ObjectType 
             row.subtitle = custom ? Tr("自定义") : Tr("已修改");
             const auto shown = ResolveProjectObjectPresentation(project, record.key);
             row.title = rawValues ? U8(record.key.rawcode) : shown.name;
+            row.searchName = ObjectSearchText(shown.name, shown.ownName);
             row.tooltip = U8(record.key.rawcode) + (shown.nameReference.isEmpty() ? QString{} : QLatin1Char('\n') + shown.nameReference)
                 + (shown.issue.isEmpty() ? QString{} : QLatin1Char('\n') + shown.issue);
             if (source.state != Services::ProjectSearchState::Ready) {
@@ -112,7 +113,9 @@ std::vector<Row> ObjectRows(const QtProject::EditorProject& project, ObjectType 
             row.key = U8(entry.key.rawcode);
             row.tag = QStringLiteral("standard");
             row.subtitle = Tr("原版");
-            row.title = rawValues ? U8(entry.key.rawcode) : ResolveProjectObjectPresentation(project, entry.key).name;
+            const auto shown = ResolveProjectObjectPresentation(project, entry.key);
+            row.title = rawValues ? U8(entry.key.rawcode) : shown.name;
+            row.searchName = ObjectSearchText(shown.name, shown.ownName);
             row.tooltip = U8(entry.key.rawcode);
             Split(std::move(all), row);
             finish(std::move(row), entry.key.rawcode);
@@ -307,6 +310,11 @@ bool RowPasses(Page page, const Row& row, const QString& filter) {
     if (filter == QLatin1String("unused")) return row.unused;
     if (filter == QLatin1String("referenced")) return !row.usages.empty();
     return row.tag == filter;
+}
+
+bool RowMatches(const Row& row, const QString& query) {
+    return query.isEmpty() || row.cells.join(QLatin1Char(' ')).contains(query, Qt::CaseInsensitive)
+        || row.searchName.contains(query, Qt::CaseInsensitive);
 }
 
 std::vector<Row> BuildRows(const QtProject::EditorProject& project, Page page, bool allFunctions, bool rawValues) {

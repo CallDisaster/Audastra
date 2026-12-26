@@ -351,7 +351,7 @@ protected:
             (!category_.isEmpty() && entry->category != category_)) {
             return false;
         }
-        const auto searchable = entry->name + ' ' + entry->id + ' ' + entry->kind + ' ' +
+        const auto searchable = entry->name + ' ' + entry->ownName + ' ' + entry->id + ' ' + entry->kind + ' ' +
             KindName(entry->kind) + ' ' + entry->race + ' ' + entry->category + ' ' + entry->iconPath + ' ' +
             ClassificationName(entry->race) + ' ' + ClassificationName(entry->category);
         return std::all_of(words_.begin(), words_.end(), [&searchable](const QString& word) {

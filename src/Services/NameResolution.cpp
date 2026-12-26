@@ -2,6 +2,7 @@
 #include "War3MapCore/Services/ComputedObjectIds.h"
 
 #include "War3MapCore/MapDocument.h"
+#include "War3MapCore/ObjectData/ProfileList.h"
 #include "War3MapCore/ObjectData/SkinFieldOverlay.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
 #include "War3MapCore/Text/TextUtil.h"
@@ -117,16 +118,38 @@ const ObjectData::ObjectRecord* FindObject(const NameResolutionContext& context,
     return found;
 }
 
+// 科技的名字和图标每级一份，列表里显示的是第 1 级的。
 template<class Fields>
 std::optional<std::string> Field(const Fields& fields, std::span<const std::string_view> keys) {
     for (auto key : keys) for (const auto& item : fields) {
         const ObjectData::ObjectModification* modification = nullptr;
         if constexpr (std::is_pointer_v<std::remove_cvref_t<decltype(item)>>) modification = item;
         else modification = &item;
-        if (Text::LowerAscii(modification->key.fieldId) == key)
+        if (modification->key.level.value_or(0) <= 1 && Text::LowerAscii(modification->key.fieldId) == key)
             return std::string(Unquote(ObjectData::ValueToDisplayString(modification->value)));
     }
     return std::nullopt;
+}
+
+// 拼显示名用到的字段在地图里的写法（字段短名或四字码）。写了就以地图为准，写成空也算。
+struct OwnNameParts {
+    std::optional<std::string> name, properNames, tooltip, suffix, campaign;
+};
+
+template<class Fields>
+void TakeNameParts(OwnNameParts& parts, const Fields& fields) {
+    static constexpr std::array<std::string_view, 9> names{"editorname", "name", "unam", "inam", "anam", "fnam", "gnam", "dnam", "bnam"};
+    static constexpr std::array<std::string_view, 2> properNames{"propernames", "upro"}, tooltips{"bufftip", "ftip"},
+        campaigns{"campaign", "ucam"};
+    static constexpr std::array<std::string_view, 6> suffixes{"editorsuffix", "unsf", "ansf", "fnsf", "gnsf", "bsuf"};
+    const auto take = [&](std::optional<std::string>& part, std::span<const std::string_view> keys) {
+        if (!part) part = Field(fields, keys);
+    };
+    take(parts.name, names);
+    take(parts.properNames, properNames);
+    take(parts.tooltip, tooltips);
+    take(parts.suffix, suffixes);
+    take(parts.campaign, campaigns);
 }
 
 // 新版地图另存在 war3mapSkin.* 里、当前仍然有效的名称和图标。
@@ -264,11 +287,12 @@ std::string_view NameResolutionStateName(NameResolutionState state) noexcept {
 }
 
 NameResolution ResolveObjectName(const NameResolutionContext& context, const ObjectData::ObjectKey& key) {
-    static constexpr std::array<std::string_view, 8> names{"name", "unam", "inam", "anam", "fnam", "gnam", "dnam", "bnam"};
     static constexpr std::array<std::string_view, 7> icons{"art", "uico", "iico", "aart", "fart", "gar1", "bico"};
     if (key.rawcode.size() != 4) return Failure(key.rawcode, NameResolutionState::Invalid, "物体四字码长度必须为四字节");
     std::unordered_set<std::string> visited;
-    std::string current = key.rawcode, name, reason;
+    std::string current = key.rawcode, reason;
+    OwnNameParts own;
+    ObjectData::ObjectNameParts parts;
     // 显式空图标也是当前层的有效覆盖，不能再次从父对象或原版目录补回。
     std::optional<std::string> icon;
     for (std::size_t depth = 0; depth < 256; ++depth) {
@@ -281,32 +305,61 @@ NameResolution ResolveObjectName(const NameResolutionContext& context, const Obj
         if (record && depth > 0 && ObjectData::IsStandardObjectOverride(*record)) record = nullptr;
         if (record || depth == 0) {
             const auto appearance = AppearanceFields(context, {key.type, current}, record);
-            if (name.empty()) name = Field(appearance, names).value_or(std::string{});
+            TakeNameParts(own, appearance);
             if (!icon) icon = Field(appearance, icons);
         }
         if (record) {
-            if (name.empty()) name = Field(record->modifications, names).value_or(std::string{});
+            TakeNameParts(own, record->modifications);
             if (!icon) icon = Field(record->modifications, icons);
             const auto parent = record->parentRawcode.value_or(current);
             if (!parent.empty() && parent != current) { current = parent; continue; }
         }
         const auto* standard = context.standardObjects ? context.standardObjects->Find(key.type, current) : nullptr;
         if (standard) {
-            if (name.empty() && standard->nameResolved) name = standard->displayName;
+            if (standard->nameResolved) parts = standard->nameParts;
+            else if (!own.name) reason = "原版对象存在，但名称未能解析：" + current;
             if (!icon) icon = standard->iconPath;
-            if (name.empty()) reason = "原版对象存在，但名称未能解析：" + current;
         } else reason = context.standardObjects ? "缺少物体或父对象定义：" + current : "原版物体目录未加载：" + current;
         break;
     }
     if (visited.size() >= 256 && reason.empty()) reason = "物体继承链超过安全上限";
-    if (name.empty()) return Failure(key.rawcode, NameResolutionState::MissingDefinition,
-        reason.empty() ? "物体没有可解析的名称" : reason);
-    auto result = StringName(context, key.rawcode, name);
-    // 解析失败时始终展示引用的原始值，不把 TRIGSTR 当作已解析名称。
-    if (result.state == NameResolutionState::Literal) result.state = NameResolutionState::Resolved;
-    result.iconPath = icon.value_or(std::string{});
-    if (!reason.empty() && result.reason.empty()) result.reason = std::move(reason);
-    return result;
+    const auto finish = [&](NameResolution result) {
+        result.iconPath = icon.value_or(std::string{});
+        if (!reason.empty() && result.reason.empty()) result.reason = std::move(reason);
+        return result;
+    };
+    const auto readable = [](const NameResolution& text) {
+        return text.state == NameResolutionState::Resolved || text.state == NameResolutionState::Literal;
+    };
+    // 后缀、专名这些次要的部分读不出来就当没有写。
+    const auto part = [&](const std::optional<std::string>& written, const std::string& original) {
+        const auto text = StringName(context, key.rawcode, written.value_or(original));
+        return readable(text) ? text.displayName : std::string{};
+    };
+    if (own.campaign) parts.campaign = *own.campaign == "1";
+    parts.tooltip = part(own.tooltip, parts.tooltip);
+    parts.suffix = part(own.suffix, parts.suffix);
+    if (own.properNames) {
+        const auto items = ObjectData::SlkText::SplitProfileList(part(own.properNames, {}));
+        parts.properName = items.empty() ? std::string{} : PlainName(ObjectData::SlkText::DecodeProfileItem(items.front()));
+    }
+    auto result = StringName(context, key.rawcode, own.name.value_or(parts.name));
+    parts.name = readable(result) ? result.displayName : std::string{};
+    // 地图里写过的优先于原版的。
+    if (own.name && !own.name->empty() && !own.properNames) parts.properName.clear();
+    auto shown = ObjectData::EditorObjectName(key.type, parts);
+    // 名字引用的字符串读不出来、又没有专名可显示时，始终展示引用的原始值，不把 TRIGSTR 当作已解析名称。
+    if (!readable(result) && shown.empty()) return finish(std::move(result));
+    if (Text::TrimCWhitespace(shown).empty()) {
+        // 地图里把名字留空的物体是存在的，只是没有名字可显示。
+        if (!own.name || !reason.empty()) return finish(Failure(key.rawcode, NameResolutionState::MissingDefinition,
+            reason.empty() ? "物体没有可解析的名称" : reason));
+        shown = key.rawcode;
+    }
+    result.plainName = !parts.name.empty() || key.type != ObjectData::ObjectType::Buff ? parts.name : parts.tooltip;
+    result.displayName = std::move(shown);
+    result.state = NameResolutionState::Resolved;
+    return finish(std::move(result));
 }
 
 NameResolution ResolveName(const NameResolutionContext& context, std::string_view rawValue, std::string_view uiType) {

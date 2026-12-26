@@ -25,7 +25,7 @@
 namespace {
 ObjectPresentation QtPresentation(const War3Map::Services::NameResolution& resolved) {
     return {QString::fromUtf8(resolved.displayName), QString::fromUtf8(resolved.iconPath),
-        QString::fromUtf8(resolved.reason), QString::fromUtf8(resolved.reference)};
+        QString::fromUtf8(resolved.reason), QString::fromUtf8(resolved.reference), QString::fromUtf8(resolved.plainName)};
 }
 
 template<class Document>
@@ -234,6 +234,10 @@ ObjectPresentation ResolveProjectObjectPresentation(const War3Map::QtProject::Ed
     return QtPresentation(resolved);
 }
 
+QString ObjectSearchText(const QString& shown, const QString& own) {
+    return own.isEmpty() || shown.contains(own) ? shown : shown + QLatin1Char(' ') + own;
+}
+
 QString ObjectTypeLabel(War3Map::ObjectData::ObjectType type) {
     const QStringList names{QObject::tr("单位"), QObject::tr("技能"), QObject::tr("物品"), QObject::tr("魔法效果"),
         QObject::tr("科技"), QObject::tr("装饰物"), QObject::tr("可破坏物")};
@@ -249,24 +253,28 @@ std::vector<ProjectObjectChoice> ProjectObjectChoices(const War3Map::QtProject::
     const auto type = ObjectTypeOfTriggerType(uiType);
     if (!type) return objects;
     std::unordered_set<std::string> seen;
+    const auto add = [&](const War3Map::ObjectData::ObjectKey& key) {
+        const auto shown = ResolveProjectObjectPresentation(project, key);
+        objects.push_back({QString::fromStdString(key.rawcode), shown.name, ObjectSearchText(shown.name, shown.ownName)});
+    };
     // 地图自定义对象：LNI 文档或原生文档（大地图走原生文档）。名称可能是 TRIGSTR 引用，按当前地图字符串表解析，与物编显示一致。
     const auto index = static_cast<std::size_t>(*type);
     if (const auto* document = project.objectDocuments_[index].get()) {
         for (const auto& record : document->Objects()) {
             seen.insert(record.key.rawcode);
-            objects.push_back({QString::fromStdString(record.key.rawcode), ResolveProjectObjectPresentation(project, record.key).name});
+            add(record.key);
         }
     } else if (const auto* native = project.nativeObjectDocuments_[index].get();
                native && native->IsStructurallySafe() && native->Type() == *type) {
         for (const auto& record : native->Objects()) {
             seen.insert(record.key.rawcode);
-            objects.push_back({QString::fromStdString(record.key.rawcode), ResolveProjectObjectPresentation(project, record.key).name});
+            add(record.key);
         }
     }
     if (project.standardCatalog_) {
         for (const auto& entry : project.standardCatalog_->Entries()) {
             if (entry.key.type != *type || seen.contains(entry.key.rawcode)) continue;
-            objects.push_back({QString::fromStdString(entry.key.rawcode), ResolveProjectObjectPresentation(project, entry.key).name});
+            add(entry.key);
         }
     }
     return objects;

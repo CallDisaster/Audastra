@@ -260,8 +260,8 @@ private:
                     return NameReject(coverage, "PROJECT_SEARCH_NAME_OBJECT_INVALID", "完整物编名称域含重复或失效身份；未选择第一份。");
                 if (!NameCount(record.modifications.size(), coverage)) return false;
                 for (const auto& modification : record.modifications) {
-                    // 共用Field最多8个名称键与7个图标键；不匹配字段同样扣账。
-                    if (!NameCharge(16, 0, coverage) || !NameText(modification.key.fieldId, coverage, 32)
+                    // 共用Field最多21个名称键（名字、专名、提示、后缀、战役）与7个图标键；不匹配字段同样扣账。
+                    if (!NameCharge(32, 0, coverage) || !NameText(modification.key.fieldId, coverage, 32)
                         || !NameValue(modification.value, coverage)) return false;
                 }
             }
@@ -374,7 +374,11 @@ private:
         names.lookup = lookup_ ? &*lookup_ : nullptr;
         return ResolveName(names, raw, type);
     }
-    std::string ObjectName(const ObjectData::ObjectRecord& record, ProjectSearchCoverage& coverage) {
+    // 显示的是专名时，按物体自己的名字也要能搜到。
+    static std::string OwnName(std::string_view shown, std::string_view own) {
+        return own.empty() || !ValidUtf8(own) || shown.find(own) != std::string_view::npos ? std::string{} : " · " + std::string(own);
+    }
+    std::string ObjectName(const ObjectData::ObjectRecord& record, ProjectSearchCoverage& coverage, std::string* own = nullptr) {
         if (!building_ && !NameObjectDomain(record.key, coverage)) return record.key.rawcode;
         NameResolutionContext names;
         names.objects = context_.objects;
@@ -383,6 +387,7 @@ private:
         names.lookup = lookup_ ? &*lookup_ : nullptr;
         const auto resolved = ResolveObjectName(names, record.key);
         if (resolved.state != NameResolutionState::Resolved || !resolved.reason.empty()) Unresolved(coverage);
+        if (own) *own = OwnName(resolved.displayName, resolved.plainName);
         return ValidUtf8(resolved.displayName) ? resolved.displayName : "0x" + Hex(record.key.rawcode);
     }
     bool TriggerText(std::string_view text, ProjectSearchCoverage& coverage) {
@@ -630,9 +635,10 @@ private:
             if (!Visit(coverage)) return;
             ProjectSearchRow row; row.category = ProjectSearchCategory::MapObject; row.object = record.key;
             row.sourceId = record.stableId; row.stableId = "map-object/" + ObjectIdentity(record.key);
-            row.title = ObjectName(record, coverage);
+            std::string own;
+            row.title = ObjectName(record, coverage, &own);
             row.detail = std::string(ProjectSearchCategoryName(row.category)) + " · " + std::string(ObjectData::ToString(source.type))
-                + " · " + record.key.rawcode + (source.origin == ProjectSearchObjectOrigin::Native ? " · 原生" : " · LNI");
+                + " · " + record.key.rawcode + (source.origin == ProjectSearchObjectOrigin::Native ? " · 原生" : " · LNI") + own;
             Add(std::move(row));
         }
     }
@@ -650,7 +656,8 @@ private:
             row.stableId = "standard-object/" + ObjectIdentity(entry.key);
             row.title = NameCharge(1, 0, coverage) && NameText(entry.displayName, coverage, 2)
                 ? Text(entry.displayName, row.textTruncated) : entry.key.rawcode;
-            row.detail = "原版物体 · " + std::string(ObjectData::ToString(entry.key.type)) + " · " + entry.key.rawcode;
+            row.detail = "原版物体 · " + std::string(ObjectData::ToString(entry.key.type)) + " · " + entry.key.rawcode
+                + OwnName(entry.displayName, entry.nameParts.name);
             if (!entry.nameResolved) { Unresolved(coverage); row.detail += " · 名称未解析"; }
             Add(std::move(row));
         }

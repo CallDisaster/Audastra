@@ -19,6 +19,8 @@ struct NameResolution {
     NameResolutionState state = NameResolutionState::Literal;
     std::string reason;
     std::vector<std::string> candidates;
+    // 物体自己的名字：不换成专名，也不接编辑器后缀。不是物体或没有名字时为空。
+    std::string plainName;
 };
 
 // 一次要解析上万个名称（整理搜索索引）时先按编号整理一遍，逐个查找不再从头数。只借用来源，来源换了要重新整理。
@@ -51,6 +53,9 @@ struct NameResolutionContext {
 [[nodiscard]] std::string_view NameResolutionStateName(NameResolutionState state) noexcept;
 // 完整 TRIGSTR 十进制 ID；接受匹配的外层引号，补零不改变身份。
 [[nodiscard]] std::optional<std::uint32_t> StringReferenceId(std::string_view rawValue) noexcept;
+// displayName 与原版编辑器显示的相同（见 ObjectData::EditorObjectName），只有一处例外：地图里写过的优先于原版的。
+// 照战役英雄做的英雄改了名字、没改专名，原版编辑器仍显示原来那位的专名，这里显示作者起的名字。
+// 名字留空的物体显示编号。
 [[nodiscard]] NameResolution ResolveObjectName(const NameResolutionContext& context,
     const ObjectData::ObjectKey& key);
 [[nodiscard]] NameResolution ResolveName(const NameResolutionContext& context,

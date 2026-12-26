@@ -80,6 +80,69 @@ void Names() {
     source.state = ProjectSearchState::Invalid;
     Expect(ResolveObjectName(context, {ObjectType::Unit, "hfoo"}).state == NameResolutionState::Invalid, "unsafe map does not fall back to standard");
 }
+// 编辑器里显示的名字：和原版编辑器一样带后缀、换专名；地图里写过的优先于原版的。
+void EditorNames() {
+    CatalogLoadOptions options;
+    options.stringFiles.clear();
+    options.sources = {{ObjectType::Unit, {"units.slk"}, {"texts.txt"}}, {ObjectType::Ability, {"abilities.slk"}, {"texts.txt"}},
+        {ObjectType::Buff, {"buffs.slk"}, {"texts.txt"}, {"editorname", "name", "bufftip"}}, {ObjectType::Upgrade, {"upgrades.slk"}, {"texts.txt"}}};
+    const auto loaded = StandardObjectCatalog::Load([](const std::string& path) {
+        const auto rows = [](std::initializer_list<const char*> ids, const char* campaign) {
+            std::string text = "ID;PWXL\nC;X1;Y1;K\"id\"\nC;X2;K\"campaign\"\n";
+            int row = 1;
+            for (const auto* id : ids) text += "C;X1;Y" + std::to_string(++row) + ";K\"" + id + "\"\nC;X2;K" + campaign + "\n";
+            return text + "E\n";
+        };
+        return Result<std::vector<std::byte>>::Success(Bytes(path == "units.slk" ? rows({"Hero"}, "1") : path == "abilities.slk" ? rows({"Abil"}, "0")
+            : path == "buffs.slk" ? rows({"Bnam", "Btip"}, "0") : path == "upgrades.slk" ? rows({"Ruse"}, "0")
+            : std::string("[Hero]\nName=骑士\nPropernames=甲,乙\nEditorSuffix=(旧)\n[Abil]\nName=冲锋\nEditorSuffix=(单位)\n"
+                "[Bnam]\nEditorName=编辑器名\nBufftip=提示\n[Btip]\nBufftip=只有提示\nEditorSuffix=(敌方)\n[Ruse]\nName=一级,二级\nEditorSuffix=(后)\n")));
+    }, options);
+    Expect(loaded.Succeeded(), "name catalog loads");
+    auto strings = MapData::ParseStringTable(Bytes("STRING 1\n{\n丙,丁\n}\nSTRING 2\n{\n|cff00ff00(新)|r\n}\n"));
+    Expect(strings.Succeeded(), "name strings parse");
+    struct Field { const char* id; Value value; std::uint32_t level = 0; };
+    const auto resolve = [&](ObjectType type, const char* base, std::initializer_list<Field> fields) {
+        ObjectRecord record;
+        record.key = {type, "X001"}; record.parentRawcode = base;
+        for (const auto& field : fields) {
+            ObjectModification modification;
+            modification.key.fieldId = field.id; modification.value = field.value;
+            if (field.level) modification.key.level = field.level;
+            record.modifications.push_back(std::move(modification));
+        }
+        const ProjectSearchObjectSource source{type, std::span(&record, 1), ProjectSearchState::Ready};
+        NameResolutionContext context;
+        context.objects = std::span(&source, 1); context.standardObjects = &*loaded.value; context.strings = &*strings.value;
+        return ResolveObjectName(context, record.key);
+    };
+    const auto shows = [&](ObjectType type, const char* base, std::initializer_list<Field> fields, std::string_view shown, std::string_view plain) {
+        const auto name = resolve(type, base, fields);
+        Expect(name.state == NameResolutionState::Resolved && name.displayName == shown && name.plainName == plain,
+            std::string("editor name of ") + base + ": " + name.displayName + " / " + name.plainName + ", expected " + std::string(shown));
+    };
+    const std::string empty;
+    using enum ObjectType;
+    shows(Unit, "Hero", {}, "甲 (旧)", "骑士");
+    shows(Unit, "Hero", {{"unam", std::string("我的英雄")}}, "我的英雄 (旧)", "我的英雄");
+    shows(Unit, "Hero", {{"unam", std::string("我的英雄")}, {"upro", std::string("戊,己")}, {"unsf", empty}}, "戊", "我的英雄");
+    shows(Unit, "Hero", {{"upro", std::string("TRIGSTR_001")}, {"unsf", std::string("TRIGSTR_002")}}, "丙 (新)", "骑士");
+    shows(Unit, "Hero", {{"upro", empty}}, "骑士 (旧)", "骑士");
+    shows(Unit, "Hero", {{"ucam", 0}}, "骑士 (旧)", "骑士");
+    shows(Unit, "Hero", {{"unsf", std::string("TRIGSTR_099")}}, "甲", "骑士");
+    shows(Ability, "Abil", {{"anam", std::string("新冲锋")}}, "新冲锋 (单位)", "新冲锋");
+    shows(Buff, "Bnam", {}, "编辑器名", "编辑器名");
+    shows(Buff, "Bnam", {{"ftip", std::string("流血")}}, "编辑器名", "编辑器名"); // 有编辑器名的，改了提示也不换
+    shows(Buff, "Bnam", {{"ftip", std::string("流血")}, {"fnam", std::string("持续伤害")}}, "持续伤害", "持续伤害");
+    shows(Buff, "Btip", {}, "只有提示 (敌方)", "只有提示");
+    shows(Buff, "Btip", {{"ftip", std::string("流血")}}, "流血 (敌方)", "流血");
+    shows(Buff, "Btip", {{"fnam", empty}}, "只有提示 (敌方)", "只有提示");
+    shows(Upgrade, "Ruse", {{"gnam", std::string("新二级"), 2}, {"gnam", std::string("新一级"), 1}}, "新一级 (后)", "新一级");
+    shows(Upgrade, "Ruse", {{"gnam", std::string("新二级"), 2}}, "一级 (后)", "一级");
+    shows(Ability, "Abil", {{"anam", empty}}, "X001", "");
+    const auto missing = resolve(Unit, "Hero", {{"unam", std::string("TRIGSTR_099")}});
+    Expect(missing.state == NameResolutionState::MissingString && missing.displayName == "X001", "an unreadable name keeps its raw identity");
+}
 void PlacedClassification() {
     auto units = MapData::ParseUnitPlacements(MapDataFixtures::EmptyUnitsV8Sub11());
     auto doodads = MapData::ParseDoodadPlacements(MapDataFixtures::EmptyDoodadsV8Sub11());
@@ -324,6 +387,6 @@ void SharedCoverage() {
 }
 } // namespace
 int main() {
-    try { Names(); PlacedClassification(); DynamicPresentation(); StringTransactions(); LegacyStringBytes(); SharedCoverage(); std::cout << "name resolution and joint string transactions passed\n"; return 0; }
+    try { Names(); EditorNames(); PlacedClassification(); DynamicPresentation(); StringTransactions(); LegacyStringBytes(); SharedCoverage(); std::cout << "name resolution and joint string transactions passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -32,7 +32,7 @@ enum class ObjectListScope { Standard, Custom, All };
 struct ObjectListRow {
     ObjectData::ObjectKey key;
     StableId stableId = 0;
-    std::string name;
+    std::string name;   // 物体自己的名字；编辑器里显示的在 nameResolution.displayName
     std::string source; // standard / map_override / custom
     std::optional<std::string> parent;
     NameResolution nameResolution;
