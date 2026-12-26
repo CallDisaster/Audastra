@@ -1,5 +1,6 @@
 #include "War3MapCore/Services/ObjectCommands.h"
 #include "War3MapCore/ObjectData/LevelCount.h"
+#include "War3MapCore/ObjectData/NewObjectRules.h"
 #include "War3MapCore/ObjectData/SkinFieldOverlay.h"
 #include "War3MapCore/ObjectData/UnsetFields.h"
 
@@ -585,6 +586,12 @@ Status ApplyFieldChanges(const ObjectCommandContext& context, LniObjectDocument&
     return Status::Ok();
 }
 
+// 新建时起的名字。
+ObjectFieldChange NameOfNew(ObjectType type, const std::string& name) {
+    const auto place = NameFieldOfNew(type);
+    return {std::string(place.field), place.level, {}, name};
+}
+
 // 在工作文档上新建一个对象（不封口）。自动 id 从 counter 起找第一个空位，并把 counter 推到其后，
 // 供同一批连续新建时不再从头扫描；单个新建从 0 开始，结果与逐个新建一致。
 Result<std::string> AddCreatedObject(const ObjectCommandContext& context, LniObjectDocument& after,
@@ -597,7 +604,7 @@ Result<std::string> AddCreatedObject(const ObjectCommandContext& context, LniObj
     if (!requestedId) {
         constexpr std::string_view alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
         for (; counter < 46656; ++counter) {
-            std::string candidate(4, '0'); candidate[0] = baseId.front();
+            std::string candidate(4, '0'); candidate[0] = FirstLetterOfNew(context.type, baseId);
             auto value = counter;
             for (std::size_t i = 4; i > 1; --i) { candidate[i - 1] = alphabet[value % 36]; value /= 36; }
             if (!Exists(context, context.type, candidate)) { id = std::move(candidate); ++counter; break; }
@@ -646,7 +653,7 @@ Result<ObjectCommandPlan> PlanObjectCreation(const ObjectCommandContext& context
     plan.label = "Agent 创建物编 " + plan.subject.rawcode;
     if (name) {
         auto targetContext = context; targetContext.document = &plan.after;
-        const std::array<ObjectFieldChange, 1> changes{{{"name", {}, {}, *name}}};
+        const std::array<ObjectFieldChange, 1> changes{NameOfNew(context.type, *name)};
         const auto fields = PrepareFieldChanges(targetContext, plan.subject.rawcode, changes.size());
         if (!fields.Succeeded()) return CopyFailure<ObjectCommandPlan>(fields);
         const auto renamed = ApplyFieldChanges(targetContext, plan.after, plan.subject, *fields.value, changes);
@@ -680,12 +687,13 @@ Result<ObjectCreationBatchPlan> PlanObjectCreationBatch(const ObjectCommandConte
             if (failedRequest) *failedRequest = index;
             return Fail<ObjectCreationBatchPlan>("OBJECT_BASE_MISSING", "批量新建的每一项都需要基础对象。");
         }
-        auto created = AddCreatedObject(working, after, request.baseId, std::nullopt, counters[request.baseId.front()]);
+        auto created = AddCreatedObject(working, after, request.baseId, std::nullopt,
+            counters[FirstLetterOfNew(context.type, request.baseId)]);
         if (!created.Succeeded()) return failed(created);
         const ObjectKey subject{context.type, *created.value};
         std::vector<ObjectFieldChange> changes;
         changes.reserve(request.fields.size() + 1);
-        if (request.name) changes.push_back({"name", {}, {}, *request.name});
+        if (request.name) changes.push_back(NameOfNew(context.type, *request.name));
         changes.insert(changes.end(), request.fields.begin(), request.fields.end());
         if (!changes.empty()) {
             const auto fields = PrepareFieldChanges(working, subject.rawcode, changes.size());

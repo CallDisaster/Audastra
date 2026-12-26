@@ -9,6 +9,7 @@
 #include "ObjectModuleShared.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
+#include "War3MapCore/ObjectData/NewObjectRules.h"
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
 #include "War3MapCore/Services/ObjectCommands.h"
 #include "Icons/IconProvider.h"
@@ -146,7 +147,7 @@ QString ObjectModule::SuggestObjectId(int index, const QString& baseRawcode,
     const LniObjectDocument* occupied) const {
     const auto type = static_cast<ObjectType>(index);
     const auto* document = occupied ? occupied : project_->objectDocuments_[index].get();
-    const QChar prefix = baseRawcode.isEmpty() ? QChar('X') : baseRawcode.front();
+    const QChar prefix = QLatin1Char(FirstLetterOfNew(type, baseRawcode.toStdString()));
     // 联机时每个席位从自己的一段开始找，同时新建也拿不到同一个编号。
     constexpr int kCodes = 36 * 36 * 36, kSeatCodes = 36 * 36;
     const int first = project_->RoomSeat() ? (project_->RoomSeat() - 1) % 36 * kSeatCodes : 0;
@@ -173,8 +174,9 @@ bool ObjectModule::CreateObjectFromBase(int index, const QString& baseRawcode,
     if (!name.trimmed().isEmpty()) {
         if (!project_->objectFieldSchema_) return false;
         const auto context = FieldContextOf({type, rawcode.toStdString()}, *base);
-        auto match = project_->objectFieldSchema_->MatchSourceField(type, "name", context);
-        if (!match.definition) match = project_->objectFieldSchema_->MatchSourceField(type, "name", context, 0u);
+        const auto place = NameFieldOfNew(type);
+        const auto match = project_->objectFieldSchema_->MatchSourceField(type, place.field, context,
+            place.level ? *place.level - 1 : 0u);
         if (!match.definition || !match.safeToEdit || match.definition->nativeValueType != NativeValueType::String) return false;
         if (!next.SetModification({type, rawcode.toStdString()}, match.modification, name.trimmed().toStdString()).Succeeded()) return false;
     }

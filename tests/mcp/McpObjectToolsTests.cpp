@@ -295,15 +295,17 @@ void QueriedScalarAddressesRemainWritable() {
         const auto queried = f.Invoke("objects_get", request);
         Require(queried.value("ok").toBool() && queried.value("fields").toArray().size() == 1, "scalar read returned exact field");
         const auto field = queried.value("fields").toArray().first().toObject();
-        Require(!field.contains("level") && !field.contains("variation"), "scalar address omits implicit native zero indices");
+        const bool levelled = kind.type == ObjectType::Upgrade; // 科技的名字每一级各有一个
+        Require(field.contains("level") == levelled && !field.contains("variation"), "scalar address omits implicit native zero indices");
         QJsonObject change{{"field", field.value("field")}, {"value", "按查询地址修改"}};
+        if (levelled) change.insert("level", field.value("level"));
         request = f.Request(kind.type, true); request.insert("id", kind.base); request.insert("changes", QJsonArray{change});
         const auto edited = f.Invoke("objects_set_fields", request);
         Require(edited.value("ok").toBool(), "scalar field can be written using queried address");
         const auto after = edited.value("changes").toObject().value("items").toArray().first().toObject().value("after").toObject();
         for (const auto& value : after.value("fields").toArray()) {
             const auto row = value.toObject();
-            if (row.value("field") == kind.nameField) Require(!row.contains("level") && !row.contains("variation"), "change snapshots omit scalar zero indices too");
+            if (row.value("field") == kind.nameField) Require(row.contains("level") == levelled && !row.contains("variation"), "change snapshots omit scalar zero indices too");
         }
     }
     auto request = f.Request(ObjectType::Ability); request.insert("id", "A001"); request.insert("fields", QJsonArray{"adat"});

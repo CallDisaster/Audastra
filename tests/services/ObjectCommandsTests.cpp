@@ -1,5 +1,6 @@
 #include "ObjectCommandsFixture.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
+#include "War3MapCore/ObjectData/NewObjectRules.h"
 #include "War3MapCore/ObjectData/ObjectFieldLimits.h"
 #include "War3MapCore/ObjectData/ObjectImport.h"
 #include "War3MapCore/Services/ObjectFieldText.h"
@@ -14,6 +15,12 @@ using namespace ObjectData;
 using namespace Services;
 using Tests::ObjectCommandsFixture;
 void Require(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
+// 新编号的首字母：单位、技能和魔法效果跟着基础物体，其余四类固定。
+static_assert(FirstLetterOfNew(ObjectType::Unit, "Hpal") == 'H' && FirstLetterOfNew(ObjectType::Unit, "hfoo") == 'h');
+static_assert(FirstLetterOfNew(ObjectType::Ability, "Sch4") == 'S' && FirstLetterOfNew(ObjectType::Buff, "XHbz") == 'X');
+static_assert(FirstLetterOfNew(ObjectType::Item, "ratf") == 'I' && FirstLetterOfNew(ObjectType::Upgrade, "Rhar") == 'R');
+static_assert(FirstLetterOfNew(ObjectType::Doodad, "LRrk") == 'D' && FirstLetterOfNew(ObjectType::Destructable, "LTlt") == 'B');
+
 void AllKindsReadCreateAndRoundtrip() {
     ObjectCommandsFixture fixture;
     for (const auto& kind : ObjectCommandsFixture::kinds) {
@@ -26,6 +33,10 @@ void AllKindsReadCreateAndRoundtrip() {
         Require(created.Succeeded(), "seven kinds create and name");
         const auto* copy = created.value->after.FindObject({kind.type, kind.custom});
         Require(copy && copy->parentRawcode == kind.base && copy->stableId == MakeObjectStableId(copy->key), "creation stable typed identity");
+        // 名字只写一处：魔法效果是“名字（只有编辑器）”，科技是第 1 级的名字。
+        Require(copy->modifications.size() == 1 && copy->modifications.front().key.fieldId == kind.nameField
+            && copy->modifications.front().key.level.value_or(0) == (kind.type == ObjectType::Upgrade ? 1u : 0u)
+            && copy->modifications.front().value == Value{std::string("副本名称")}, "new objects are named like in the World Editor");
         const auto encoded = LniObjectCodec(kind.type).Serialize(created.value->after);
         Require(encoded.Succeeded(), "creation serialized");
         const auto decoded = LniObjectCodec(kind.type).Parse(*encoded.value);
@@ -36,6 +47,9 @@ void AllKindsReadCreateAndRoundtrip() {
         Require(!PlanObjectCreation(context, kind.base, std::string(kind.custom), {}).Succeeded(), "id collision rejected");
         const auto automatic = PlanObjectCreation(context, kind.custom, {}, {});
         Require(automatic.Succeeded() && automatic.value->subject.rawcode != kind.custom, "clone custom with generated id");
+        const auto fresh = PlanObjectCreation(context, kind.base, {}, {});
+        Require(fresh.Succeeded() && fresh.value->subject.rawcode == FirstLetterOfNew(kind.type, kind.base) + std::string("000"),
+            "generated ids start with the letter of their kind");
         const auto custom = ListObjects(context, ObjectListScope::Custom);
         Require(custom.Succeeded() && custom.value->size() == 1 && custom.value->front().name == "副本名称", "custom list name from actual field");
     }

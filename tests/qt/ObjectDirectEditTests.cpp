@@ -14,6 +14,7 @@
 #include "War3MapCore/Plugins/UiContributions.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
+#include "War3MapCore/ObjectData/NewObjectRules.h"
 #include "War3MapCore/ObjectData/ObjectImport.h"
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
@@ -164,6 +165,7 @@ private slots:
     void ShiftWritesNumbersBeyondTheRange();
     void FieldTableStaysWhereItWas();
     void StockTableListsFieldsTheGameLeavesOut();
+    void NewObjectsAreNamedLikeInTheWorldEditor();
     void ToolFolderTipIsShownWithTheAbility();
     void GeneratedDocumentReplacementPreservesSelectionAndRebindsUndo();
     void MapFieldNamesUseSharedStringResolutionWithoutWritingRawValues();
@@ -600,6 +602,48 @@ void ObjectDirectEditTests::StockTableListsFieldsTheGameLeavesOut() {
 }
 
 // 改完值按回车，字段表停在原来的地方：正改的那一行还选着，在屏幕上的位置也没动。
+// 七类物体都能从原版的新建；编号的首字母、名字写进哪个字段，和原版编辑器一样。
+void ObjectDirectEditTests::NewObjectsAreNamedLikeInTheWorldEditor() {
+    War3Map::Tests::ObjectCommandsFixture fixture;
+    QTemporaryDir workspace;
+    QVERIFY(workspace.isValid());
+    War3Map::QtProject::EditorProject project;
+    project.projectRoot_ = std::filesystem::path(workspace.path().toStdWString());
+    project.sourceArchivePath_ = project.projectRoot_ / "synthetic.w3x";
+    for (std::size_t index = 0; index < project.objectDocuments_.size(); ++index) {
+        auto native = NativeObjectDocument::CreateEmpty(static_cast<ObjectType>(index), 2);
+        QVERIFY(native.Succeeded());
+        project.nativeObjectDocuments_[index] = std::make_unique<NativeObjectDocument>(std::move(*native.value));
+        project.objectDocuments_[index] = std::make_unique<LniObjectDocument>(*fixture.documents[index]);
+        project.objectUndoStacks_[index] = new QUndoStack(&project);
+    }
+    QVERIFY(War3Map::Tests::InstallSyntheticGameCatalog(project, fixture.standard));
+    project.objectFieldSchema_ = std::make_unique<ObjectFieldSchema>(std::move(fixture.schema));
+
+    War3Map::Modules::ObjectModule module(project);
+    (void)module.Widget();
+    module.objectFieldModel_->SetContext(project.standardCatalog_.get(), project.objectFieldSchema_.get());
+    module.UpdateObjectReferenceEntries();
+    const auto name = QStringLiteral("新的名字");
+    for (const auto& kind : War3Map::Tests::ObjectCommandsFixture::kinds) {
+        const int index = static_cast<int>(kind.type);
+        module.ShowObjectType(index);
+        const auto base = QString::fromLatin1(kind.base);
+        const auto id = module.SuggestObjectId(index, base);
+        QCOMPARE(id, QString(QLatin1Char(FirstLetterOfNew(kind.type, kind.base))) + QStringLiteral("000"));
+        QVERIFY2(module.CreateObjectFromBase(index, base, id, name), kind.base);
+        const auto* created = project.objectDocuments_[index]->FindObject({kind.type, id.toStdString()});
+        QVERIFY(created && created->parentRawcode == kind.base);
+        // 魔法效果写的是“名字（只有编辑器）”，科技只写第 1 级。
+        QCOMPARE(created->modifications.size(), std::size_t{1});
+        const auto& written = created->modifications.front();
+        QCOMPARE(QString::fromStdString(written.key.fieldId), QString::fromLatin1(kind.nameField));
+        QCOMPARE(written.key.level.value_or(0), kind.type == ObjectType::Upgrade ? 1u : 0u);
+        QVERIFY(written.value == Value{name.toStdString()});
+        QCOMPARE(project.objectUndoStacks_[index]->count(), 1);
+    }
+}
+
 void ObjectDirectEditTests::FieldTableStaysWhereItWas() {
     PreparePictures();
     QTemporaryDir workspace;

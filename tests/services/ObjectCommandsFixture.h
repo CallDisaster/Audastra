@@ -43,10 +43,10 @@ struct ObjectCommandsFixture {
         Kind{ObjectData::ObjectType::Unit, "u001", "U001", "unam"},
         Kind{ObjectData::ObjectType::Ability, "A001", "A101", "anam"},
         Kind{ObjectData::ObjectType::Item, "i001", "I001", "inam"},
-        Kind{ObjectData::ObjectType::Buff, "B001", "B101", "bnam"},
+        Kind{ObjectData::ObjectType::Buff, "B001", "B101", "fnam"},
         Kind{ObjectData::ObjectType::Upgrade, "R001", "R101", "gnam"},
         Kind{ObjectData::ObjectType::Doodad, "D001", "D101", "dnam"},
-        Kind{ObjectData::ObjectType::Destructable, "b001", "b101", "fnam"},
+        Kind{ObjectData::ObjectType::Destructable, "b001", "b101", "bnam"},
     };
     ObjectData::StandardObjectCatalog standard;
     ObjectData::ObjectFieldSchema schema;
@@ -64,11 +64,14 @@ struct ObjectCommandsFixture {
         files["editor.txt"] = "[unitRace]\n00=human,人类\n01=orc,兽族\nNumValues=2\n";
         for (const auto& kind : kinds) {
             const std::string prefix(ToString(kind.type));
-            std::vector<ObjectRow> data{{{"ID", kind.base}, {"Name", "原始对象"}, {"HP", "100"},
+            // 和游戏的数据一样：魔法效果没有 Name，只有给编辑器看的 EditorName；科技的名字按等级写。
+            const std::string nameField = kind.type == ObjectType::Buff ? "EditorName" : "Name";
+            std::vector<ObjectRow> data{{{"ID", kind.base}, {nameField, "原始对象"}, {"HP", "100"},
                 {"scale", "1"}, {"race", "human"}, {"special", "0"}, {"abilList", "A001"},
                 {"code", kind.base}, {"DataA1", "10"}, {"DataA2", "20"}, {"DataB1", "1"}, {"DataB2", "2"}}};
-            std::vector<ObjectRow> metadata{{{"ID", kind.nameField}, {"field", "Name"}, {"slk", "Profile"},
+            std::vector<ObjectRow> metadata{{{"ID", kind.nameField}, {"field", nameField}, {"slk", "Profile"},
                 {"index", "0"}, {"type", "string"}, {"displayName", "名称"}}};
+            if (kind.type == ObjectType::Upgrade) metadata.front()["repeat"] = "1";
             if (kind.type == ObjectType::Unit) {
                 metadata.push_back({{"ID", "uhpm"}, {"field", "HP"}, {"slk", "UnitBalance"}, {"type", "int"},
                     {"displayName", "生命上限"}, {"minVal", "1"}, {"maxVal", "1000"}});
@@ -108,7 +111,7 @@ struct ObjectCommandsFixture {
             }
             files[prefix + ".slk"] = ObjectTable(data);
             files[prefix + ".meta"] = ObjectTable(metadata);
-            files[prefix + ".txt"] = "[" + std::string(kind.base) + "]\nName=\"原始对象\"\n"
+            files[prefix + ".txt"] = "[" + std::string(kind.base) + "]\n" + nameField + "=\"原始对象\"\n"
                 + (modeled ? "file=Base\\Model.mdl\n" : "")
                 + (kind.type == ObjectType::Ability ? "Buttonpos=2,1\nUnButtonpos=3,1\n" : "");
             catalogOptions.sources.push_back({kind.type, {prefix + ".slk"}, {prefix + ".txt"}});

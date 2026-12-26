@@ -106,7 +106,7 @@ struct CrashingButton {
     const std::optional<std::string>& newId, const std::optional<std::string>& name);
 
 // 一次新建多个同类对象：只复制一次文档，最后整体校验回读一次。
-// 自动 id 按基础对象首字母依次取第一个空位，与逐个新建得到的 id 相同。
+// 自动 id 依次取第一个空位（首字母见 NewObjectRules.h），与逐个新建得到的 id 相同。
 inline constexpr std::size_t kMaxObjectCreationBatch = 4096;
 struct ObjectCreationRequest {
     std::string baseId;
