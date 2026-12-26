@@ -449,7 +449,6 @@ private:
     void SaveEditorProjectAs();
     void OpenEditorProject();
     void CheckGameBuild();
-    void ShowCapabilities();
     void LoadMapData();
     void ShowMapData();
     void ScheduleRecovery();

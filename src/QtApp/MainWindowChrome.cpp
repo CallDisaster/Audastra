@@ -351,8 +351,6 @@ void MainWindow::BuildHeader() {
         this, &MainWindow::ClearLuaMapTarget)), tr("地图"));
     RegisterCommandAction("project.validate", mapItems.Command("project.validate",
         mapItems.New(tr("验证工作区"), this, &MainWindow::ValidateWorkspace)), tr("检查"));
-    RegisterCommandAction("project.capabilities", mapItems.Command("project.capabilities",
-        mapItems.New(tr("功能状态"), this, &MainWindow::ShowCapabilities)), tr("检查"));
     mapItems.Fill();
     auto* map = MenuAction(this, "lucide/map", tr("地图"));
     map->setMenu(mapMenu);

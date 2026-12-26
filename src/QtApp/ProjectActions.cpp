@@ -17,7 +17,6 @@
 #include "Commands/MapDataCommands.h"
 #include "TriggerModels.h"
 #include "Icons/IconProvider.h"
-#include "War3MapCore/CapabilityRegistry.h"
 #include "War3MapCore/EditorSession.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/MapArchiveSession.h"
@@ -36,14 +35,11 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDateTime>
-#include <QDialog>
-#include <QDialogButtonBox>
 #include <QDir>
 #include <QDockWidget>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QHeaderView>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -52,15 +48,12 @@
 #include <QPointer>
 #include <QScopeGuard>
 #include <QSignalBlocker>
-#include <QPushButton>
 #include <QStandardPaths>
 #include <QStatusBar>
-#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QThread>
 #include <QUndoStack>
-#include <QVBoxLayout>
 #include <algorithm>
 #include <array>
 #include <stdexcept>
@@ -558,23 +551,4 @@ void MainWindow::CheckGameBuild() {
     }
     if (auto* dock = findChild<QDockWidget*>("diagnosticsDock")) dock->show();
     statusBar()->showMessage(tr("构建未产出地图"), 8000);
-}
-void MainWindow::ShowCapabilities() {
-    QDialog dialog(this);
-    dialog.setWindowTitle(tr("功能状态")); dialog.resize(1020, 520);
-    auto* layout = new QVBoxLayout(&dialog);
-    auto* table = new QTableWidget(static_cast<int>(CapabilityRegistry::Modules().size()), 8);
-    table->setHorizontalHeaderLabels({tr("模块"), tr("读取"), tr("编辑"), tr("往返"), tr("编译"), tr("原版验收"), tr("运行验收"), tr("待完成")});
-    table->setEditTriggers(QAbstractItemView::NoEditTriggers); table->verticalHeader()->hide();
-    const auto state = [](CapabilityLevel level) { return level == CapabilityLevel::Supported ? QObject::tr("已支持") : level == CapabilityLevel::Partial ? QObject::tr("部分") : QObject::tr("未接通"); };
-    int row = 0;
-    for (const auto& module : CapabilityRegistry::Modules()) {
-        const QStringList values{ProjectText(module.name), state(module.read), state(module.edit), state(module.roundtrip), state(module.compile), tr("未验收"), tr("未验收"), ProjectText(module.remaining)};
-        for (int col = 0; col < values.size(); ++col) table->setItem(row, col, new QTableWidgetItem(values[col]));
-        ++row;
-    }
-    table->resizeColumnsToContents(); table->horizontalHeader()->setStretchLastSection(true); layout->addWidget(table);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
-    buttons->button(QDialogButtonBox::Close)->setText(tr("关闭"));
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject); layout->addWidget(buttons); dialog.exec();
 }

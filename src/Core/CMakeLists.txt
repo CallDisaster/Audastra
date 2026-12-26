@@ -7,7 +7,6 @@ configure_file(
 add_library(War3MapCore STATIC
     ApplicationPaths.cpp
     Campaign/CampaignInfo.cpp
-    CapabilityRegistry.cpp
     PluginEntries.cpp
     OfficialNativeParts.cpp
     MapArchiveInPlace.cpp
