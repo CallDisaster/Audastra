@@ -57,7 +57,7 @@ Result<std::vector<std::byte>> BuildLuaObjectSnapshot(const LuaObjectSnapshotSou
                     base = *record->parentRawcode;
                 }
                 const auto* parent = sources.standard->Find(type, base);
-                if (!parent) throw std::runtime_error("只读物编缺少标准父对象：" + base);
+                if (!parent) continue; // 照本游戏没有的编号做的：游戏里也没有这个物体
                 const auto fieldContext = FieldContextOf({type, id}, *parent);
                 std::map<std::string, std::string> values;
                 for (const auto& [key, value] : parent->fields) {

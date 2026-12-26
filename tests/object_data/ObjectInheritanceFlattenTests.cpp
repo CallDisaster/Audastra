@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -156,6 +157,37 @@ void TestFailuresAreTransactional(const StandardObjectCatalog& catalog) {
         "existing native custom parent is not silently reparented or partially changed");
 }
 
+// 图里有一个单位照本游戏没有的编号做（别的版本做的图、写错的编号）：它原样留着，不挡着别的单位存，它自己也能改和复制。
+void TestUnknownBaseBlocksNothing(const StandardObjectCatalog& catalog) {
+    constexpr ObjectType type = ObjectType::Unit;
+    auto built = NativeObjectDocument::CreateEmpty(type);
+    Check(built.value && built.value->AddCustomObject("P001", "ZZZZ").Succeeded()
+        && built.value->AddModification({type, "P001"}, {"S001"}, NativeValueType::String, std::string("Kept")).Succeeded()
+        && built.value->AddCustomObject("C001", "hfoo").Succeeded(), "map with an unknown base created");
+    const auto stored = built.value ? NativeObjectCodec(type).Serialize(*built.value).value : std::nullopt;
+    if (!stored) return;
+    const auto save = [&](std::string_view text, bool copy) {
+        auto map = ParseNative(type, *stored);
+        auto lni = ParseLni(type, text);
+        Check(map && lni && (!copy || lni->CloneCustomObject({type, "P001"}, "P002").Succeeded()), "unknown-base edit prepared");
+        const Status saved = ApplyLniChangesToNative(*map, *lni, nullptr, &catalog);
+        return std::pair{std::move(map), saved};
+    };
+    const std::string edited = "[P001]\n_parent = \"ZZZZ\"\nS001 = \"Kept\"\n[C001]\n_parent = \"hfoo\"\nI001 = 5\n";
+    const auto [other, otherSaved] = save(edited, false);
+    const auto* kept = other->FindObject({type, "P001"});
+    Check(otherSaved.Succeeded() && other->FindObject({type, "C001"})->modifications.size() == 1
+        && kept && kept->parentRawcode == "ZZZZ" && kept->modifications.size() == 1, "another unit's edit is saved and the odd one stays as it was");
+    const auto [own, ownSaved] = save("[P001]\n_parent = \"ZZZZ\"\nS001 = \"Changed\"\n[C001]\n_parent = \"hfoo\"\n", false);
+    Check(ownSaved.Succeeded() && own->FindObject({type, "P001"})->modifications.front().value == Value{std::string("Changed")}, "its own field can be edited");
+    const auto [copied, copySaved] = save(edited, true);
+    const auto* copy = copied->FindObject({type, "P002"});
+    Check(copySaved.Succeeded() && copy && copy->parentRawcode == "ZZZZ" && copy->modifications.size() == 1, "it can be copied");
+    const auto [fresh, freshSaved] = save(edited + "[N001]\n_parent = \"YYYY\"\n", false);
+    Check(!freshSaved.Succeeded() && HasCode(freshSaved, "lni-parent-base-missing") && NativeObjectCodec(type).Serialize(*fresh).value == stored,
+        "a base the map never used is still refused");
+}
+
 void TestInheritedChangeUpdatesSavedChild(const StandardObjectCatalog& catalog) {
     constexpr ObjectType type = ObjectType::Unit;
     auto lni = ParseLni(type,
@@ -196,6 +228,7 @@ int main() {
     const StandardObjectCatalog catalog = SyntheticCatalog();
     TestNestedChainAcrossSevenTypes(catalog);
     TestFailuresAreTransactional(catalog);
+    TestUnknownBaseBlocksNothing(catalog);
     TestInheritedChangeUpdatesSavedChild(catalog);
     return failures == 0 ? 0 : 1;
 }

@@ -118,6 +118,12 @@ void TestHLuaObjectMapping() {
          "assert(data.ability.K000.Tip2==[=[quote \"two\"]=]) ?>";
     check.preprocessed=chunk;
     Good(Script::RunLuaTemplate(check));
+    // 照本游戏没有的编号做的单位：游戏里没有它，资料里也不写，别的照常。
+    auto foreign = *edited.value;
+    Need(foreign.AddObject("z000", "zzzz").Succeeded(), "unit with an unknown base");
+    snapshot.documents[static_cast<unsigned>(ObjectType::Unit)] = &foreign;
+    auto without = Services::BuildLuaObjectSnapshot(snapshot); Good(without);
+    Need(*without.value == *frozen.value, "an unknown base leaves the other objects alone");
     auto blank=ParseF6ObjectIni(ObjectType::Unit,"[v001]\n_parent=\"hfoo\"\nscale=\"\"\n", "blank.ini"); Good(blank);
     auto zero=ApplyHslkObjects(ObjectType::Unit,empty(ObjectType::Unit),*blank.value,*schema.value,*standard.value); Good(zero);
     Need(std::get<float>(zero.value->Objects().front().modifications.front().value)==0.0f,"explicit empty LNI numeric is zero");

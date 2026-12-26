@@ -156,6 +156,7 @@ void AlignLevelPlaceholders(
 
 // 只生成 native 写出视图。LNI 文档仍保留用户的多层父链，以供工程编辑和撤销。
 [[nodiscard]] Result<std::vector<ObjectRecord>> FlattenCustomParents(
+    const NativeObjectDocument& nativeDocument,
     const std::vector<ObjectRecord>& source,
     const StandardObjectCatalog* catalog,
     const ObjectFieldSchema* schema) {
@@ -169,6 +170,13 @@ void AlignLevelPlaceholders(
                 "物编文档中有重复对象 ID，无法确定继承父对象: " + source[index].key.rawcode);
         }
     }
+
+    // 地图文件里已经有物体照它做的编号：这个版本的游戏没有它（别的版本做的图、写错的编号）也原样留着，
+    // 不能因为一个这样的物体，同类的别的修改都存不了。
+    std::unordered_set<std::string> usedByMap;
+    for (const auto& record : nativeDocument.Objects()) if (record.parentRawcode) usedByMap.insert(*record.parentRawcode);
+    for (const auto& record : nativeDocument.Objects()) if (record.parentRawcode) usedByMap.erase(record.key.rawcode); // 图里自己的物体不算
+    const auto isBase = [&](const std::string& id) { return catalog->Find(nativeDocument.Type(), id) || usedByMap.contains(id); };
 
     Records flattened = source;
     for (std::size_t index = 0; index < source.size(); ++index) {
@@ -185,7 +193,7 @@ void AlignLevelPlaceholders(
         const auto directParent = byId.find(*child.parentRawcode);
         if (directParent == byId.end() || !source[directParent->second].parentRawcode) {
             // 单层对象维持既有编码；有目录时仍须确认父级确实是原版对象。
-            if (catalog && !catalog->Find(child.key.type, *child.parentRawcode)) {
+            if (catalog && !isBase(*child.parentRawcode)) {
                 return Result<Records>::Failure("ObjectData.Import", "lni-parent-base-missing",
                     "对象 " + child.key.rawcode + " 的父 ID 不在原版目录: " + *child.parentRawcode);
             }
@@ -219,7 +227,7 @@ void AlignLevelPlaceholders(
                 current = &source[next->second];
                 continue;
             }
-            if (catalog->Find(child.key.type, nextId) == nullptr) {
+            if (!isBase(nextId)) {
                 return Result<Records>::Failure("ObjectData.Import", "lni-parent-base-missing",
                     "对象 " + child.key.rawcode + " 的自定义父链缺少原版终点: " + nextId);
             }
@@ -721,7 +729,7 @@ Status StagePendingNativeCloneSources(
     }
     if (pendingRoots.empty()) { nativeDocument = std::move(candidate); return Status::Ok(); }
     const std::vector<ObjectRecord> editable(lniDocument.Objects().begin(), lniDocument.Objects().end());
-    auto flattened = FlattenCustomParents(editable, standardCatalog, schema);
+    auto flattened = FlattenCustomParents(candidate, editable, standardCatalog, schema);
     if (!flattened.Succeeded() || !flattened.value) {
         Status failed; failed.diagnostics = std::move(flattened.diagnostics); return failed;
     }
@@ -756,7 +764,7 @@ Status ApplyLniChangesToNative(
     AlignLevelPlaceholders(nativeDocument, sourceObjects);
     // v1 不展平父链或补继承字段，否则值编辑会暗中改变源结构。
     auto flattened = nativeDocument.Supports(NativeObjectOperation::EditStructure)
-        ? FlattenCustomParents(sourceObjects, standardCatalog, schema)
+        ? FlattenCustomParents(nativeDocument, sourceObjects, standardCatalog, schema)
         : Result<std::vector<ObjectRecord>>::Success(sourceObjects);
     if (!flattened.Succeeded() || !flattened.value) {
         Status failed;
