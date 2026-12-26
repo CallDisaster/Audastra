@@ -169,7 +169,7 @@ std::string Category(const StandardObjectEntry& entry) {
     switch (entry.key.type) {
     case ObjectType::Unit:
         if (Get(fields, "isbldg") == "1" || Get(fields, "isbld") == "1") return "building";
-        if (!entry.key.rawcode.empty() && entry.key.rawcode.front() >= 'A' && entry.key.rawcode.front() <= 'Z') return "hero";
+        if (IsHeroId(entry.key.rawcode)) return "hero";
         return "unit";
     case ObjectType::Ability:
         if (Get(fields, "item") == "1") return "item";

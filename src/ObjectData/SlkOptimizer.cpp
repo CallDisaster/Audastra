@@ -228,7 +228,7 @@ ObjectFieldContext ContextOf(ObjectType type, const std::string& rawcode, const 
                 context.baseCode = DecodeToken(cell->second);
     }
     if (type == ObjectType::Unit) {
-        context.hero = !rawcode.empty() && rawcode.front() >= 'A' && rawcode.front() <= 'Z';
+        context.hero = IsHeroId(rawcode);
         const auto& table = family.tables.front().second;
         const auto row = table.rows.find(std::string(parent));
         const auto column = table.columns.find("isbldg");

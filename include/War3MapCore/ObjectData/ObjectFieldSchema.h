@@ -65,6 +65,12 @@ struct ObjectFieldContext {
     std::optional<bool> creep;
 };
 
+struct StandardObjectEntry;
+// 一个对象按哪种挑字段定义；records 是它在地图里的记录，从自己到远父。
+// 改过种类的（建筑改成单位、照英雄做却用了小写编号）两种字段都可能写着值，都认；没改过才按种类筛。
+[[nodiscard]] ObjectFieldContext FieldContextOf(const ObjectKey& object, const StandardObjectEntry& base,
+    std::span<const ObjectRecord* const> records = {});
+
 struct ObjectFieldMatch {
     const ObjectFieldDefinition* definition = nullptr;
     ModificationKey modification;

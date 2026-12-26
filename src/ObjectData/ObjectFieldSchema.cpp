@@ -2,6 +2,7 @@
 
 #include "War3MapCore/Game/WorldEditStrings.h"
 #include "War3MapCore/Game/GameDataSource.h"
+#include "War3MapCore/ObjectData/StandardObjectCatalog.h"
 #include "War3MapCore/Text/TextUtil.h"
 
 #include <algorithm>
@@ -322,6 +323,29 @@ Result<ObjectFieldSchema> ObjectFieldSchema::Load(const FileReader& reader, cons
     auto result = Result<ObjectFieldSchema>::Success(std::move(schema));
     result.diagnostics = std::move(diagnostics);
     return result;
+}
+
+ObjectFieldContext FieldContextOf(const ObjectKey& object, const StandardObjectEntry& base, std::span<const ObjectRecord* const> records) {
+    const auto flag = [&base](std::string_view field) {
+        const auto value = base.Field(field);
+        return value == "1" || value == "0" ? std::optional(value == "1") : std::nullopt;
+    };
+    ObjectFieldContext context;
+    context.rawcode = base.key.rawcode;
+    context.baseCode = std::string(base.Field("code"));
+    context.hero = flag("hero");
+    context.building = flag("isbldg");
+    context.item = object.type == ObjectType::Item;
+    context.creep = flag("creep");
+    if (object.type != ObjectType::Unit) return context;
+    context.hero = base.category == "hero" && IsHeroId(object.rawcode);
+    context.building = base.category == "building";
+    for (const auto* record : records) for (const auto& modification : record->modifications) {
+        if (const auto id = War3Map::Text::LowerAscii(modification.key.fieldId); id != "ubdg" && id != "isbldg") continue;
+        if (const auto* now = std::get_if<std::int32_t>(&modification.value); now && *now == 0) context.building = false;
+        return context;
+    }
+    return context;
 }
 
 const ObjectFieldDefinition* ObjectFieldSchema::FindNative(ObjectType type, std::string_view fieldId) const {

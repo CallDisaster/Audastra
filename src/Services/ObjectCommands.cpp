@@ -99,15 +99,7 @@ Result<Chain> Inheritance(const ObjectCommandContext& context, const std::string
         result.base = context.standard->Find(context.type, current);
         if (!result.base)
             return Fail<Chain>("OBJECT_BASE_UNAVAILABLE", "对象或其标准父对象不存在：" + current);
-        result.field.rawcode = result.base->key.rawcode;
-        result.field.baseCode = std::string(result.base->Field("code"));
-        result.field.item = context.type == ObjectType::Item;
-        if (context.type == ObjectType::Unit) {
-            result.field.hero = result.base->category == "hero";
-            result.field.building = result.base->category == "building";
-        }
-        const auto creep = result.base->Field("creep");
-        if (creep == "0" || creep == "1") result.field.creep = creep == "1";
+        result.field = FieldContextOf({context.type, id}, *result.base, result.records);
         return Result<Chain>::Success(std::move(result));
     }
     return Fail<Chain>("OBJECT_PARENT_BUDGET", "对象父链超过 128 层，未修改。");

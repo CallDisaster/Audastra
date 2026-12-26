@@ -101,7 +101,7 @@ QStringList Classify(ObjectType type, const std::string& rawcode, const Classifi
         QString kind = Tr("单位");
         if (Flag(get("special", "uspe"))) kind = Tr("特殊");
         else if (Flag(get("isbldg", "ubdg"))) kind = Tr("建筑");
-        else if (!rawcode.empty() && std::isupper(static_cast<unsigned char>(rawcode.front()))) kind = Tr("英雄");
+        else if (ObjectData::IsHeroId(rawcode)) kind = Tr("英雄");
         return {race, melee, kind};
     }
     case ObjectType::Ability:

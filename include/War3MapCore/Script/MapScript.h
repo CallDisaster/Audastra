@@ -52,8 +52,6 @@ struct ObjectQueries {
     std::function<bool(std::string_view rawcode)> isItem;
     // 单位是否为建筑（进入 CreateBuildingsForPlayer）；默认否。
     std::function<bool(std::string_view rawcode)> isBuilding;
-    // 单位是否为英雄；默认：rawcode 首字母为大写字母。
-    std::function<bool(std::string_view rawcode)> isHero;
     // 技能信息：是否存在、是否英雄技能、是否可自动施法及开 / 关命令串。
     // 未提供时：技能都存在且按英雄技能处理，仅对标记了自动施法的技能写空命令串。
     struct AbilityInfo {

@@ -115,6 +115,11 @@ struct ObjectRecord {
     std::size_t sectionLine = 0;
 };
 
+// 单位是不是英雄：游戏（IsHeroUnitId）和世界编辑器都只看它自己编号的第一个字母是不是大写，和照谁做的无关。
+[[nodiscard]] constexpr bool IsHeroId(std::string_view rawcode) noexcept {
+    return !rawcode.empty() && rawcode.front() >= 'A' && rawcode.front() <= 'Z';
+}
+
 // 记录是不是“原版对象在本图的修改”（没有父对象或父对象是自己）。
 // 自定义对象沿父链遇到这种记录时不继承它的修改：游戏与原版编辑器都以原版未修改数据为底，
 // 再叠加自定义对象自己的修改。

@@ -139,9 +139,6 @@ struct Fixture {
         inputs.queries.isBuilding = [this](std::string_view id) {
             ++calls["building:" + std::string(id)]; return id == "hbar" || id == "hbld" || id == "nbld";
         };
-        inputs.queries.isHero = [this](std::string_view id) {
-            ++calls["hero:" + std::string(id)]; return id == "Hpal";
-        };
         inputs.queries.unitTeamColor = [this](std::string_view id) {
             ++calls["color:" + std::string(id)]; return id == "hbar" ? 3 : -1;
         };
@@ -207,7 +204,7 @@ void OwnedFactsAndDeterministicOrder() {
         MapInitStage::Upgrades, MapInitStage::TechTree, MapInitStage::Destructables, MapInitStage::Items, MapInitStage::Units,
         MapInitStage::Blizzard, MapInitStage::Globals, MapInitStage::CustomTriggers, MapInitStage::InitializationTriggers}),
         "main honors actual initialization stage order");
-    Require(fixture.calls["item:hfoo"] == 1 && fixture.calls["building:hfoo"] == 1 && fixture.calls["hero:hfoo"] == 1
+    Require(fixture.calls["item:hfoo"] == 1 && fixture.calls["building:hfoo"] == 1
         && fixture.calls["color:hfoo"] == 1 && fixture.calls["ability:A001"] == 1, "query each effective key once");
     Require(fixture.calls["label:Sound\\Bell.wav"] == 1 && fixture.calls["duration:Sound\\Bell.wav"] == 1,
         "same path sound facts captured once");

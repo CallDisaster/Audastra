@@ -235,11 +235,6 @@ bool MapContext::IsBuilding(std::string_view rawcode) const {
     return in.queries.isBuilding ? in.queries.isBuilding(rawcode) : false;
 }
 
-bool MapContext::IsHero(std::string_view rawcode) const {
-    if (in.queries.isHero) return in.queries.isHero(rawcode);
-    return !rawcode.empty() && rawcode.front() >= 'A' && rawcode.front() <= 'Z';
-}
-
 std::string MapContext::PlacedVariable(std::string_view prefix, const MapData::UnitPlacement& unit) const {
     const auto kind = prefix == "gg_unit_" ? "unit" : prefix == "gg_item_" ? "item" : "";
     auto symbol = MapData::GeneratedObjectSymbol(kind, unit.rawcode, unit.creationId);

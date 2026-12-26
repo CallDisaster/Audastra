@@ -1,4 +1,5 @@
 #include "War3MapCore/Script/ScriptQueries.h"
+#include "War3MapCore/Script/MapInitializationPlan.h"
 #include "../src/ScriptBuild/MapRandomInitialization.h"
 #include "../src/ScriptBuild/MapSections.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
@@ -63,6 +64,23 @@ void FactsArePositiveAndOwnTheirRecords() {
     source.items.clear(); source.units = {Child("U102", "u001")}; Override(source.units.front(), "utco", std::string("unknown"));
     Require(!BuildObjectQueries(source).placement("U102"), "unknown color does not silently become zero");
     source.standard = nullptr; Require(!BuildObjectQueries(source).placement("U102"), "no standard source is not positive evidence");
+}
+// Lua 保存目标：正式用的那套查询就够摆了单位的地图生成初始化。
+void PlacedUnitsPlanWithTheRealQueries() {
+    const auto catalog = Catalog(); ObjectQuerySources source; source.standard = &catalog;
+    source.units = {Child("H100", "u001"), Child("u100", "u001")};
+    MapData::MapSettings settings; settings.formatVersion = 25; settings.tileset = 'L'; settings.custom.emplace();
+    MapData::UnitPlacements units;
+    for (const auto* id : {"H100", "u100", "b001", "i001"}) {
+        MapData::UnitPlacement unit; unit.rawcode = id; unit.creationId = static_cast<std::int32_t>(units.units.size());
+        unit.scale = {1, 1, 1};
+        units.units.push_back(std::move(unit));
+    }
+    MapScriptInputs inputs; inputs.settings = &settings; inputs.units = &units; inputs.queries = BuildObjectQueries(source);
+    const auto plan = BuildMapInitializationPlan(inputs);
+    Require(plan.Succeeded() && plan.value->units.size() == 4, plan.diagnostics.empty() ? "plan" : plan.diagnostics.front().message.c_str());
+    Require(plan.value->units[0].hero && !plan.value->units[1].hero, "the first letter makes the hero");
+    Require(plan.value->units[2].building && plan.value->units[3].item, "building and item");
 }
 MapData::SettingsRawcode Raw(std::string_view value) {
     MapData::SettingsRawcode result{}; Require(value.size() == 4, "raw fixture size");
@@ -253,6 +271,6 @@ void AnyLevelPlacementMatchesOriginalEditor() {
 }
 }
 int main() {
-    try { FactsArePositiveAndOwnTheirRecords(); RandomPlanKeepsCorrelatedColumnsAndReferences(); CustomListPlacementMatchesOriginalEditor(); AnyLevelPlacementMatchesOriginalEditor(); std::cout << "Random initialization source facts passed\n"; return 0; }
+    try { FactsArePositiveAndOwnTheirRecords(); PlacedUnitsPlanWithTheRealQueries(); RandomPlanKeepsCorrelatedColumnsAndReferences(); CustomListPlacementMatchesOriginalEditor(); AnyLevelPlacementMatchesOriginalEditor(); std::cout << "Random initialization source facts passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

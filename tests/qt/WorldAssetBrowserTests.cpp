@@ -830,21 +830,22 @@ void WorldAssetBrowserTests::EffectiveClassificationsFollowStandardParentAndMapO
     QVERIFY(parsed.Succeeded());
     project.objectDocuments_[0].reset(dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.release()));
     QVERIFY(project.objectDocuments_[0]);
-    const auto hero = QtApp::ResolveObjectViewClassification(project, {ObjectData::ObjectType::Unit, "u001"});
-    QVERIFY(hero.issue.isEmpty()); QCOMPARE(hero.hero, std::optional<bool>{true});
-    QCOMPARE(hero.folders, QStringList({"人族", "对战", "英雄"}));
-    const auto soldier = QtApp::ResolveObjectViewClassification(project, {ObjectData::ObjectType::Unit, "U002"});
-    QCOMPARE(soldier.hero, std::optional<bool>{false}); QCOMPARE(soldier.folders, QStringList({"人族", "对战", "单位"}));
+    // 是不是英雄看它自己的编号，和照谁做的无关：游戏和世界编辑器都这样。
+    const auto soldier = QtApp::ResolveObjectViewClassification(project, {ObjectData::ObjectType::Unit, "u001"});
+    QVERIFY(soldier.issue.isEmpty()); QCOMPARE(soldier.hero, std::optional<bool>{false});
+    QCOMPARE(soldier.folders, QStringList({"人族", "对战", "单位"}));
+    const auto hero = QtApp::ResolveObjectViewClassification(project, {ObjectData::ObjectType::Unit, "U002"});
+    QCOMPARE(hero.hero, std::optional<bool>{true}); QCOMPARE(hero.folders, QStringList({"人族", "对战", "英雄"}));
     const auto overridden = QtApp::ResolveObjectViewClassification(project, {ObjectData::ObjectType::Unit, "U003"});
-    QCOMPARE(overridden.folders, QStringList({"兽族", "战役", "单位"}));
+    QCOMPARE(overridden.folders, QStringList({"兽族", "战役", "英雄"}));
     QtApp::ObjectViewQuery query; query.kind = "unit"; query.source = QtApp::ObjectViewSource::Map;
     query.group = "兽族"; query.catalogSet = "战役";
     const auto page = QtApp::QueryObjectViewEntries(project, query);
     QVERIFY(!page.partial); QCOMPARE(page.rows.size(), 1); QCOMPARE(page.rows.front().entry.id, QString("U003"));
     QVERIFY(page.rows.front().customObject); QCOMPARE(page.rows.front().entry.race, QString("orc"));
-    query.group.clear(); query.catalogSet.clear(); query.catalogCategory = "英雄";
-    const auto heroes = QtApp::QueryObjectViewEntries(project, query);
-    QCOMPARE(heroes.rows.size(), 1); QCOMPARE(heroes.rows.front().entry.id, QString("u001"));
+    query.group.clear(); query.catalogSet.clear(); query.catalogCategory = "单位";
+    const auto soldiers = QtApp::QueryObjectViewEntries(project, query);
+    QCOMPARE(soldiers.rows.size(), 1); QCOMPARE(soldiers.rows.front().entry.id, QString("u001"));
 }
 void WorldAssetBrowserTests::DragIdentityIsBoundedAndDecimal() {
     QJsonObject request{{"schema", "forge-world-asset-v1"}, {"mapKey", "map-A"}, {"generation", "18446744073709551615"},
@@ -868,13 +869,17 @@ void WorldAssetBrowserTests::BrowserUsesPlacementSignalAndRejectsStaleContext() 
         QCOMPARE(entry.id, QString("hfoo")); QCOMPARE(binding.revision, std::uint64_t(7)); ++placements;
     });
     browser.show(); QApplication::processEvents(); auto* rows = browser.findChild<QListWidget*>("worldAssetRows"); QVERIFY(rows);
-    QTRY_COMPARE(rows->count(), 4); // U001 按原版父对象 hfoo 分类：三个单位与一个分类标题。
+    QTRY_COMPARE(rows->count(), 5); // 两个单位；U001 编号大写开头，照步兵做的也归英雄；各有一个分类标题。
     QVERIFY(!(rows->item(0)->flags() & Qt::ItemIsSelectable));
     QCOMPARE(rows->item(0)->text(), QString("单位"));
-    QStringList ids;
-    for (int i = 1; i < rows->count(); ++i) ids << rows->item(i)->data(Qt::UserRole).toString();
+    QStringList ids, headings;
+    for (int i = 0; i < rows->count(); ++i) {
+        if (rows->item(i)->flags() & Qt::ItemIsSelectable) ids << rows->item(i)->data(Qt::UserRole).toString();
+        else headings << rows->item(i)->text();
+    }
     ids.sort(); // 此处核对完整身份集合；显示顺序由本地化名称排序决定。
     QCOMPARE(ids, QStringList({"U001", "hfoo", "hpea"}));
+    QCOMPARE(headings, QStringList({"单位", "英雄"}));
     QCOMPARE(rows->item(1)->data(Qt::UserRole).toString(), QString("hfoo"));
     const auto point = rows->visualItemRect(rows->item(1)).center(); QTest::mouseClick(rows->viewport(), Qt::LeftButton, Qt::NoModifier, point);
     QCOMPARE(placements, 1); current = false; QTest::mouseClick(rows->viewport(), Qt::LeftButton, Qt::NoModifier, point); QCOMPARE(placements, 1);
@@ -914,7 +919,7 @@ void WorldAssetBrowserTests::ObservedPlacementsRebindWithoutReloadButCatalogChan
     QtProject::EditorProject project; QVERIFY(InstallObjects(project));
     std::string lni = "[hfoo]\nunam=\"TRIGSTR_1\"\n";
     for (int i = 1; i <= 64; ++i)
-        lni += "[" + QString("U%1").arg(i, 3, 16, QLatin1Char('0')).toUpper().toStdString() + "]\n_parent=\"hfoo\"\nunam=\"TRIGSTR_1\"\n";
+        lni += "[" + QString("u%1").arg(i, 3, 16, QLatin1Char('0')).toStdString() + "]\n_parent=\"hfoo\"\nunam=\"TRIGSTR_1\"\n";
     auto parsed = ObjectData::LniObjectCodec(ObjectData::ObjectType::Unit).Parse(std::as_bytes(std::span(lni.data(), lni.size())));
     QVERIFY(parsed.Succeeded());
     project.objectDocuments_[0].reset(dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.release()));
@@ -945,7 +950,7 @@ void WorldAssetBrowserTests::ObservedPlacementsRebindWithoutReloadButCatalogChan
     auto* rows = browser.findChild<QListWidget*>("worldAssetRows"); QVERIFY(rows);
     const auto find = [&]() -> QListWidgetItem* {
         for (int i = 0; i < rows->count(); ++i)
-            if (rows->item(i)->data(Qt::UserRole).toString() == "U020") return rows->item(i);
+            if (rows->item(i)->data(Qt::UserRole).toString() == "u020") return rows->item(i);
         return nullptr;
     };
     QTRY_COMPARE(rows->count(), 67); QTRY_VERIFY(rows->verticalScrollBar()->maximum() > 0);
@@ -973,7 +978,7 @@ void WorldAssetBrowserTests::ObservedPlacementsRebindWithoutReloadButCatalogChan
     QCOMPARE(find(), retained); QCOMPARE(retained->data(markerRole).toString(), QString("retained"));
     int requests = 0; WorldAssetBinding received;
     connect(&browser, &WorldAssetBrowser::PlacementRequested, this, [&](const QtApp::ObjectViewEntry& entry, const WorldAssetBinding& binding) {
-        QCOMPARE(entry.id, QString("U020")); received = binding; ++requests;
+        QCOMPARE(entry.id, QString("u020")); received = binding; ++requests;
     });
     rows->scrollToItem(retained); QTRY_VERIFY(rows->viewport()->rect().contains(rows->visualItemRect(retained).center()));
     QTest::mouseClick(rows->viewport(), Qt::LeftButton, Qt::NoModifier, rows->visualItemRect(retained).center());
@@ -982,7 +987,7 @@ void WorldAssetBrowserTests::ObservedPlacementsRebindWithoutReloadButCatalogChan
     QVERIFY(project.mapEdits_->EditStrings(strings).Succeeded()); QVERIFY(project.ObserveEditState("fixture WTS edit")); rebind();
     QTRY_VERIFY(find() && find()->text() == "Strings updated"); QVERIFY(!find()->data(markerRole).isValid());
     find()->setData(markerRole, "before object edit");
-    QVERIFY(project.objectDocuments_[0]->SetModification({ObjectData::ObjectType::Unit, "U020"}, {"unam"}, std::string("Object updated")).Succeeded());
+    QVERIFY(project.objectDocuments_[0]->SetModification({ObjectData::ObjectType::Unit, "u020"}, {"unam"}, std::string("Object updated")).Succeeded());
     QVERIFY(project.ObserveEditState("fixture object edit")); rebind();
     QTRY_VERIFY(find() && find()->text() == "Object updated"); QVERIFY(!find()->data(markerRole).isValid());
     find()->setData(markerRole, "before unobserved edit");

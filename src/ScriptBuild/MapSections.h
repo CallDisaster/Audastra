@@ -29,7 +29,6 @@ struct MapContext {
     [[nodiscard]] std::string RegionByCreation(std::int32_t creationNumber) const;
     [[nodiscard]] bool IsItem(std::string_view rawcode) const;
     [[nodiscard]] bool IsBuilding(std::string_view rawcode) const;
-    [[nodiscard]] bool IsHero(std::string_view rawcode) const;
     [[nodiscard]] std::string PlacedVariable(std::string_view prefix, const MapData::UnitPlacement& unit) const;
     [[nodiscard]] std::string DoodadVariable(const MapData::DoodadPlacement& doodad) const;
     void Warn(std::string code, std::string message) const;

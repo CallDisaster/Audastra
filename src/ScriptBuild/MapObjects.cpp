@@ -2,6 +2,7 @@
 
 #include "ScriptNames.h"
 #include "SoundSettings.h"
+#include "War3MapCore/ObjectData/ObjectTypes.h"
 
 #include <algorithm>
 #include <cmath>
@@ -395,7 +396,7 @@ void WriteUnit(MapContext& context, const MapData::UnitPlacement& unit, std::siz
     } else if (unit.rawcode == "ngol" || unit.rawcode == "ugol") {
         out.Line("call SetResourceAmount( " + v + ", " + std::to_string(unit.gold) + " )");
     }
-    const bool hero = dynamic || context.IsHero(unit.rawcode);
+    const bool hero = dynamic || ObjectData::IsHeroId(unit.rawcode);
     const bool heroFields = unit.heroLevel > 1 || unit.heroStrength > 0 || unit.heroAgility > 0 || unit.heroIntelligence > 0;
     if (dynamic && heroFields) { out.Line("if (IsUnitType( " + v + ", UNIT_TYPE_HERO )) then"); out.Begin(); }
     if (hero && unit.heroLevel > 1) out.Line("call SetHeroLevel( " + v + ", " + std::to_string(unit.heroLevel) + ", false )");

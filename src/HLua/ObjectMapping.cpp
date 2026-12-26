@@ -185,11 +185,7 @@ Result<ObjectData::LniObjectDocument> ApplyHslkObjectsImpl(ObjectType type, cons
         if (!writable.Succeeded()) return {std::nullopt, std::move(writable.diagnostics)};
         auto added = original ? output.AddOriginalObject(object.id) : output.AddObject(object.id, object.parent);
         if (!added.Succeeded()) return {std::nullopt, std::move(added.diagnostics)};
-        ObjectFieldContext context;
-        context.rawcode = parent->key.rawcode; context.baseCode = std::string(parent->Field("code"));
-        context.item = type == ObjectType::Item;
-        if (type == ObjectType::Unit) { context.hero = parent->category == "hero"; context.building = parent->category == "building"; }
-        if (parent->Field("creep") == "0" || parent->Field("creep") == "1") context.creep = parent->Field("creep") == "1";
+        const auto context = FieldContextOf({type, object.id}, *parent);
         std::set<std::string> addresses;
         std::vector<std::pair<const HslkField*, std::vector<const ObjectFieldDefinition*>>> pending;
         for (const auto& field : object.fields) {

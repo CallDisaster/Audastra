@@ -18,16 +18,6 @@ std::string FieldAddress(const ModificationKey& key) {
     for (const auto value : {key.level, key.dataIndex, key.variation}) text += ':' + (value ? std::to_string(*value) : "-");
     return text;
 }
-ObjectFieldContext Context(const ObjectKey& key, const StandardObjectEntry* base) {
-    ObjectFieldContext result;
-    result.rawcode = base ? base->key.rawcode : key.rawcode;
-    if (base) {
-        result.baseCode = base->Field("code"); result.building = base->Field("isbldg") == "1";
-        result.hero = !base->key.rawcode.empty() && base->key.rawcode.front() >= 'A' && base->key.rawcode.front() <= 'Z';
-        result.item = key.type == ObjectType::Item;
-    }
-    return result;
-}
 bool HasKnownSource(const ObjectResourceContext& context, ObjectType type) {
     for (const auto& source : context.names.objects) if (source.type == type
         && source.state != ProjectSearchState::Ready && source.state != ProjectSearchState::Missing) return false;
@@ -73,7 +63,7 @@ bool CaptureFields(const ObjectResourceContext& context, const RecordIndex& reco
         if (depth == 255) { builder.Exhausted(); return false; }
     }
     const auto* base = context.names.standardObjects ? context.names.standardObjects->Find(key.type, rawcode) : nullptr;
-    const auto fieldContext = Context(key, base);
+    const auto fieldContext = base ? FieldContextOf(key, *base) : ObjectFieldContext{key.rawcode};
     if (base) {
         std::vector<std::string_view> keys;
         keys.reserve(base->fields.size());

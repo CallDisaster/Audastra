@@ -30,19 +30,16 @@ using Modules::ObjectDetail::Kind;
 using Modules::ObjectDetail::U8;
 
 namespace {
-ObjectViewClassification ClassificationForChain(const ObjectInheritanceChain& chain,
-    ObjectData::ObjectType type) {
+ObjectViewClassification ClassificationForChain(const ObjectInheritanceChain& chain, const ObjectData::ObjectKey& object) {
     ObjectViewClassification result;
     if (!chain.IsComplete() || !chain.standardBase) {
         result.issue = chain.reason.isEmpty() ? QObject::tr("原版分类来源未加载") : chain.reason;
         result.folders = {QObject::tr("分类未确认")};
         return result;
     }
-    // ClassifyCustom 已是物编的共用分类入口。使用已确认的原版父对象身份，
-    // 避免自定义 rawcode 的大小写错误地改变英雄类别。
-    result.folders = Modules::ObjectDetail::ClassifyCustom(chain, type, chain.standardBase->key.rawcode);
-    result.category = Modules::ObjectDetail::CategoryCode(type, Modules::ObjectDetail::CustomLookup(chain));
-    if (type == ObjectData::ObjectType::Unit) result.hero = chain.standardBase->category == "hero";
+    result.folders = Modules::ObjectDetail::ClassifyCustom(chain, object.type, object.rawcode);
+    result.category = Modules::ObjectDetail::CategoryCode(object.type, Modules::ObjectDetail::CustomLookup(chain));
+    if (object.type == ObjectData::ObjectType::Unit) result.hero = ObjectData::IsHeroId(object.rawcode);
     return result;
 }
 
@@ -100,6 +97,9 @@ ObjectViewEntry MapEntry(const QtProject::EditorProject& project,
     entry.iconPath = presentation.iconPath;
     if (const auto race = ObjectFieldValue(chain, {"urac", "arac", "frac", "grac", "race"})) entry.race = U8(*race);
     if (const auto category = ObjectFieldValue(chain, {"dcat", "bcat", "icla", "category", "class"})) entry.category = U8(*category);
+    else if (base && object.key.type == ObjectData::ObjectType::Unit)
+        entry.category = ObjectFieldValue(chain, {"ubdg", "isbldg"}) == "1" ? QStringLiteral("building")
+            : ObjectData::IsHeroId(object.key.rawcode) ? QStringLiteral("hero") : QStringLiteral("unit");
     else if (base) entry.category = U8(base->category);
     entry.description = (object.parentRawcode ? QObject::tr("自定义 · 修改了 %1 个字段") : QObject::tr("已修改的标准对象 · %1 个字段"))
         .arg(object.modifications.size());
@@ -272,14 +272,14 @@ ObjectViewClassification ResolveObjectViewClassification(const QtProject::Editor
     const auto index = static_cast<std::size_t>(object.type);
     if (index >= project.objectDocuments_.size()) return {{}, std::nullopt, QObject::tr("对象类型不可用")};
     if (const auto* lni = project.objectDocuments_[index].get(); lni && lni->FindObject(object))
-        return ClassificationForChain(ResolveObjectInheritance(*lni, object, project.standardCatalog_.get()), object.type);
+        return ClassificationForChain(ResolveObjectInheritance(*lni, object, project.standardCatalog_.get()), object);
     if (!project.objectDocuments_[index])
         if (const auto* native = project.nativeObjectDocuments_[index].get(); native && native->FindObject(object))
-            return ClassificationForChain(ResolveNativeObjectInheritance(*native, object, project.standardCatalog_.get()), object.type);
+            return ClassificationForChain(ResolveNativeObjectInheritance(*native, object, project.standardCatalog_.get()), object);
     if (const auto* standard = project.standardCatalog_ ? project.standardCatalog_->Find(object.type, object.rawcode) : nullptr) {
         ObjectViewClassification result;
         result.folders = Modules::ObjectDetail::ClassifyStandard(*standard);
-        if (object.type == ObjectData::ObjectType::Unit) result.hero = standard->category == "hero";
+        if (object.type == ObjectData::ObjectType::Unit) result.hero = ObjectData::IsHeroId(object.rawcode);
         else result.category = standard->category;
         return result;
     }

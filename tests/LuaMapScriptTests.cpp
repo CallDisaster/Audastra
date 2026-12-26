@@ -198,7 +198,6 @@ struct Fixture {
         inputs.terrain = TerrainExtent{9, 9, -512, -512};
         inputs.queries.isItem = [](std::string_view id) { return id == "ratf" || id == "h_i_"; };
         inputs.queries.isBuilding = [](std::string_view id) { return id == "ngol" || id == "nwgt"; };
-        inputs.queries.isHero = [](std::string_view id) { return id == "Hamg"; };
         inputs.queries.unitTeamColor = [](std::string_view id) { return id == "Hamg" ? 7 : -1; };
         inputs.queries.ability = [](std::string_view id) {
             ObjectQueries::AbilityInfo info; info.hero = id == "AHwe"; info.autocast = id == "Aslo";

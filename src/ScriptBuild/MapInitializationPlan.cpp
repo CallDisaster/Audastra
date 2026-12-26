@@ -1,6 +1,7 @@
 #include "MapInitializationPlanInternal.h"
 
 #include "War3MapCore/MapData/ClassicMapLayouts.h"
+#include "War3MapCore/ObjectData/ObjectTypes.h"
 #include "SoundSettings.h"
 
 #include <limits>
@@ -328,10 +329,10 @@ private:
         auto& facts = found->second;
         facts.item = ReadQuery([&] { return queries.isItem(unit.rawcode); }, "isItem", kUnits, index);
         if (!facts.item) {
-            if (!queries.isBuilding || !queries.isHero || !queries.unitTeamColor)
-                Reject("MAP_INIT_OBJECT_QUERY_MISSING", "缺少建筑、英雄或队伍颜色有效物编查询。", kUnits, index);
+            if (!queries.isBuilding || !queries.unitTeamColor)
+                Reject("MAP_INIT_OBJECT_QUERY_MISSING", "缺少建筑或队伍颜色有效物编查询。", kUnits, index);
             facts.building = ReadQuery([&] { return queries.isBuilding(unit.rawcode); }, "isBuilding", kUnits, index);
-            facts.hero = ReadQuery([&] { return queries.isHero(unit.rawcode); }, "isHero", kUnits, index);
+            facts.hero = ObjectData::IsHeroId(unit.rawcode);
             facts.teamColor = ReadQuery([&] { return queries.unitTeamColor(unit.rawcode); }, "unitTeamColor", kUnits, index);
             if (facts.teamColor < -1 || facts.teamColor > static_cast<int>(plan_.neutralPassive))
                 Reject("MAP_INIT_TEAM_COLOR_INVALID", "类型队伍颜色超出来源档案范围。", kUnits, index);

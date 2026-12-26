@@ -173,12 +173,7 @@ bool ObjectModule::CreateObjectFromBase(int index, const QString& baseRawcode,
     next.MarkCreated(rawcode.toStdString());
     if (!name.trimmed().isEmpty()) {
         if (!project_->objectFieldSchema_) return false;
-        ObjectFieldContext context;
-        context.rawcode = base->key.rawcode;
-        context.baseCode = std::string(base->Field("code"));
-        context.item = type == ObjectType::Item;
-        context.hero = base->category == "hero";
-        context.building = base->category == "building";
+        const auto context = FieldContextOf({type, rawcode.toStdString()}, *base);
         auto match = project_->objectFieldSchema_->MatchSourceField(type, "name", context);
         if (!match.definition) match = project_->objectFieldSchema_->MatchSourceField(type, "name", context, 0u);
         if (!match.definition || !match.safeToEdit || match.definition->nativeValueType != NativeValueType::String) return false;

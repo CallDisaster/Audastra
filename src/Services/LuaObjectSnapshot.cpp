@@ -58,9 +58,7 @@ Result<std::vector<std::byte>> BuildLuaObjectSnapshot(const LuaObjectSnapshotSou
                 }
                 const auto* parent = sources.standard->Find(type, base);
                 if (!parent) throw std::runtime_error("只读物编缺少标准父对象：" + base);
-                ObjectFieldContext fieldContext; fieldContext.rawcode = base; fieldContext.baseCode = std::string(parent->Field("code"));
-                fieldContext.item = type == ObjectType::Item;
-                if (type == ObjectType::Unit) { fieldContext.hero = parent->category == "hero"; fieldContext.building = parent->category == "building"; }
+                const auto fieldContext = FieldContextOf({type, id}, *parent);
                 std::map<std::string, std::string> values;
                 for (const auto& [key, value] : parent->fields) {
                     const auto match = sources.schema->MatchSourceField(type, key, fieldContext);

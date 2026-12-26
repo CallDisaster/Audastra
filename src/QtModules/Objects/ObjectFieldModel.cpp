@@ -75,27 +75,7 @@ void ObjectFieldModel::RebuildRows() {
         const ObjectInheritanceChain inheritance = ResolveObjectInheritance(*document_, object->key, catalog_);
         inheritanceIssue_ = inheritance.reason;
         const StandardObjectEntry* base = inheritance.standardBase;
-        const std::string baseId = base ? base->key.rawcode : object->key.rawcode;
-        ObjectFieldContext context;
-        context.rawcode = baseId;
-        if (base) {
-            context.baseCode = std::string(base->Field("code"));
-            if (context.baseCode.empty()) context.baseCode = baseId;
-            const auto flag = [base](std::string_view key) -> std::optional<bool> {
-                const auto value = base->Field(key);
-                if (value == "1") return true;
-                if (value == "0") return false;
-                return {};
-            };
-            context.hero = flag("hero");
-            context.building = flag("isbldg");
-            if (object->key.type == ObjectType::Unit) {
-                context.hero = base->category == "hero";
-                context.building = base->category == "building";
-            }
-            context.item = object->key.type == ObjectType::Item;
-            context.creep = flag("creep");
-        }
+        const auto context = base ? FieldContextOf(object->key, *base, inheritance.records) : ObjectFieldContext{object->key.rawcode};
         const auto makeMapRow = [&](const ObjectModification& modification, const ObjectRecord& owner) {
             FieldRow row;
             row.effective = modification;
