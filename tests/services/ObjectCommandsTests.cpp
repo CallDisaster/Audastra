@@ -15,9 +15,12 @@ using namespace ObjectData;
 using namespace Services;
 using Tests::ObjectCommandsFixture;
 void Require(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
-// 新编号的首字母：单位、技能和魔法效果跟着基础物体，其余四类固定。
+// 新编号的首字母：单位和技能跟着基础物体，其余固定。
 static_assert(FirstLetterOfNew(ObjectType::Unit, "Hpal") == 'H' && FirstLetterOfNew(ObjectType::Unit, "hfoo") == 'h');
-static_assert(FirstLetterOfNew(ObjectType::Ability, "Sch4") == 'S' && FirstLetterOfNew(ObjectType::Buff, "XHbz") == 'X');
+static_assert(FirstLetterOfNew(ObjectType::Ability, "AHbz") == 'A' && FirstLetterOfNew(ObjectType::Ability, "Sch4") == 'S');
+static_assert(FirstLetterOfNew(ObjectType::Buff, "BHbd") == 'B' && FirstLetterOfNew(ObjectType::Buff, "XHbz") == 'X');
+static_assert(FirstLetterOfNew(ObjectType::Buff, "AEsd") == 'B' && FirstLetterOfNew(ObjectType::Buff, "AEtr") == 'B'
+    && FirstLetterOfNew(ObjectType::Buff, "ANmd") == 'B');
 static_assert(FirstLetterOfNew(ObjectType::Item, "ratf") == 'I' && FirstLetterOfNew(ObjectType::Upgrade, "Rhar") == 'R');
 static_assert(FirstLetterOfNew(ObjectType::Doodad, "LRrk") == 'D' && FirstLetterOfNew(ObjectType::Destructable, "LTlt") == 'B');
 
@@ -53,6 +56,24 @@ void AllKindsReadCreateAndRoundtrip() {
         const auto custom = ListObjects(context, ObjectListScope::Custom);
         Require(custom.Succeeded() && custom.value->size() == 1 && custom.value->front().name == "副本名称", "custom list name from actual field");
     }
+}
+void NewBuffsNeverShareIdsWithAbilities() {
+    // 照 A 开头的魔法效果新建：技能已经用了 A000，魔法效果从 B000 编起。
+    ObjectCommandsFixture fixture;
+    const auto add = [&](ObjectType type, const std::string& base, std::optional<std::string> id) {
+        const auto created = PlanObjectCreation(fixture.Context(type), base, std::move(id), {});
+        Require(created.Succeeded(), "object created");
+        *fixture.documents[static_cast<std::size_t>(type)] = created.value->after;
+        return created.value->subject.rawcode;
+    };
+    Require(add(ObjectType::Ability, "A001", {}) == "A000", "abilities start at A000");
+    const auto donor = add(ObjectType::Buff, "B001", std::string("AEsx"));
+    Require(add(ObjectType::Buff, donor, {}) == "B000", "buffs made from an A id start at B000");
+    const auto effect = add(ObjectType::Buff, "B001", std::string("XHbx"));
+    Require(add(ObjectType::Buff, effect, {}) == "X000", "effects keep their X");
+    const std::vector<ObjectCreationRequest> requests{{donor, {}, {}}, {effect, {}, {}}};
+    const auto batch = PlanObjectCreationBatch(fixture.Context(ObjectType::Buff), requests); // B001 是原版的
+    Require(batch.Succeeded() && batch.value->createdIds == std::vector<std::string>{"B002", "X001"}, "batches use the same letters");
 }
 void BatchCreationMatchesSequentialCreation() {
     // 批量新建只复制一次文档：id 分配、名称和字段结果须与逐个新建完全相同。
@@ -392,7 +413,7 @@ void CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly() {
 }
 }
 int main() {
-    try { AllKindsReadCreateAndRoundtrip(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); FieldsWithoutAValue(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
+    try { AllKindsReadCreateAndRoundtrip(); NewBuffsNeverShareIdsWithAbilities(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); FieldsWithoutAValue(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
         std::cout << "ObjectCommands tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "ObjectCommands test failure: " << error.what() << '\n'; return 1; }
 }

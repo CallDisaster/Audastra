@@ -601,7 +601,6 @@ void ObjectDirectEditTests::StockTableListsFieldsTheGameLeavesOut() {
     QVERIFY(item(QStringLiteral("engineonly")) && !item(QStringLiteral("engineonly"))->isEditable());
 }
 
-// 改完值按回车，字段表停在原来的地方：正改的那一行还选着，在屏幕上的位置也没动。
 // 七类物体都能从原版的新建；编号的首字母、名字写进哪个字段，和原版编辑器一样。
 void ObjectDirectEditTests::NewObjectsAreNamedLikeInTheWorldEditor() {
     War3Map::Tests::ObjectCommandsFixture fixture;
@@ -642,8 +641,12 @@ void ObjectDirectEditTests::NewObjectsAreNamedLikeInTheWorldEditor() {
         QVERIFY(written.value == Value{name.toStdString()});
         QCOMPARE(project.objectUndoStacks_[index]->count(), 1);
     }
+    // 照 A 开头的魔法效果新建，编号也是 B 开头，不和技能重号。B001 是原版的。
+    QCOMPARE(module.SuggestObjectId(static_cast<int>(ObjectType::Buff), QStringLiteral("AEsd")), QStringLiteral("B002"));
+    QCOMPARE(module.SuggestObjectId(static_cast<int>(ObjectType::Buff), QStringLiteral("XHbz")), QStringLiteral("X000"));
 }
 
+// 改完值按回车，字段表停在原来的地方：正改的那一行还选着，在屏幕上的位置也没动。
 void ObjectDirectEditTests::FieldTableStaysWhereItWas() {
     PreparePictures();
     QTemporaryDir workspace;

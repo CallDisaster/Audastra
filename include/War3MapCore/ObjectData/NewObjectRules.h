@@ -21,10 +21,11 @@ struct NewObjectNameField {
     return {"name", std::nullopt};
 }
 
-// 单位、技能和魔法效果沿用基础物体的首字母（看得出种族、是不是英雄、是效果还是特效），其余四类各用固定的一个。
-// 这样不同类别的新编号也不会相同。
+// 单位和技能沿用基础物体的首字母（看得出种族、是不是英雄），其余各类用固定的：魔法效果是 B，其中的特效是 X。
+// 有三个原版魔法效果是 A 开头（AEsd、AEtr、ANmd），照它们新建也用 B：脚本里技能和魔法效果用的是同一种编号，不能重号。
 [[nodiscard]] constexpr char FirstLetterOfNew(ObjectType type, std::string_view baseId) noexcept {
     switch (type) {
+    case ObjectType::Buff: return baseId.starts_with('X') ? 'X' : 'B';
     case ObjectType::Item: return 'I';
     case ObjectType::Upgrade: return 'R';
     case ObjectType::Doodad: return 'D';
