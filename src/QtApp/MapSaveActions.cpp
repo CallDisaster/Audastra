@@ -474,55 +474,62 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
     return true;
 }
 
-bool MainWindow::WaitForTerrain(AfterTerrain next) {
-    afterTerrain_.reset();
-    if (!project_->HasPendingTerrainCommit()) return false;
-    afterTerrain_.emplace(next, project_->editRevision_.Generation());
-    statusBar()->showMessage(next == AfterTerrain::Test ? tr("还有地形没画完，画完就接着测试。") : tr("还有地形没画完，画完就接着保存。"));
+bool MainWindow::WaitForTerrain(bool AfterTerrain::* next) {
+    const bool pending = project_->HasPendingTerrainCommit();
+    const auto generation = project_->editRevision_.Generation();
+    if (pending && (!afterTerrain_ || afterTerrain_->generation != generation)) afterTerrain_ = AfterTerrain{generation, false, false};
+    if (afterTerrain_) (*afterTerrain_).*next = pending; // 不用等的现在就做，之前记下的同一件不再做一遍
+    if (!pending) return false;
+    statusBar()->showMessage(!afterTerrain_->test ? tr("还有地形没画完，画完就接着保存。")
+        : !afterTerrain_->save ? tr("还有地形没画完，画完就接着测试。") : tr("还有地形没画完，画完就接着保存，再测试。"));
     return true;
 }
 
 void MainWindow::ContinueAfterTerrain() {
     if (!afterTerrain_ || project_->HasPendingTerrainCommit()) return; // 又画起来了：等下一次放开
-    const auto [next, generation] = *afterTerrain_;
-    if (generation != project_->editRevision_.Generation()) { afterTerrain_.reset(); statusBar()->clearMessage(); return; } // 已经换了图
+    if (afterTerrain_->generation != project_->editRevision_.Generation()) { afterTerrain_.reset(); statusBar()->clearMessage(); return; } // 已经换了图
     // 有窗口在等作者回答，或者别的保存还没完：等它过去
     if (QApplication::activeModalWidget() || project_->savingMap_) { QTimer::singleShot(100, this, &MainWindow::ContinueAfterTerrain); return; }
-    if (next == AfterTerrain::Test) TestMap(); else SaveMapInPlace();
+    // 先清掉：这一次存没存成，以后再画完一笔都不会自己又存一次
+    const auto asked = *std::exchange(afterTerrain_, std::nullopt);
+    // 没存成就先看原因，不接着测试
+    if ((!asked.save || SaveOpenMap()) && asked.test) TestMap();
 }
 
 void MainWindow::SaveMapInPlace() {
     // 战役文件和地形无关，不用等
-    if (!HasHLuaProject() && CurrentModule() == "campaign" && campaignModule_->Session()) { (void)campaignModule_->Save(); return; }
-    if (WaitForTerrain(AfterTerrain::Save)) return;
-    if(HasHLuaProject()){(void)SaveHLuaMap(false);return;}
+    if (!HasHLuaProject() && CurrentModule() == "campaign" && campaignModule_->Session()) (void)campaignModule_->Save();
+    else (void)SaveOpenMap();
+}
+
+bool MainWindow::SaveOpenMap() {
+    if (WaitForTerrain(&AfterTerrain::save)) return false;
+    if (HasHLuaProject()) return SaveHLuaMap(false);
     if (project_->archiveSession_ == nullptr) {
         // 从展开目录打开时没有地图归档，Ctrl+S 保存工程。
-        if (!project_->projectRoot_.empty()) SaveEditorProject();
-        else SaveNotice(*this, true, false, tr("没有可保存的地图"), {tr("请先打开地图，或使用另存为指定输出路径。")});
-        return;
+        if (!project_->projectRoot_.empty()) { SaveEditorProject(); return EditsSaved(); }
+        SaveNotice(*this, true, false, tr("没有可保存的地图"), {tr("请先打开地图，或使用另存为指定输出路径。")});
+        return false;
     }
     if (project_->MapSourceIsRecoveryCopy()) {
         SaveNotice(*this, true, false, tr("原地图已变化或找不到，不能直接写回"),
             {tr("当前编辑来自恢复工程，打开的是临时副本。请在接下来的窗口中选择保存位置；当前编辑保持不变。")});
-        (void)SaveAsMapArchive();
-        return;
+        return SaveOpenMapAs(War3Map::Services::TerrainMinimapSaveChoice::Automatic);
     }
     // 草稿验证和失败反馈统一交给 RunMapSave，不能在这里静默返回。
-    if (settingsModule_->HasPendingDraft() || soundsModule_->HasPendingDraft() || triggersModule_->HasPendingCodeDraft()) {
-        (void)RunMapSave({}, true, true, false, false, War3Map::Services::TerrainMinimapSaveChoice::Automatic, false,
-            War3Map::Services::MapRuntimeSavePurpose::Normal, MinimapRiskSave::Ask); return;
-    }
+    if (settingsModule_->HasPendingDraft() || soundsModule_->HasPendingDraft() || triggersModule_->HasPendingCodeDraft())
+        return RunMapSave({}, true, true, false, false, War3Map::Services::TerrainMinimapSaveChoice::Automatic, false,
+            War3Map::Services::MapRuntimeSavePurpose::Normal, MinimapRiskSave::Ask);
     if (!triggersModule_->CommitPendingEdits()) {
         SaveNotice(*this, true, false, tr("代码草稿未能提交，地图未保存"), {tr("请查看触发器模块中的诊断；当前编辑仍然保留。")});
-        return;
+        return false;
     }
     project_->LuaFolderSource().Refresh();
     // 没有修改也照常保存（和 WE 一样）：重建并检查游戏脚本、重新打包、写回并备份。
     // 作者反馈：想先确认这张图能用本编辑器保存，再动手改，免得改完才发现存不了。
     project_->rebuildUnchangedMap_ = !project_->HasUnsavedMapChanges() && !project_->luaMapTarget_;
     const auto rebuildOnce = qScopeGuard([this] { project_->rebuildUnchangedMap_ = false; });
-    (void)RunMapSave({}, true, true, false, false, War3Map::Services::TerrainMinimapSaveChoice::Automatic, false,
+    return RunMapSave({}, true, true, false, false, War3Map::Services::TerrainMinimapSaveChoice::Automatic, false,
         War3Map::Services::MapRuntimeSavePurpose::Normal, MinimapRiskSave::Ask);
 }
 
@@ -533,6 +540,10 @@ bool MainWindow::SaveAsMapArchive(War3Map::Services::TerrainMinimapSaveChoice mi
             && minimapChoice != War3Map::Services::TerrainMinimapSaveChoice::Automatic) return false;
         return campaignModule_->Save(true);
     }
+    return SaveOpenMapAs(minimapChoice);
+}
+
+bool MainWindow::SaveOpenMapAs(War3Map::Services::TerrainMinimapSaveChoice minimapChoice) {
     if (!CheckPendingTerrainCommit(tr("另存地图"))) return false;
     // 先完成路径选择；取消时不读取、回灌或修改任何会话文档。
     // 恢复副本不提示临时目录；放在作者原图旁边，文件名加“恢复”避免与原图重名（另存为不覆盖已有文件）。

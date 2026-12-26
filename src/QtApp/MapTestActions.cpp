@@ -67,7 +67,7 @@ QString TestStage(std::string_view stage) {
 }
 }
 
-void MainWindow::TestMap() { if (!WaitForTerrain(AfterTerrain::Test)) (void)StartMapTest(true); }
+void MainWindow::TestMap() { if (!WaitForTerrain(&AfterTerrain::test)) (void)StartMapTest(true); }
 
 void MainWindow::SweepLeftoverMapTestCopies() {
     // 上次编辑器先于游戏关掉时留下的测试副本。只删登记过、没人用、内容没变的；在后台做，不碰没有登记的旧副本。

@@ -535,7 +535,7 @@ void MainWindow::BuildDiagnosticsView() {
     connect(list, &War3Map::UiKit::ProblemList::ActionTriggered, this, [this](const QModelIndex& index) {
         if (index.siblingAtColumn(1).data().toString() == tr("地图运行库")
             && index.siblingAtColumn(2).data().toString() == QLatin1String("RUNTIME_UPGRADE_REQUIRED"))
-            ApplyRuntimeUpgrade([this] { SaveMapInPlace(); });
+            ApplyRuntimeUpgrade([this] { (void)SaveOpenMap(); }); // 换的是地图的运行库，停在战役页也存地图
         if (const auto plugin = PluginDataNoticePlugin(index); !plugin.isEmpty()) ShowPluginData(plugin);
         if (index.siblingAtColumn(1).data().toString() == tr("插件状态")) ShowApplicationSettings();
     });

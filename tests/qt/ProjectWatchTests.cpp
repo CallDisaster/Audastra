@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "CampaignModule.h"
 #include "ObjectModule.h"
 #include "MapSaveJob.h"
 #include "ProjectSaveJob.h"
@@ -63,7 +64,19 @@ private slots:
     void PendingTerrainCommitProtectsSaveCloseAndSwitch();
     void PendingTerrainCommitTokensDoNotChangeRevision();
     void SavingAskedForWhileDrawingRunsAfterwards();
+    void SavingAfterDrawingIgnoresTheCampaignPage();
+private:
+    static bool ChangeHealth(MainWindow& window, std::int32_t health);
 };
+
+bool ProjectWatchTests::ChangeHealth(MainWindow& window, std::int32_t health) {
+    auto* document = window.project_->objectDocuments_[0].get();
+    if (!document || document->Objects().size() != 1) return false;
+    const auto& object = document->Objects().front();
+    if (!document->SetModification(object.key, object.modifications.front().key, health).Succeeded()) return false;
+    window.objectsModule_->MarkCurrentObjectDocumentDirty();
+    return true;
+}
 
 void ProjectWatchTests::PendingTerrainCommitTokensDoNotChangeRevision() {
     auto project = std::make_unique<War3Map::QtProject::EditorProject>();
@@ -147,10 +160,7 @@ void ProjectWatchTests::SavingAskedForWhileDrawingRunsAfterwards() {
     MainWindow window(MainWindow::StartupMode::HeadlessProbe);
     QVERIFY(window.OpenWorkspacePath(NativePath(root)));
     const auto target = fixture.filePath("drawing.forge"); QVERIFY(window.SaveEditorProjectToPath(NativePath(target)));
-    auto* document = window.project_->objectDocuments_[0].get(); QVERIFY(document && document->Objects().size() == 1);
-    const auto& object = document->Objects().front();
-    QVERIFY(document->SetModification(object.key, object.modifications.front().key, std::int32_t{888}).Succeeded());
-    window.objectsModule_->MarkCurrentObjectDocumentDirty();
+    QVERIFY(ChangeHealth(window, 888));
     const auto before = Read(target);
     auto pending = window.project_->BeginPendingTerrainCommit();
     window.SaveMapInPlace(); window.SaveMapInPlace();
@@ -169,6 +179,53 @@ void ProjectWatchTests::SavingAskedForWhileDrawingRunsAfterwards() {
     QVERIFY(window.statusBar()->currentMessage().contains(QString::fromUtf8("画完就接着测试")));
     pending.reset();
     QTRY_VERIFY(window.statusBar()->currentMessage().contains(QString::fromUtf8("请先打开一张地图"))); QVERIFY(!window.afterTerrain_);
+    // 两样都按过：先存，存好了再测试。
+    QVERIFY(ChangeHealth(window, 777)); pending = window.project_->BeginPendingTerrainCommit();
+    window.SaveMapInPlace(); window.TestMap();
+    QVERIFY(window.statusBar()->currentMessage().contains(QString::fromUtf8("画完就接着保存，再测试")));
+    pending.reset();
+    QTRY_VERIFY(window.statusBar()->currentMessage().contains(QString::fromUtf8("请先打开一张地图"))); QVERIFY(!window.afterTerrain_);
+    QVERIFY(Read(target) != saved && !window.project_->editRevision_.IsDirty(War3Map::EditSaveTarget::Project));
+    // 没存成：停在原因上，不接着测试。
+    QVERIFY(ChangeHealth(window, 666)); QVERIFY(Write(target, "written by something else"));
+    pending = window.project_->BeginPendingTerrainCommit(); window.TestMap(); window.SaveMapInPlace(); pending.reset();
+    QTRY_VERIFY(!window.afterTerrain_); QTest::qWait(150);
+    QVERIFY2(window.statusBar()->currentMessage().contains(QString::fromUtf8("工程没有保存")), qPrintable(window.statusBar()->currentMessage()));
+    QCOMPARE(Read(target), QByteArray("written by something else"));
+}
+
+// 按下以后切到了战役页：存的还是等着的那张图，战役不动；以后再画完一笔也不会自己又存。
+void ProjectWatchTests::SavingAfterDrawingIgnoresTheCampaignPage() {
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    const auto root = fixture.filePath("workspace"); QVERIFY(Write(root + "/table/unit.ini", kUnit));
+    const auto campaign = NativePath(fixture.filePath("story.w3n"));
+    const auto made = War3Map::Services::CampaignSession::Create();
+    War3Map::Services::CampaignCommand rename; rename.operation = War3Map::Services::CampaignOperation::SetInfo;
+    rename.info = made->Info(); rename.info.name = "Story";
+    QVERIFY(made->Apply(made->Revision(), rename).Succeeded() && made->Save(made->Revision(), campaign, false).Succeeded());
+    // 战役保存会留备份：放在这里，不进真的备份目录
+    const auto key = QStringLiteral("mapSave/backupDirectory"); const auto backups = QSettings{}.value(key);
+    const auto restore = qScopeGuard([&] { if (backups.isValid()) QSettings{}.setValue(key, backups); else QSettings{}.remove(key); });
+    QSettings{}.setValue(key, fixture.filePath("backups"));
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    QVERIFY(window.OpenWorkspacePath(NativePath(root)));
+    const auto target = fixture.filePath("drawing.forge"); QVERIFY(window.SaveEditorProjectToPath(NativePath(target)));
+    QVERIFY(window.OpenCampaignPath(campaign));
+    rename.info = window.campaignModule_->Session()->Info(); rename.info.name = "Changed";
+    QVERIFY(window.campaignModule_->ApplyCommand(rename) && window.campaignModule_->Dirty());
+    window.ActivateModule("objects"); QVERIFY(window.CurrentModule() == "objects");
+    QVERIFY(ChangeHealth(window, 888));
+    const auto before = Read(target);
+    auto pending = window.project_->BeginPendingTerrainCommit(); window.SaveMapInPlace(); QVERIFY(window.afterTerrain_);
+    window.ActivateModule("campaign"); QVERIFY(window.CurrentModule() == "campaign");
+    pending.reset();
+    QTRY_VERIFY(!window.afterTerrain_); QTRY_VERIFY(Read(target) != before);
+    QVERIFY(window.campaignModule_->Dirty() && !window.project_->editRevision_.IsDirty(War3Map::EditSaveTarget::Project));
+    const auto saved = Read(target); QVERIFY(ChangeHealth(window, 777));
+    pending = window.project_->BeginPendingTerrainCommit(); pending.reset(); QTest::qWait(150); QCOMPARE(Read(target), saved);
+    // 停在战役页上按的保存，还是战役的：不用等地形
+    pending = window.project_->BeginPendingTerrainCommit(); window.SaveMapInPlace();
+    QVERIFY(!window.campaignModule_->Dirty() && !window.afterTerrain_); QCOMPARE(Read(target), saved);
 }
 
 void ProjectWatchTests::DirectoryEventsDoNotDiscardEdits() {
