@@ -368,8 +368,8 @@ void VerifyNativeIdentity(const SlkNativeFrontendInput& input, std::size_t index
         return;
     }
     if (identity.presence != SlkSessionSourcePresence::Present || !Hash(identity.sha256) || !document ||
-        document->Type() != kTypes[index] || document->Version() != 2 || !document->IsStructurallySafe() || !document->IsEditable())
-        Reject("SLK_MATERIALIZER_NATIVE_UNSAFE", "需要身份明确、结构可编辑的经典 native v2 文档。", origin);
+        document->Type() != kTypes[index] || document->Version() == 3 || !document->IsEditable())
+        Reject("SLK_MATERIALIZER_NATIVE_UNSAFE", "需要身份明确、可以编辑的经典 native 文档。", origin);
     budget.Spend(budget.objects, document->Objects().size(), 20000, origin);
     std::size_t modifications = 0;
     for (const auto& object : document->Objects()) {

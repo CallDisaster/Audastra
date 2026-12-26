@@ -177,7 +177,7 @@ inline std::unique_ptr<CodecDocument> Native(const ArchiveExactMember& source, O
     if (!parsed.Succeeded() || !parsed.document) throw Failure{std::move(parsed.diagnostics)};
     const auto* document = dynamic_cast<const NativeObjectDocument*>(parsed.document.get());
     // 第 1、2 版，或每个物体只有一组字段的第 3 版：读出来的记录含义相同。
-    if (!document || !document->Supports(NativeObjectOperation::EditExistingValue))
+    if (!document || !document->IsEditable())
         Fail("TERRAIN_NATIVE_OBJECT_DOCUMENT", source.name + "不是能完整读出每条记录的对象表。");
     return std::move(parsed.document);
 }
@@ -271,10 +271,6 @@ inline std::string_view EffectiveDoodadPath(const StandardObjectEntry& standard,
     std::set<std::tuple<std::string_view, std::uint32_t, std::uint32_t>> addresses;
     for (const auto& modification : original.modifications) {
         const auto match = schema.MatchNativeField(ObjectType::Doodad, modification.key, context);
-        // 第 1 版表把十个变体的颜色各记成一个字段（dvr0…dvr9、dvg、dvb），现在的元数据只剩带变体号的那三个。颜色不影响占地。
-        const std::string_view id = modification.key.fieldId;
-        if (!match.definition && id.size() == 4 && (id.starts_with("dvr") || id.starts_with("dvg") || id.starts_with("dvb"))
-            && id[3] >= '0' && id[3] <= '9') continue;
         if (!match.definition || match.sourceIndex)
             Fail("TERRAIN_NATIVE_OBJECT_METADATA", "装饰物修改字段没有可靠的唯一地址：" + modification.key.fieldId);
         const auto variation = modification.key.variation.value_or(0);
@@ -285,7 +281,7 @@ inline std::string_view EffectiveDoodadPath(const StandardObjectEntry& standard,
                 Fail("TERRAIN_NATIVE_OBJECT_METADATA", "装饰物修改字段没有可靠的唯一地址：" + modification.key.fieldId);
             ValidateDoodadAddress(*match.definition);
         }
-        // 第 1 版表里的颜色没有分变体，记的是 0。颜色不影响占地，这里只确认地址唯一。
+        // 没有变化号（记成 0）的颜色游戏不理会。颜色不影响占地，这里只确认地址唯一。
         if (modification.key.level.value_or(0) != 0 || (color ? variation > 10 : variation != 0)
             || modification.key.dataIndex.value_or(0) != 0 || modification.valueWasOpaque
             || document.ModificationValueType(original.key, modification.key) != match.definition->nativeValueType

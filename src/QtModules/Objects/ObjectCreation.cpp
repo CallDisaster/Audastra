@@ -81,7 +81,7 @@ bool ObjectModule::EnsureObjectDocument(int index) {
         if (!project_->objectDocuments_[index]->IsStructurallySafe()) return fail(tr("此类物编结构无法安全编辑"));
         const auto* native = project_->nativeObjectDocuments_[index].get();
         if (!project_->sourceArchivePath_.empty() && (!native || !native->IsEditable())) {
-            const QString reason = native ? U8(native->StructureEditBlockReason()) : tr("地图里的这类物编文件没有读入");
+            const QString reason = native ? U8(native->EditBlockReason()) : tr("地图里的这类物编文件没有读入");
             return fail(tr("不能新建、复制或删除%1：%2")
                 .arg(ObjectDetail::KindName(static_cast<ObjectType>(index)), reason));
         }

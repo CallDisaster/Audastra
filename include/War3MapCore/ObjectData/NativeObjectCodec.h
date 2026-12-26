@@ -27,13 +27,16 @@ enum class NativeValueType : std::int32_t {
     String = 3,
 };
 
-// 各操作单独授权；既有值可改不代表可以新增对象或接受模板整类替换。
+// 各操作单独授权；能编辑不代表可以接受模板整类替换。
 enum class NativeObjectOperation : std::uint8_t {
     PreserveSource,
-    EditExistingValue,
-    EditStructure,
+    Edit,
     ReplaceFromTemplate,
 };
+
+// 第 1 版里装饰物每种变化的颜色各记成一个字段（dvr0…dvr9、dvg、dvb），末位是变化号，0 表示第 10 种。
+// 第 2 版起合成 dvr1、dvg1、dvb1，变化号另记；原版编辑器和游戏读旧文件时也是这样换的。不是这种字段时返回空。
+[[nodiscard]] std::optional<std::uint32_t> Version1ColourVariation(std::string_view fieldId) noexcept;
 
 class NativeObjectDocument final : public CodecDocument {
 public:
@@ -42,6 +45,7 @@ public:
         ObjectType type, std::int32_t version = 2);
     [[nodiscard]] std::string FormatName() const override;
     [[nodiscard]] ObjectType Type() const noexcept;
+    // 写出时用的版本。第 1 版没改过照原字节写回；一改就按第 2 版写出，和原版编辑器存图时一样。
     [[nodiscard]] std::int32_t Version() const noexcept;
     [[nodiscard]] std::span<const ObjectRecord> Objects() const noexcept;
     [[nodiscard]] const ObjectRecord* FindObject(const ObjectKey& key) const noexcept;
@@ -51,17 +55,16 @@ public:
     // 只读取得实际二进制存储类型；缺对象/字段、不安全或歧义文档返回空，绝不从 Value 猜 Real/Unreal。
     [[nodiscard]] std::optional<NativeValueType> ModificationValueType(
         const ObjectKey& object, const ModificationKey& modification) const noexcept;
-    // 只读计算可编辑结构（第 2、3 版）的实际 wire 大小，不序列化、不复制字段，也不从元数据猜存储类型。
-    // 不安全、不能编辑结构或内部存储不一致时返回空；对象大小包含对象头。
+    // 只读计算现在写出来的实际 wire 大小，不序列化、不复制字段，也不从元数据猜存储类型。
+    // 不安全、不能编辑或内部存储不一致时返回空；对象大小包含对象头。
     [[nodiscard]] std::optional<std::size_t> SerializedByteSize() const noexcept;
     [[nodiscard]] std::optional<std::size_t> ObjectSerializedByteSize(
         const ObjectKey& object) const noexcept;
     [[nodiscard]] bool IsStructurallySafe() const noexcept;
     [[nodiscard]] bool Supports(NativeObjectOperation operation) const noexcept;
-    // 兼容旧调用者：只表示完整结构编辑能力，不包含仅允许既有值修改的v1档位。
     [[nodiscard]] bool IsEditable() const noexcept;
-    // 不能新增、复制或删除对象时给作者看的原因，写明涉及的对象；可完整编辑时为空。
-    [[nodiscard]] std::string StructureEditBlockReason() const;
+    // 不能编辑时给作者看的原因，写明涉及的对象；可以编辑时为空。
+    [[nodiscard]] std::string EditBlockReason() const;
     [[nodiscard]] std::size_t OriginalObjectCount() const noexcept;
     [[nodiscard]] std::size_t CustomObjectCount() const noexcept;
 
@@ -102,6 +105,9 @@ public:
     // 删除自定义对象及其全部 modification。仅允许删除 Custom 表中的对象。
     [[nodiscard]] Status DeleteCustomObject(const ObjectKey& object);
 
+    // 一个值都没有改，也换成第 2 版写出。
+    [[nodiscard]] Status UpgradeFormat();
+
 private:
     friend class NativeObjectCodec;
 
@@ -132,6 +138,7 @@ private:
     };
 
     [[nodiscard]] Status RequireEditable(std::string_view operation) const;
+    void MarkEdited();
     [[nodiscard]] Status RemoveObjectRecord(const ObjectKey& object, NativeObjectTable table);
     [[nodiscard]] std::optional<std::size_t> StoredObjectSerializedByteSize(
         const ObjectStorage& object) const noexcept;

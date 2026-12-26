@@ -561,7 +561,7 @@ std::string ApplySlkResult(lua_State* lua, int index, const LuaTemplateSlkSource
             std::string error;
             auto native = ParseNative(type, members[c], error);
             if (!native) return error;
-            if (native->Version() == 3 || !native->Supports(ObjectData::NativeObjectOperation::EditStructure))
+            if (native->Version() == 3 || !native->IsEditable())
                 return "地图物编 " + members[c].name + " 的格式不能写入新对象。";
             const auto keyOf = [type](const auto& mod) {
                 ObjectData::ModificationKey key;

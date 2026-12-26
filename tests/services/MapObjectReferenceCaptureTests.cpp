@@ -144,7 +144,7 @@ void PositiveOwnedInputsAndOldVersions() {
     standard.files["Units/UnitData.slk"] = Slk({"hfoo", "n00Q"});
     standard.files["Units/ItemData.slk"] = Slk({"ratf"});
     const auto result = MapObjectReferenceCapture::Capture(map, native.Reader(), standard.Reader());
-    Require(result.Succeeded(), "native v1 read-only warning must not reject positive category evidence");
+    Require(result.Succeeded(), "version 1 object files give the same category evidence");
     const auto& snapshot = **result.value;
     Require(snapshot.References().size() == 3 && snapshot.Inputs().size() == 9, "three qualified references and nine owned slots");
     const auto* unit = snapshot.Find("gg_unit_n00Q_0017");
@@ -154,8 +154,7 @@ void PositiveOwnedInputsAndOldVersions() {
     Require(snapshot.Identity().size() == 64, "snapshot has a complete content identity");
     Require(snapshot.Find("gg_item_I001_0003") && snapshot.Find("gg_unit_hfoo_12345"), "positive item and five-digit creation number");
     Require(!snapshot.Find("gg_unit_I001_0003") && !snapshot.Find("gg_unit_zzzz_0009"), "no item-to-unit or unknown-to-unit inference");
-    Require(HasCode(snapshot.Diagnostics(), "native-v1-unit-read-only")
-        && HasCode(snapshot.Diagnostics(), "MAP_OBJECT_REFERENCE_CLASSIFICATION_UNKNOWN"), "read-only and unknown diagnostics remain separate");
+    Require(HasCode(snapshot.Diagnostics(), "MAP_OBJECT_REFERENCE_CLASSIFICATION_UNKNOWN"), "an unknown category is reported");
     Require(native.requested == std::vector<std::string>{"war3map.w3u", "war3map.w3t"}
         && standard.requested == std::vector<std::string>{"Units/UnitData.slk", "Units/ItemData.slk"},
         "capture reads only the four contracted inputs, without profiles or strings");

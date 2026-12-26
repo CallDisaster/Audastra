@@ -31,6 +31,18 @@ QString Path(const std::filesystem::path& path) { return QString::fromStdWString
 QByteArray Array(const std::vector<std::byte>& value) {
     return QByteArray(reinterpret_cast<const char*>(value.data()), static_cast<qsizetype>(value.size()));
 }
+bool UpgradeOldColours(ObjectData::LniObjectDocument& document) {
+    std::vector<std::pair<ObjectData::ObjectKey, ObjectData::ObjectModification>> old;
+    for (const auto& object : document.Objects())
+        for (const auto& field : object.modifications)
+            if (!field.key.variation.value_or(0) && ObjectData::Version1ColourVariation(field.key.fieldId)) old.emplace_back(object.key, field);
+    return std::all_of(old.begin(), old.end(), [&document](const auto& item) {
+        const auto& [object, field] = item;
+        const ObjectData::ModificationKey now{field.key.fieldId.substr(0, 3) + '1', std::nullopt, 0u,
+            ObjectData::Version1ColourVariation(field.key.fieldId)};
+        return document.RemoveModification(object, field.key).Succeeded() && document.SetModification(object, now, field.value).Succeeded();
+    });
+}
 } // namespace
 
 PreparedProjectOpen::PreparedProjectOpen() = default;
@@ -222,9 +234,12 @@ Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(const std::files
         if (originalBytes) {
             auto native = ObjectData::NativeObjectCodec(type).Parse(*originalBytes);
             const auto* document = dynamic_cast<ObjectData::NativeObjectDocument*>(native.document.get());
-            if (!native.Succeeded() || !document
-                || !document->Supports(ObjectData::NativeObjectOperation::EditExistingValue))
+            if (!native.Succeeded() || !document || !document->IsEditable())
                 return fail(QObject::tr("物编基线不支持已有字段修改，不能以工程覆盖替代损坏成员"));
+            // 0.8 及以前存的工程里，第 1 版装饰物的颜色还是一种变化一个字段。
+            if (auto* editable = dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.get());
+                editable && document->Version() == 1 && type == ObjectData::ObjectType::Doodad && !UpgradeOldColours(*editable))
+                return fail(QObject::tr("工程里旧格式的装饰物颜色无法换成现在的写法"));
             if (!cloneSources[i].empty()) {
                 const auto hash = Sha256(*originalBytes);
                 if (!hash.Succeeded() || !hash.value || *hash.value != cloneNativeHashes[i])

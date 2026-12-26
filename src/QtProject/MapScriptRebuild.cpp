@@ -145,7 +145,7 @@ EditorProject::ScriptRebuild EditorProject::PrepareScriptRebuild(MapSaveJob& job
     };
     const auto editableInput = [&](std::size_t index) -> std::unique_ptr<ObjectData::LniObjectDocument> {
         if (!objectDocuments_[index]) return {};
-        // v1的已有字段可修改，不等于模板可以整类替换。脚本查询仍读取当前值，
+        // 能修改不等于模板可以整类替换（第 3 版、带有认不出的字段结尾标记的）。脚本查询仍读取当前值，
         // 模板的完整基线资格单独检查，不能从一般编辑能力推定。
         if (job.nextBaselines[index]
             && !job.nextBaselines[index]->Supports(ObjectData::NativeObjectOperation::ReplaceFromTemplate)) return {};

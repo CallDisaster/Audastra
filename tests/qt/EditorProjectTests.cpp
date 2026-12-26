@@ -1049,6 +1049,7 @@ private slots:
     void ObjectAndTriggerUndoSurviveProjectReopen();
     void DocumentUndoFullVerificationRejectsMismatchedReplay();
     void PendingNativeCloneOriginsSurviveMissingOrEmptyMember();
+    void OldDoodadColoursInProjectsAreConverted();
     void SaveCommitRejectsRevisionDrift();
     void TerrainSaveReadbackGatesCommit_data();
     void TerrainSaveReadbackGatesCommit();
@@ -1421,6 +1422,73 @@ void EditorProjectTests::PendingNativeCloneOriginsSurviveMissingOrEmptyMember() 
         QVERIFY(!project.HasUnsavedMapChanges());
         QCOMPARE(Sha256File(source).value, sourceHash.value);
     }
+}
+
+// 0.8 及以前存的工程里，第 1 版装饰物表的颜色一种变化记一个字段，字段都不带变化号。打开时换成现在的写法，没改过的照原字节，改了照样能写。
+void EditorProjectTests::OldDoodadColoursInProjectsAreConverted() {
+    using namespace ObjectData;
+    constexpr auto type = ObjectType::Doodad;
+    constexpr auto slot = static_cast<std::size_t>(type);
+    QTemporaryDir root; QVERIFY(root.isValid());
+    MapDataFixtures::Fixture table;
+    table.Int(1); table.Int(1); table.Raw("YOks"); table.Int(0); table.Int(3);
+    for (const auto& [field, value] : {std::pair{"dvr2", 120}, std::pair{"dvb0", 130}, std::pair{"donc", 1}}) {
+        table.Raw(field); table.Int(0); table.Int(value); table.Int(0);
+    }
+    table.Int(0);
+    const auto source = std::filesystem::path(root.filePath("source.mpq").toStdWString());
+    QVERIFY(WriteVerifiedArchive(source, std::vector<MapArchiveMember>{{"war3map.w3i", MapDataFixtures::FullMapSettingsV25().bytes},
+        {"war3map.w3d", table.bytes}}).Succeeded());
+    auto archive = MapArchiveSession::Open(source); QVERIFY(archive.Succeeded());
+    const auto workspace = root.filePath("workspace"); QVERIFY(QDir().mkpath(workspace));
+    const NativeObjectCodec codec(type);
+    auto native = codec.Parse(table.bytes); QVERIFY(native.Succeeded());
+    const auto text = ConvertNativeObjectDataToLni(type, table.bytes); QVERIFY(text.Succeeded() && text.value);
+    auto editable = LniObjectCodec(type).Parse(*text.value); QVERIFY(editable.Succeeded());
+    EditorProject project;
+    project.sourceArchivePath_ = source;
+    project.projectRoot_ = std::filesystem::path(workspace.toStdWString());
+    project.archiveSession_ = std::make_unique<MapArchiveSession>(std::move(*archive.value));
+    project.LoadMapDocument();
+    project.objectDocuments_[slot].reset(static_cast<LniObjectDocument*>(editable.document.release()));
+    project.nativeObjectDocuments_[slot].reset(static_cast<NativeObjectDocument*>(native.document.release()));
+    project.ResetEditTracking();
+    const auto target = std::filesystem::path(root.filePath("current.forge").toStdWString());
+    const auto saved = project.SaveProjectToPath(target); QVERIFY2(saved.Succeeded(), ReadDiagnosticText(saved).c_str());
+
+    auto forge = MapArchiveSession::Open(target); QVERIFY(forge.Succeeded());
+    std::vector<MapArchiveMember> members(forge.value->Members().begin(), forge.value->Members().end());
+    const auto overlay = std::ranges::find(members, std::string("overlay/table/doodad.ini"), &MapArchiveMember::name);
+    QVERIFY(overlay != members.end());
+    QByteArray old(reinterpret_cast<const char*>(overlay->data.data()), static_cast<qsizetype>(overlay->data.size()));
+    for (const auto& [now, before] : {std::pair{"dvr1[0,0,2]", "dvr2"}, std::pair{"dvb1[0,0,10]", "dvb0"}, std::pair{"donc[0,0,0]", "donc"}}) {
+        QCOMPARE(old.count(now), 1);
+        old.replace(now, before);
+    }
+    const auto* begin = reinterpret_cast<const std::byte*>(old.constData());
+    overlay->data.assign(begin, begin + old.size());
+    const auto earlier = std::filesystem::path(root.filePath("earlier.forge").toStdWString());
+    QVERIFY(WriteVerifiedArchive(earlier, members).Succeeded());
+
+    const auto prepared = PrepareProjectOpen(earlier); QVERIFY2(prepared.Succeeded(), ReadDiagnosticText(prepared).c_str());
+    auto* restored = (*prepared.value)->objects[slot].get(); QVERIFY(restored);
+    const ObjectKey object{type, "YOks"};
+    const auto* record = restored->FindObject(object); QVERIFY(record);
+    const auto value = [record](const ModificationKey& key) {
+        for (const auto& field : record->modifications)
+            if (field.key == key) if (const auto* number = std::get_if<std::int32_t>(&field.value)) return *number;
+        return -1;
+    };
+    const ModificationKey red{"dvr1", std::nullopt, 0u, 2u};
+    QCOMPARE(record->modifications.size(), std::size_t{3});
+    QCOMPARE(value(red), 120);
+    QCOMPARE(value({"dvb1", std::nullopt, 0u, 10u}), 130);
+    auto candidate = *project.nativeObjectDocuments_[slot];
+    QVERIFY(ApplyLniChangesToNative(candidate, *restored).Succeeded());
+    QVERIFY(codec.Serialize(candidate).value == std::optional{table.bytes});
+    QVERIFY(restored->SetModification(object, red, std::int32_t{121}).Succeeded());
+    QVERIFY(ApplyLniChangesToNative(candidate, *restored).Succeeded());
+    QCOMPARE(candidate.Version(), 2);
 }
 
 void EditorProjectTests::ObjectAndTriggerUndoSurviveProjectReopen() {

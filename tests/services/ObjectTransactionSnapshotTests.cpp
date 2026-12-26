@@ -212,17 +212,17 @@ void AllSevenTypesAndOriginalGroupingRoundTrip() {
         "new original override survives the complete candidate readback");
 }
 
-void VersionOneEditsAreNarrowAndUnknownVersionsReject() {
+void VersionOneIsWrittenAsVersionTwoAndUnknownVersionsReject() {
     const auto original = Native(ObjectType::Unit, 1);
     auto edited = LniFromNative(ObjectType::Unit, original);
-    Require(edited.SetModification({ObjectType::Unit, "hfoo"}, {"uhpm"}, std::int32_t{900}).Succeeded(), "v1 existing value is edited");
+    const auto untouched = ObjectTransactionSnapshot::Freeze(edited, original, SourceSha());
+    Require(untouched.Succeeded() && untouched.value && std::ranges::equal((*untouched.value)->EncodedNative(), original),
+        "an unedited v1 member keeps its bytes and version");
+    Require(edited.SetModification({ObjectType::Unit, "hfoo"}, {"uhpm"}, std::int32_t{900}).Succeeded()
+        && edited.AddObject("H009", "hfoo").Succeeded(), "v1 value and structure edits");
     const auto frozen = ObjectTransactionSnapshot::Freeze(edited, original, SourceSha());
-    Require(frozen.Succeeded() && frozen.value && (*frozen.value)->CandidateNative().Version() == 1,
-        "v1 existing-value edit retains the source version");
-    Require(edited.AddObject("H009", "hfoo").Succeeded(), "LNI can represent a structure edit for the v1 rejection test");
-    const auto rejected = ObjectTransactionSnapshot::Freeze(edited, original, SourceSha());
-    RequireRejected(rejected, "OBJECT_TRANSACTION_APPLY_REJECTED");
-    Require(HasCode(rejected.diagnostics, "native-v1-structure-unsupported"), "v1 refusal explains the exact structure capability boundary");
+    Require(frozen.Succeeded() && frozen.value && (*frozen.value)->CandidateNative().Version() == 2
+        && (*frozen.value)->CandidateNative().FindObject({ObjectType::Unit, "H009"}), "an edited v1 member is written as v2 with the new object");
     const auto unsupported = Native(ObjectType::Unit, 3);
     const auto current = LniFromNative(ObjectType::Unit, Native());
     const auto unknown = ObjectTransactionSnapshot::Freeze(current, unsupported, SourceSha());
@@ -262,7 +262,7 @@ int main() {
         RejectInvalidValuesWithoutPartialState();
         DistinguishMissingEmptyAndValidEmptyMember();
         AllSevenTypesAndOriginalGroupingRoundTrip();
-        VersionOneEditsAreNarrowAndUnknownVersionsReject();
+        VersionOneIsWrittenAsVersionTwoAndUnknownVersionsReject();
         OpaqueFieldsKeepActualNativeBytesOrReject();
         MemberByteBudgetRejectsBeforeParsing();
         std::cout << "ObjectTransactionSnapshotTests: 7 groups passed\n";

@@ -364,14 +364,17 @@ std::vector<std::byte> MinimalUnitData(std::int32_t health) {
 constexpr std::array kClassicObjectV1Types{ObjectType::Unit, ObjectType::Ability, ObjectType::Item,
     ObjectType::Upgrade, ObjectType::Doodad, ObjectType::Destructable};
 
-std::vector<std::byte> MinimalObjectV1(ObjectType type, std::int32_t value = 42) {
+// 第 1 版改过以后写成第 2 版：装饰物的每个字段多两个零，别的类别只有版本号不同。
+std::vector<std::byte> MinimalObjectV1(ObjectType type, std::int32_t value = 42, bool upgraded = false) {
     MapDataFixtures::Fixture fixture;
-    fixture.Int(1); fixture.Int(1); fixture.Raw("hfoo"); fixture.Int(0); fixture.Int(2);
-    fixture.Raw("I001"); fixture.Int(0);
-    if (type == ObjectType::Ability || type == ObjectType::Upgrade) { fixture.Int(2); fixture.Int(3); }
+    const auto indexes = [&](std::int32_t level, std::int32_t data) {
+        if (type == ObjectType::Ability || type == ObjectType::Upgrade) { fixture.Int(level); fixture.Int(data); }
+        else if (upgraded && type == ObjectType::Doodad) { fixture.Int(0); fixture.Int(0); }
+    };
+    fixture.Int(upgraded ? 2 : 1); fixture.Int(1); fixture.Raw("hfoo"); fixture.Int(0); fixture.Int(2);
+    fixture.Raw("I001"); fixture.Int(0); indexes(2, 3);
     fixture.Int(value); fixture.Raw("hfoo");
-    fixture.Raw("S001"); fixture.Int(3);
-    if (type == ObjectType::Ability || type == ObjectType::Upgrade) { fixture.Int(4); fixture.Int(5); }
+    fixture.Raw("S001"); fixture.Int(3); indexes(4, 5);
     fixture.String(std::string_view{"A\xd6\xd0", 3}); fixture.Int(0); fixture.Int(0);
     return fixture.bytes;
 }
@@ -5000,8 +5003,7 @@ void NativeWorkbenchTests::ClassicV1FieldsUseGuiUndoSaveAndBackups() {
         const auto index = static_cast<std::size_t>(type);
         selectType(type);
         auto* native = window.project_->nativeObjectDocuments_[index].get();
-        QVERIFY(native && native->Version() == 1 && !native->IsEditable());
-        QVERIFY(native->Supports(ObjectData::NativeObjectOperation::EditExistingValue));
+        QVERIFY(native && native->Version() == 1 && native->IsEditable());
         auto* model = window.objectsModule_->objectFieldModel_;
         const int row = valueRow(); QVERIFY(row >= 0);
         QVERIFY(model->flags(model->index(row, 3)).testFlag(Qt::ItemIsEditable));
@@ -5033,11 +5035,8 @@ void NativeWorkbenchTests::ClassicV1FieldsUseGuiUndoSaveAndBackups() {
         if (!archive.Succeeded() || !archive.value) return false;
         for (const auto type : kClassicObjectV1Types) {
             const auto member = archive.value->ReadMember(ObjectData::NativeFileName(type));
-            const auto expected = MinimalObjectV1(type, changed ? 142 + static_cast<std::int32_t>(type) : 42);
+            const auto expected = MinimalObjectV1(type, changed ? 142 + static_cast<std::int32_t>(type) : 42, true);
             if (!member.Succeeded() || member.value != std::optional{expected}) return false;
-            auto parsed = NativeObjectCodec(type).Parse(*member.value);
-            const auto* native = parsed.Succeeded() ? dynamic_cast<ObjectData::NativeObjectDocument*>(parsed.document.get()) : nullptr;
-            if (!native || native->Version() != 1) return false;
         }
         return archive.value->ReadMember("Unmanaged/preserve.bin").value == std::optional{Bytes("original opaque payload")};
     };
@@ -5063,25 +5062,35 @@ void NativeWorkbenchTests::ClassicV1FieldsUseGuiUndoSaveAndBackups() {
     for (const auto type : kClassicObjectV1Types) {
         const auto index = static_cast<std::size_t>(type);
         QVERIFY(reopened.project_->nativeObjectDocuments_[index]);
-        QCOMPARE(reopened.project_->nativeObjectDocuments_[index]->Version(), 1);
+        QCOMPARE(reopened.project_->nativeObjectDocuments_[index]->Version(), 2);
         QCOMPARE(IntegerOverride(reopened.project_->objectDocuments_[index]->FindObject({type, "hfoo"}), "I001").value_or(-1),
             142 + static_cast<std::int32_t>(type));
     }
-    // LNI 可表达新增字段不代表 v1 可以写出该结构；实际 GUI 保存入口必须整体拒绝。
-    const auto rejected = NativePath(fixture.filePath(QStringLiteral("rejected-new-field.w3x")));
+    // 旧图上也能直接新建物体、加字段；没动过的类别一个字节不变。
+    const auto grown = NativePath(fixture.filePath(QStringLiteral("new-object.w3x")));
     const auto redoneHash = Sha256File(redone); QVERIFY(redoneHash.Succeeded());
-    auto* unit = reopened.project_->objectDocuments_[0].get(); QVERIFY(unit);
-    const auto frozenNative = NativeObjectCodec(ObjectType::Unit).Serialize(*reopened.project_->nativeObjectDocuments_[0]);
-    QVERIFY(unit->SetModification({ObjectType::Unit, "hfoo"}, {"NEW1"}, std::int32_t{99}).Succeeded());
-    reopened.objectsModule_->objectCategories_->setCurrentRow(0);
-    reopened.objectsModule_->MarkCurrentObjectDocumentDirty();
-    QVERIFY(!reopened.SaveMapArchiveToPath(rejected));
-    QVERIFY(!std::filesystem::exists(rejected));
-    QVERIFY(NativeObjectCodec(ObjectType::Unit).Serialize(*reopened.project_->nativeObjectDocuments_[0]).value == frozenNative.value);
-    QVERIFY(Sha256File(redone).value == redoneHash.value);
+    MainWindow old(MainWindow::StartupMode::HeadlessProbe);
+    old.project_->war3GameRoot_ = window.project_->war3GameRoot_;
+    QVERIFY(old.OpenMapArchivePath(source));
+    old.project_->compilerDataRoot_ = window.project_->compilerDataRoot_;
+    old.project_->activeUiDataRoot_.clear();
+    auto* unit = old.project_->objectDocuments_[0].get(); QVERIFY(unit);
+    QVERIFY(unit->AddObject("h100", "hfoo").Succeeded()
+        && unit->SetModification({ObjectType::Unit, "h100"}, {"NEW1"}, std::int32_t{99}).Succeeded());
+    old.objectsModule_->objectCategories_->setCurrentRow(0);
+    old.objectsModule_->MarkCurrentObjectDocumentDirty();
+    QVERIFY2(old.SaveMapArchiveToPath(grown), qPrintable(LastMapSaveDiagnostics(*old.project_->diagnosticsModel_)));
+    auto grownArchive = MapArchiveSession::Open(grown); QVERIFY(grownArchive.Succeeded() && grownArchive.value);
+    for (const auto type : kClassicObjectV1Types) {
+        const auto member = grownArchive.value->ReadMember(ObjectData::NativeFileName(type)); QVERIFY(member.Succeeded() && member.value);
+        if (type != ObjectType::Unit) { QVERIFY(member.value == std::optional{MinimalObjectV1(type)}); continue; }
+        auto parsed = NativeObjectCodec(type).Parse(*member.value);
+        const auto* native = parsed.Succeeded() ? dynamic_cast<ObjectData::NativeObjectDocument*>(parsed.document.get()) : nullptr;
+        QVERIFY(native && native->Version() == 2 && native->FindObject({type, "h100"}));
+    }
     QVERIFY(Sha256File(source).value == sourceHash.value);
     QCOMPARE(ReadFile(backups.front()), originalBytes);
-    QByteArray receipt("evidence=Qt ObjectFieldModel edit, category Undo/Redo, MapSave, version1 reread, exact member undo, in-place backup\n");
+    QByteArray receipt("evidence=Qt ObjectFieldModel edit, category Undo/Redo, MapSave, version2 reread, exact member undo, in-place backup\n");
     receipt += "source_sha256=" + QByteArray::fromStdString(*sourceHash.value) + "\n";
     receipt += "redone_sha256=" + QByteArray::fromStdString(*redoneHash.value) + "\n";
     auto workingArchive = MapArchiveSession::Open(working), undoneArchive = MapArchiveSession::Open(undone);
@@ -5180,7 +5189,7 @@ void NativeWorkbenchTests::OptionalRealClassicV1FieldUsesGuiSave() {
     QVERIFY(changedMember.value != sourceMember.value);
     auto parsed = NativeObjectCodec(type).Parse(*changedMember.value);
     const auto* native = parsed.Succeeded() ? dynamic_cast<ObjectData::NativeObjectDocument*>(parsed.document.get()) : nullptr;
-    QVERIFY(native && native->Version() == 1);
+    QVERIFY(native && native->Version() == 2);
     const auto* changedObject = native->FindObject(*selected); QVERIFY(changedObject);
     QVERIFY(std::any_of(changedObject->modifications.begin(), changedObject->modifications.end(),
         [&](const auto& value) { return value.key == field && value.value == ObjectData::Value{after}; }));
@@ -5192,12 +5201,17 @@ void NativeWorkbenchTests::OptionalRealClassicV1FieldUsesGuiSave() {
     window.objectsModule_->undoObjectEdit_->click();
     QVERIFY(window.SaveMapArchiveToPath(undo));
     auto restored = MapArchiveSession::Open(undo); QVERIFY(restored.Succeeded() && restored.value);
-    for (const auto& member : original.value->Members())
-        QVERIFY(restored.value->ReadMember(member.name).value == std::optional{member.data});
+    for (const auto& member : original.value->Members()) {
+        const auto now = restored.value->ReadMember(member.name); QVERIFY(now.Succeeded() && now.value);
+        if (ObjectData::ObjectTypeFromNativeFileName(member.name) != type) { QVERIFY(*now.value == member.data); continue; }
+        const NativeObjectCodec codec(type);
+        const auto before = codec.Parse(member.data), after = codec.Parse(*now.value);
+        QVERIFY(before.Succeeded() && after.Succeeded() && codec.Diff(*before.document, *after.document).changes.empty());
+    }
     QVERIFY(Sha256File(source).value == sourceHash.value && Sha256File(copy).value == sourceHash.value);
     const auto beforeMemberHash = Sha256(*sourceMember.value), afterMemberHash = Sha256(*changedMember.value);
     QVERIFY(beforeMemberHash.Succeeded() && afterMemberHash.Succeeded());
-    QByteArray receipt("evidence=real source copy, Qt existing-field edit, common pure-data save, version1 reread, exact member undo\n");
+    QByteArray receipt("evidence=real source copy, Qt existing-field edit, common pure-data save, version2 reread, semantic member undo\n");
     receipt += "source_sha256=" + QByteArray::fromStdString(*sourceHash.value) + "\n";
     receipt += "member=" + QByteArray::fromStdString(std::string(name)) + "\nobject=" + QByteArray::fromStdString(selected->rawcode)
         + "\nfield=" + QByteArray::fromStdString(field.fieldId) + "\nbefore_member_sha256=" + QByteArray::fromStdString(*beforeMemberHash.value)

@@ -251,14 +251,6 @@ void PrepareObjects(MapSaveTask& task, ScriptSaveInputSources& inputs) {
         if (type == ObjectData::ObjectType::Unit) inputs.units.assign(records.begin(), records.end());
         if (type == ObjectData::ObjectType::Item) inputs.items.assign(records.begin(), records.end());
         if (type == ObjectData::ObjectType::Ability) inputs.abilities.assign(records.begin(), records.end());
-        if (native->Version() == 1) {
-            const auto warning = "native-v1-" + std::string(ObjectData::ToString(type)) + "-read-only";
-            Require(native->Supports(ObjectData::NativeObjectOperation::EditExistingValue)
-                && !native->Supports(ObjectData::NativeObjectOperation::ReplaceFromTemplate)
-                && parsed.diagnostics.size() == 1 && parsed.diagnostics.front().severity == DiagnosticSeverity::Warning
-                && parsed.diagnostics.front().code == warning, "经典物编只读资格不匹配");
-            continue;
-        }
         Require(native->Supports(ObjectData::NativeObjectOperation::ReplaceFromTemplate)
             && parsed.diagnostics.empty(), "真实物编未获模板无损基线资格");
         const auto lniBytes = Take(ObjectData::ConvertNativeObjectDataToLni(type, bytes), "真实物编投影失败");

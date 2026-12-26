@@ -131,9 +131,9 @@ Result<std::optional<MapArchiveMember>> SyncSkinObjects(ObjectType type, std::sp
             });
     });
     if (removed.empty() && added.empty() && changed.empty()) return SyncResult::Success(std::nullopt);
-    if (!document->Supports(NativeObjectOperation::EditStructure))
+    if (!document->IsEditable())
         return Reject("SKIN_OBJECT_READONLY", skin.name + " 也保存着这些物体的名称、图标等外观字段，但它不能修改："
-            + document->StructureEditBlockReason() + "。未写出地图。");
+            + document->EditBlockReason() + "。未写出地图。");
 
     // 先复制再删除：复制来源可能在同一次编辑里被删掉。编号被沿用的，要先删旧记录才能复制进来。
     const auto clone = [&](const Added& item) -> Status {

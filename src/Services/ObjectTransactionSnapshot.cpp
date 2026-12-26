@@ -88,12 +88,22 @@ std::optional<std::span<const std::byte>> OriginBytes(const ObjectModification& 
         static_cast<std::size_t>(field.origin->length));
 }
 
+// 第 1 版装饰物的字段写成第 2 版时，编号和值类型后面多了变化号、数据号两个整数，其余字节相同。
+bool SameRecordBytes(std::span<const std::byte> before, std::span<const std::byte> after, bool widened) {
+    if (!widened) return std::ranges::equal(before, after);
+    constexpr std::size_t kHead = 8, kIndexes = 8;
+    return before.size() >= kHead && after.size() == before.size() + kIndexes
+        && std::ranges::equal(before.first(kHead), after.first(kHead))
+        && std::ranges::equal(before.subspan(kHead), after.subspan(kHead + kIndexes));
+}
+
 Status PreserveOpaque(const LniObjectDocument& edited, const NativeObjectDocument& original,
     const NativeObjectDocument& reopened, std::span<const std::byte> source,
     std::span<const std::byte> encoded) {
     if (std::none_of(edited.Objects().begin(), edited.Objects().end(), [](const ObjectRecord& object) {
             return std::any_of(object.modifications.begin(), object.modifications.end(), IsOpaque);
         })) return Status::Ok();
+    const bool widened = original.Type() == ObjectType::Doodad && original.Version() == 1 && reopened.Version() == 2;
     std::unordered_map<std::string_view, const ObjectRecord*> originals, candidates;
     for (const auto& object : original.Objects()) originals.emplace(object.key.rawcode, &object);
     for (const auto& object : reopened.Objects()) candidates.emplace(object.key.rawcode, &object);
@@ -114,7 +124,7 @@ Status PreserveOpaque(const LniObjectDocument& edited, const NativeObjectDocumen
                 return Fail("OBJECT_TRANSACTION_OPAQUE_LOSS", "不透明物编字段在候选中丢失或改变：" + object.key.rawcode + "/" + field.key.fieldId);
             }
             const auto oldBytes = OriginBytes(*old->second, source), newBytes = OriginBytes(*saved->second, encoded);
-            if (!oldBytes || !newBytes || !std::ranges::equal(*oldBytes, *newBytes)) {
+            if (!oldBytes || !newBytes || !SameRecordBytes(*oldBytes, *newBytes, widened)) {
                 return Fail("OBJECT_TRANSACTION_OPAQUE_LOSS", "不透明字段的原生字节范围没有完整保留：" + object.key.rawcode + "/" + field.key.fieldId);
             }
         }
@@ -185,7 +195,7 @@ SnapshotResult ObjectTransactionSnapshot::Freeze(const LniObjectDocument& edited
             if (!document)
                 return Reject("OBJECT_TRANSACTION_NATIVE_INVALID", "原生物编成员无法可靠解析。", parsed.diagnostics);
             const auto valid = nativeCodec.Validate(*document);
-            if (!valid.Succeeded() || !document->Supports(NativeObjectOperation::EditExistingValue))
+            if (!valid.Succeeded() || !document->IsEditable())
                 return Reject("OBJECT_TRANSACTION_NATIVE_UNSUPPORTED", "原生物编版本、结构或唯一身份不支持本事务。", valid.diagnostics);
             const auto sourceRoundtrip = nativeCodec.Serialize(*document);
             if (!sourceRoundtrip.Succeeded() || !sourceRoundtrip.value || *sourceRoundtrip.value != *original)

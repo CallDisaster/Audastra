@@ -129,19 +129,7 @@ bool ObjectModule::CommitBatchFieldValue(const std::vector<ObjectKey>& targets,
     }
     if (changed.empty()) return true;
     if (!typedValue) return false;
-    const auto* native = project_->nativeObjectDocuments_[index].get();
-    if (native && native->Supports(NativeObjectOperation::EditExistingValue)
-        && !native->Supports(NativeObjectOperation::EditStructure)) {
-        // 有限档位在进入撤销栈前走同一native回灌预检；不能在批量入口新增源中不存在的字段。
-        auto checked = *native;
-        const auto writable = ApplyLniChangesToNative(checked, validated,
-            project_->objectFieldSchema_.get(), project_->standardCatalog_.get());
-        if (!writable.Succeeded()) {
-            project_->AddDiagnostics(writable.diagnostics);
-            ShowStatus(tr("这批修改超出当前物编版本的已有字段写出范围"), 7000);
-            return false;
-        }
-    } else if (!EnsureObjectDocument(index)) return false;
+    if (!EnsureObjectDocument(index)) return false;
     auto applied = ApplyBatchModification(*document, changed, field, *typedValue);
     if (!applied.Succeeded() || !applied.value ||
         applied.value->DocumentFingerprint() != validated.DocumentFingerprint()) return false;

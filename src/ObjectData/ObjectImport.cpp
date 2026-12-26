@@ -72,8 +72,8 @@ Result<std::vector<std::byte>> ConvertNativeObjectDataToLni(
 
 namespace {
 
-ModificationKey NativeAddress(ObjectType type, ModificationKey key, std::int32_t version = 2) {
-    if (type == ObjectType::Doodad && version != 1) {
+ModificationKey NativeAddress(ObjectType type, ModificationKey key) {
+    if (type == ObjectType::Doodad) {
         if (key.level.value_or(0) == 0) key.level.reset();
         key.variation = key.variation.value_or(0);
         key.dataIndex = key.dataIndex.value_or(0);
@@ -90,12 +90,10 @@ ModificationKey NativeAddress(ObjectType type, ModificationKey key, std::int32_t
 }
 
 // 按格式对齐 LNI 占位索引，包含本次新增对象；非零非法索引留给写入器拒绝。
-void AlignLevelPlaceholders(
-    const NativeObjectDocument& nativeDocument,
-    std::vector<ObjectRecord>& lniObjects) {
+void AlignLevelPlaceholders(ObjectType type, std::vector<ObjectRecord>& lniObjects) {
     for (auto& lniObject : lniObjects) {
         for (auto& modification : lniObject.modifications) {
-            modification.key = NativeAddress(nativeDocument.Type(), std::move(modification.key), nativeDocument.Version());
+            modification.key = NativeAddress(type, std::move(modification.key));
         }
     }
 }
@@ -144,7 +142,7 @@ void AlignLevelPlaceholders(
         const ObjectKey parentKey{type, *parentRawcode};
         const auto* parent = nativeBaseline->FindObject(parentKey);
         if (parent && !parent->parentRawcode) {
-            const auto aligned = NativeAddress(type, key, nativeBaseline->Version());
+            const auto aligned = NativeAddress(type, key);
             if (const auto parentType = nativeBaseline->ModificationValueType(parentKey, aligned);
                 parentType && NativeValueCompatible(*parentType, value)) {
                 return *parentType;
@@ -301,7 +299,7 @@ Status ApplyLniChangesToNativeStaged(
     std::vector<ObjectRecord> lniObjects(
         sourceObjects.begin(), sourceObjects.end());
     // 先消除 LNI 为 variation 补出的 level=0 等占位，才能精确匹配只读字段。
-    AlignLevelPlaceholders(nativeDocument, lniObjects);
+    AlignLevelPlaceholders(nativeDocument.Type(), lniObjects);
     for (auto& lniObject : lniObjects) {
         using FieldIdentity = std::tuple<std::string, std::optional<std::uint32_t>,
             std::optional<std::uint32_t>, std::optional<std::uint32_t>>;
@@ -529,7 +527,7 @@ std::vector<ObjectKey> RecreatedObjects(const NativeObjectDocument& nativeDocume
     return old;
 }
 Status RemoveRecreatedObjects(NativeObjectDocument& nativeDocument, const LniObjectDocument& lniDocument) {
-    if (!nativeDocument.Supports(NativeObjectOperation::EditStructure)) return Status::Ok(); // 由后面的检查说明原因
+    if (!nativeDocument.IsEditable()) return Status::Ok(); // 由后面的检查说明原因
     for (const auto& key : RecreatedObjects(nativeDocument, lniDocument))
         if (auto removed = nativeDocument.DeleteCustomObject(key); !removed.Succeeded()) return removed;
     return Status::Ok();
@@ -549,8 +547,8 @@ Result<std::vector<std::size_t>> PlanNativeCloneProjection(
         return reject("lni-clone-source-budget", "克隆来源记录超过预算。");
     }
     if (!lniDocument.IsStructurallySafe() || nativeDocument.Type() != lniDocument.Type()
-        || !nativeDocument.Supports(NativeObjectOperation::EditStructure)) {
-        return reject("lni-native-clone-unsafe", "克隆要求同类、结构完整且允许结构编辑的实际 native 基线。");
+        || !nativeDocument.IsEditable()) {
+        return reject("lni-native-clone-unsafe", "克隆要求同类、结构完整且允许编辑的实际 native 基线。");
     }
     if (!RecreatedObjects(nativeDocument, lniDocument).empty()) {
         auto remaining = nativeDocument;
@@ -752,8 +750,8 @@ Status ApplyLniChangesToNative(
     if (nativeDocument.Type() != lniDocument.Type()) {
         return Status::Failure("ObjectData.Import", "lni-native-type-mismatch", "LNI 与 native 文档的物体类型不一致。");
     }
-    if (!nativeDocument.Supports(NativeObjectOperation::EditExistingValue) || !lniDocument.IsStructurallySafe()) {
-        return Status::Failure("ObjectData.Import", "lni-native-document-unsafe", "写回要求两侧文档结构完整且 native 文档允许已有字段值编辑。");
+    if (!nativeDocument.IsEditable() || !lniDocument.IsStructurallySafe()) {
+        return Status::Failure("ObjectData.Import", "lni-native-document-unsafe", "写回要求两侧文档结构完整且 native 文档允许编辑。");
     }
     // 保留全部来源字节及内部索引的隔离副本；任何后续失败均不会污染调用方。
     NativeObjectDocument staged = nativeDocument;
@@ -761,11 +759,8 @@ Status ApplyLniChangesToNative(
     const auto plan = PlanNativeCloneProjection(staged, lniDocument, schema);
     if (!plan.Succeeded()) { Status failed; failed.diagnostics = plan.diagnostics; return failed; }
     std::vector<ObjectRecord> sourceObjects(lniDocument.Objects().begin(), lniDocument.Objects().end());
-    AlignLevelPlaceholders(nativeDocument, sourceObjects);
-    // v1 不展平父链或补继承字段，否则值编辑会暗中改变源结构。
-    auto flattened = nativeDocument.Supports(NativeObjectOperation::EditStructure)
-        ? FlattenCustomParents(nativeDocument, sourceObjects, standardCatalog, schema)
-        : Result<std::vector<ObjectRecord>>::Success(sourceObjects);
+    AlignLevelPlaceholders(nativeDocument.Type(), sourceObjects);
+    auto flattened = FlattenCustomParents(nativeDocument, sourceObjects, standardCatalog, schema);
     if (!flattened.Succeeded() || !flattened.value) {
         Status failed;
         failed.diagnostics = std::move(flattened.diagnostics);
@@ -804,7 +799,7 @@ Result<LniObjectDocument> MergeGeneratedNativeWithLniEdits(
     if (!nativeBaseline.Supports(NativeObjectOperation::ReplaceFromTemplate) ||
         !currentEditable.IsStructurallySafe() ||
         !generatedNative.Supports(NativeObjectOperation::ReplaceFromTemplate)) {
-        return MergeFailure("lni-merge-document-unsafe", "三方合并要求两个可编辑经典 v2 native 和结构安全的 LNI。");
+        return MergeFailure("lni-merge-document-unsafe", "三方合并要求两个可以整类替换的 native 和结构安全的 LNI。");
     }
     const NativeObjectCodec nativeCodec(type);
     const auto generatedBytes = nativeCodec.Serialize(generatedNative);
@@ -921,6 +916,11 @@ Result<LniObjectDocument> MergeGeneratedNativeWithLniEdits(
         failed.diagnostics.insert(failed.diagnostics.end(),
             projected.diagnostics.begin(), projected.diagnostics.end());
         return failed;
+    }
+    // 模板把旧格式的文件重写了一遍、值却都没有变：两边只差格式，照新格式写出来再比。
+    if (projection.Version() < generatedNative.Version()) {
+        const Status upgraded = projection.UpgradeFormat();
+        if (!upgraded.Succeeded()) return MergeMutationFailure("编辑基线不能换成新格式。", upgraded);
     }
     const auto projectedBytes = nativeCodec.Serialize(projection);
     if (!projectedBytes.Succeeded() || !projectedBytes.value ||

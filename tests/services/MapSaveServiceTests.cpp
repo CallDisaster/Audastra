@@ -131,18 +131,22 @@ std::string ObjectV1MemberHash(std::span<const std::byte> bytes) {
     return *hashed.value;
 }
 
-std::vector<std::byte> SyntheticObjectV1(ObjectData::ObjectType type) {
+// 第 1 版改过以后写成第 2 版：装饰物的每个字段多两个零，别的类别只有版本号不同。
+std::vector<std::byte> SyntheticObjectV1(ObjectData::ObjectType type, bool upgraded = false) {
     MapDataFixtures::Fixture fixture;
-    fixture.Int(1); fixture.Int(1); fixture.Raw("hfoo"); fixture.Int(0); fixture.Int(2);
+    const auto indexes = [&] { if (upgraded && type == ObjectData::ObjectType::Doodad) { fixture.Int(0); fixture.Int(0); } };
+    fixture.Int(upgraded ? 2 : 1); fixture.Int(1); fixture.Raw("hfoo"); fixture.Int(0); fixture.Int(2);
     fixture.Raw("I001"); fixture.Int(0);
     if (type == ObjectData::ObjectType::Ability || type == ObjectData::ObjectType::Upgrade) {
         fixture.Int(2); fixture.Int(3);
     }
+    indexes();
     fixture.Int(42); fixture.Raw("hfoo");
     fixture.Raw("S001"); fixture.Int(3);
     if (type == ObjectData::ObjectType::Ability || type == ObjectData::ObjectType::Upgrade) {
         fixture.Int(4); fixture.Int(5);
     }
+    indexes();
     fixture.String(std::string_view{"A\xd6\xd0", 3}); fixture.Int(0); fixture.Int(0);
     return fixture.bytes;
 }
@@ -178,8 +182,7 @@ void StageObjectV1Value(MapSaveTask& task, ObjectData::ObjectType type,
     ObjectData::NativeObjectCodec codec(type);
     auto parsed = codec.Parse(*source.value);
     auto* native = parsed.Succeeded() ? dynamic_cast<ObjectData::NativeObjectDocument*>(parsed.document.get()) : nullptr;
-    Require(native && native->Version() == 1 && native->Supports(ObjectData::NativeObjectOperation::EditExistingValue)
-        && !native->IsEditable(), "v1 save task has existing-value capability only");
+    Require(native && native->Version() == (undo ? 2 : 1) && native->IsEditable(), "v1 is written as v2 once it has been edited");
     const auto text = ObjectData::ConvertNativeObjectDataToLni(type, *source.value);
     Require(text.Succeeded() && text.value, "project v1 source into LNI");
     auto editable = ObjectData::LniObjectCodec(type).Parse(*text.value);
@@ -238,7 +241,7 @@ void ExerciseObjectV1MapSave(const std::filesystem::path& source, const std::fil
         auto reread = codec.Parse(*changedBytes.value);
         const auto* changed = reread.Succeeded() ? dynamic_cast<const ObjectData::NativeObjectDocument*>(reread.document.get()) : nullptr;
         const auto* changedObject = changed ? changed->FindObject(change.object) : nullptr;
-        Require(changed && changed->Version() == 1 && changedObject, "v1 candidate reopens with same object identity and version");
+        Require(changed && changed->Version() == 2 && changedObject, "v1 candidate reopens as v2 with the same object identity");
         bool found = false;
         for (const auto& field : changedObject->modifications) {
             if (field.key == change.field && field.value == change.after) found = true;
@@ -253,9 +256,12 @@ void ExerciseObjectV1MapSave(const std::filesystem::path& source, const std::fil
         if (!undo.succeeded) for (const auto& diagnostic : undo.diagnostics)
             std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
         Require(undo.succeeded && undo.nextSession, "v1 inverse edit saves through the same service");
-        VerifyObjectV1UnchangedMembers(*baseline.value, *undo.nextSession, std::nullopt);
+        VerifyObjectV1UnchangedMembers(*baseline.value, *undo.nextSession, type);
         const auto undoneBytes = undo.nextSession->ReadMember(name);
-        Require(undoneBytes.Succeeded() && undoneBytes.value == bytes.value, "v1 undo restores entire native member byte-for-byte");
+        Require(undoneBytes.Succeeded() && undoneBytes.value, "read undone v1 member");
+        const auto undoneDocument = codec.Parse(*undoneBytes.value);
+        Require(undoneDocument.Succeeded() && codec.Diff(*native, *undoneDocument.document).changes.empty(),
+            "undo after saving restores every object and value");
         receipt << ObjectData::ToString(type) << '\t' << change.object.rawcode << '\t' << change.field.fieldId << '\t'
             << (change.field.level ? std::to_string(*change.field.level) : "none") << '\t'
             << (change.field.dataIndex ? std::to_string(*change.field.dataIndex) : "none") << '\t'
@@ -269,7 +275,7 @@ void ExerciseObjectV1MapSave(const std::filesystem::path& source, const std::fil
     Require(receipt.good(), "write v1 member evidence");
     std::ofstream identity(evidence / "source.txt", std::ios::binary);
     identity << "source_sha256=" << *sourceHash.value << "\ncopy_sha256=" << *Sha256File(copy).value
-        << "\nevidence=existing-value edits, common pure-data save, archive reread, exact member undo\n"
+        << "\nevidence=existing-value edits, common pure-data save, archive reread, semantic member undo\n"
         << "script_rebuilt=false; native_editor=false; game_runtime=false\n";
     Require(identity.good(), "write v1 source identity");
     const auto pathText = evidence.u8string();
@@ -292,9 +298,11 @@ void TestClassicV1CommonMapSaveAndTemplateBoundary() {
     generated.checkedBy = "synthetic v1 template-boundary fixture";
     for (const auto type : kClassicV1Types) {
         generated.objectMembers = {{std::string(ObjectData::NativeFileName(type)), SyntheticObjectV1(type)}};
-        const auto bundle = Script::PrepareScriptSaveBundle(generated, "war3map.j");
-        Require(!bundle.Succeeded() && !bundle.value && HasCode(bundle.diagnostics, "SCRIPT_BUNDLE_NATIVE"),
-            "v1 existing-value support never permits generated whole-category template replacement");
+        const auto old = Script::PrepareScriptSaveBundle(generated, "war3map.j");
+        Require(!old.Succeeded() && !old.value && HasCode(old.diagnostics, "SCRIPT_BUNDLE_NATIVE"), "templates never write version 1 members");
+        generated.objectMembers.front().data = SyntheticObjectV1(type, true);
+        const auto upgraded = Script::PrepareScriptSaveBundle(generated, "war3map.j");
+        Require(upgraded.Succeeded() && upgraded.value, "templates may write the version 2 form of an old member");
     }
 }
 

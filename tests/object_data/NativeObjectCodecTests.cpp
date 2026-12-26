@@ -88,10 +88,14 @@ void AppendEndMarker(std::vector<std::byte>& output, std::string_view marker) {
 [[nodiscard]] std::vector<std::byte> BuildFixture(
     ObjectType type, float originalRealValue = 1.25f, float originalUnrealValue = 0.75f,
     std::int32_t version = 2, std::int32_t originalInteger = 42,
-    std::string_view originalString = std::string_view{"A\xd6\xd0", 3}, std::int32_t customInteger = 7) {
+    std::string_view originalString = std::string_view{"A\xd6\xd0", 3}, std::int32_t customInteger = 7,
+    bool zeroIndexes = false) {
     std::vector<std::byte> output;
     AppendInt32(output, version);
     const auto wireType = version == 1 && type == ObjectType::Doodad ? ObjectType::Unit : type;
+    const auto header = [&](std::string_view field, NativeValueType valueType, std::int32_t levelOrVariation, std::int32_t dataIndex) {
+        AppendModificationHeader(output, wireType, field, valueType, zeroIndexes ? 0 : levelOrVariation, zeroIndexes ? 0 : dataIndex);
+    };
 
     // 原始对象表：覆盖四种值类型，并混用两种合法结束标记。
     AppendInt32(output, 1);
@@ -99,19 +103,19 @@ void AppendEndMarker(std::vector<std::byte>& output, std::string_view marker) {
     AppendZeroId(output);
     AppendInt32(output, 4);
 
-    AppendModificationHeader(output, wireType, "I001", NativeValueType::Int32);
+    header("I001", NativeValueType::Int32, 2, 3);
     AppendInt32(output, originalInteger);
     AppendEndMarker(output, {});
 
-    AppendModificationHeader(output, wireType, "R001", NativeValueType::Real);
+    header("R001", NativeValueType::Real, 2, 3);
     AppendFloat(output, originalRealValue);
     AppendEndMarker(output, "hfoo");
 
-    AppendModificationHeader(output, wireType, "U001", NativeValueType::Unreal);
+    header("U001", NativeValueType::Unreal, 2, 3);
     AppendFloat(output, originalUnrealValue);
     AppendEndMarker(output, {});
 
-    AppendModificationHeader(output, wireType, "S001", NativeValueType::String);
+    header("S001", NativeValueType::String, 2, 3);
     for (const char byte : originalString) output.push_back(static_cast<std::byte>(static_cast<unsigned char>(byte)));
     output.push_back(std::byte{0});
     AppendEndMarker(output, "hfoo");
@@ -121,10 +125,16 @@ void AppendEndMarker(std::vector<std::byte>& output, std::string_view marker) {
     AppendId(output, "hfoo");
     AppendId(output, "H001");
     AppendInt32(output, 1);
-    AppendModificationHeader(output, wireType, "ZZZZ", NativeValueType::Int32, 4, 7);
+    header("ZZZZ", NativeValueType::Int32, 4, 7);
     AppendInt32(output, customInteger);
     AppendEndMarker(output, "H001");
     return output;
+}
+
+// 第 1 版改过以后写成的第 2 版：装饰物的每个字段多两个零，别的类别只有版本号不同。
+[[nodiscard]] std::vector<std::byte> BuildUpgraded(ObjectType type, float realValue = 1.25f, float unrealValue = 0.75f,
+    std::int32_t integer = 42, std::string_view text = std::string_view{"A\xd6\xd0", 3}, std::int32_t customInteger = 7) {
+    return BuildFixture(type, realValue, unrealValue, 2, integer, text, customInteger, type == ObjectType::Doodad);
 }
 
 void AppendCloneSourceObject(std::vector<std::byte>& output, ObjectType type, std::string_view id) {
@@ -163,7 +173,8 @@ void AppendCloneSourceObject(std::vector<std::byte>& output, ObjectType type, st
     std::int32_t version = 2) {
     ModificationKey result;
     result.fieldId = std::move(field);
-    if (HasLevelData(type) && !(version == 1 && type == ObjectType::Doodad)) {
+    if (version == 1 && type == ObjectType::Doodad) levelOrVariation = dataIndex = 0; // 第 1 版的装饰物字段没有这两个号
+    if (HasLevelData(type)) {
         result.dataIndex = dataIndex;
         if (type == ObjectType::Doodad) {
             result.variation = levelOrVariation;
@@ -222,8 +233,7 @@ void TestSevenTypesRoundTrip() {
         Check(document->IsStructurallySafe(), "native structure safe");
         Check(document->IsEditable(), "native fixture editable");
         Check(document->Supports(NativeObjectOperation::PreserveSource)
-            && document->Supports(NativeObjectOperation::EditExistingValue)
-            && document->Supports(NativeObjectOperation::EditStructure)
+            && document->Supports(NativeObjectOperation::Edit)
             && document->Supports(NativeObjectOperation::ReplaceFromTemplate), "v2 retains all native operations");
         Check(document->OriginalObjectCount() == 1, "native original count");
         Check(document->CustomObjectCount() == 1, "native custom count");
@@ -425,8 +435,7 @@ void TestAmbiguousIdentityIsReadOnly() {
     Check(serialized.Succeeded() && serialized.value == fixture, "native read-only ambiguity byte passthrough");
     Check(!codec.Validate(*document).Succeeded(), "native ambiguity fails edit validation");
     Check(document->Supports(NativeObjectOperation::PreserveSource)
-        && !document->Supports(NativeObjectOperation::EditExistingValue)
-        && !document->Supports(NativeObjectOperation::EditStructure)
+        && !document->Supports(NativeObjectOperation::Edit)
         && !document->Supports(NativeObjectOperation::ReplaceFromTemplate), "v2 ambiguity only allows original byte preservation");
     const auto edit = document->SetModification({ObjectType::Unit, "hfoo"},
         FixtureKey(ObjectType::Unit, "DUPL"), std::int32_t{9});
@@ -447,7 +456,7 @@ void TestUnknownEndMarkersArePreservedWhileEditing() {
         MarkerCase{ObjectType::Item, 2, false}, MarkerCase{ObjectType::Buff, 2, false},
         MarkerCase{ObjectType::Upgrade, 2, false}, MarkerCase{ObjectType::Doodad, 2, false},
         MarkerCase{ObjectType::Destructable, 2, false}, MarkerCase{ObjectType::Unit, 1, false},
-        MarkerCase{ObjectType::Unit, 1, true},
+        MarkerCase{ObjectType::Unit, 1, true}, MarkerCase{ObjectType::Ability, 1, false},
     };
     const std::array unknownMarker{std::byte{'X'}, std::byte{'9'}, std::byte{'9'}, std::byte{'9'}};
     const std::array binaryMarker{std::byte{0xff}, std::byte{0}, std::byte{0x11}, std::byte{0x7f}};
@@ -461,11 +470,8 @@ void TestUnknownEndMarkersArePreservedWhileEditing() {
         std::copy(binaryMarker.begin(), binaryMarker.end(), source.end() - 4);
         NativeObjectCodec codec(type);
         auto parsed = codec.Parse(source);
-        Check(parsed.Succeeded() && parsed.diagnostics.size() == (markerCase.version == 1 ? 2u : 1u)
-            && std::count_if(parsed.diagnostics.begin(), parsed.diagnostics.end(), [](const Diagnostic& diagnostic) {
-                return diagnostic.code == "native-end-marker-unknown";
-            }) == 1,
-            "complete v2 or Unit v1 has one marker warning alongside any existing version warning");
+        Check(parsed.Succeeded() && parsed.diagnostics.size() == 1 && parsed.diagnostics.front().code == "native-end-marker-unknown",
+            "a complete document has exactly one marker warning");
         const auto markerDiagnostic = std::find_if(parsed.diagnostics.begin(), parsed.diagnostics.end(), [](const Diagnostic& diagnostic) {
             return diagnostic.code == "native-end-marker-unknown";
         });
@@ -496,14 +502,10 @@ void TestUnknownEndMarkersArePreservedWhileEditing() {
             && std::get<std::string>(first->modifications[3].value) == std::string{"A\xd6\xd0", 3}
             && std::get<std::int32_t>(last->modifications.front().value) == 7,
             "all four value types and both complete tables remain readable after an unknown marker");
-        const bool v2 = markerCase.version == 2;
         Check(document->Supports(NativeObjectOperation::PreserveSource)
-            && document->Supports(NativeObjectOperation::EditExistingValue)
-            && document->Supports(NativeObjectOperation::EditStructure) == v2 && document->IsEditable() == v2
-            && !document->Supports(NativeObjectOperation::ReplaceFromTemplate),
-            "unknown marker keeps the version's edit authority but never template replacement");
-        Check(document->StructureEditBlockReason().empty() == v2,
-            "only the v1 format, not the unknown marker, blocks structure edits");
+            && document->Supports(NativeObjectOperation::Edit) && document->IsEditable()
+            && !document->Supports(NativeObjectOperation::ReplaceFromTemplate) && document->EditBlockReason().empty(),
+            "an unknown marker keeps the document editable but never allows template replacement");
         Check(codec.Serialize(*document).value == source, "all unknown marker bytes and neighbors roundtrip exactly");
         const auto validation = codec.Validate(*document);
         Check(validation.Succeeded(), "unknown marker alone is a warning, not a validation failure");
@@ -532,20 +534,14 @@ void TestUnknownEndMarkersArePreservedWhileEditing() {
                 && std::get<std::int32_t>(reopened->FindObject(custom)->modifications.front().value) == 98,
                 "edited values survive reopening next to preserved markers");
         }
-        if (v2) {
-            Check(document->AddCustomObject("H002", "hfoo").Succeeded(), "unknown marker no longer blocks adding objects");
-            Check(document->CloneCustomObject(custom, "H003").Succeeded(), "unknown marker no longer blocks cloning objects");
-            Check(document->AddModification(custom, FixtureKey(type, "NEW1"), NativeValueType::Int32, std::int32_t{9}).Succeeded(),
-                "unknown marker no longer blocks adding fields");
-            const auto grown = codec.Serialize(*document);
-            auto reopened = grown.value ? ParseOwned(codec, *grown.value) : nullptr;
-            Check(reopened && reopened->FindObject(ObjectKey{type, "H002"}) && reopened->FindObject(ObjectKey{type, "H003"})
-                && reopened->IsEditable(), "structure edits around unknown markers reopen as a valid editable document");
-        } else {
-            const auto refused = document->AddCustomObject("H002", "hfoo");
-            Check(!refused.Succeeded() && refused.diagnostics.front().code == "native-v1-structure-unsupported",
-                "v1 still refuses structure edits for its own format reason");
-        }
+        Check(document->AddCustomObject("H002", "hfoo").Succeeded(), "unknown marker no longer blocks adding objects");
+        Check(document->CloneCustomObject(custom, "H003").Succeeded(), "unknown marker no longer blocks cloning objects");
+        Check(document->AddModification(custom, FixtureKey(type, "NEW1"), NativeValueType::Int32, std::int32_t{9}).Succeeded(),
+            "unknown marker no longer blocks adding fields");
+        const auto grown = codec.Serialize(*document);
+        auto reopened = grown.value ? ParseOwned(codec, *grown.value) : nullptr;
+        Check(reopened && reopened->FindObject(ObjectKey{type, "H002"}) && reopened->FindObject(ObjectKey{type, "H003"})
+            && reopened->IsEditable(), "structure edits around unknown markers reopen as a valid editable document");
         const auto projection = ConvertNativeObjectDataToLni(type, source);
         Check(projection.Succeeded() && projection.value, "unknown marker still permits a field projection");
         if (projection.value) {
@@ -570,8 +566,7 @@ void TestUnknownEndMarkersStillRequireCompleteBoundaries() {
         const auto* document = dynamic_cast<const NativeObjectDocument*>(parsed.document.get());
         Check(!parsed.Succeeded() && document && !document->IsStructurallySafe()
             && !document->Supports(NativeObjectOperation::PreserveSource)
-            && !document->Supports(NativeObjectOperation::EditExistingValue)
-            && !document->Supports(NativeObjectOperation::EditStructure)
+            && !document->Supports(NativeObjectOperation::Edit)
             && !document->Supports(NativeObjectOperation::ReplaceFromTemplate)
             && !codec.Serialize(*document).Succeeded(),
             "untrusted boundary after unknown marker denies both editing and source serialization");
@@ -586,7 +581,7 @@ void TestUnknownEndMarkersStillRequireCompleteBoundaries() {
     };
     for (const std::int32_t version : {2, 1}) {
         auto source = BuildFixture(ObjectType::Unit, 1.25f, 0.75f, version);
-        // 第一字段的值已完整；v2 和 Unit v1 都必须继续验证到第二张表末尾。
+        // 第一字段的值已完整；两个版本都必须继续验证到第二张表末尾。
         const std::array marker{std::byte{'X'}, std::byte{'9'}, std::byte{'9'}, std::byte{'9'}};
         std::copy(marker.begin(), marker.end(), source.begin() + 32);
         for (std::size_t size = 0; size < source.size(); ++size) {
@@ -605,22 +600,6 @@ void TestUnknownEndMarkersStillRequireCompleteBoundaries() {
         changed = source;
         std::fill_n(changed.begin() + static_cast<std::ptrdiff_t>(customObjectOffset - 4), 4, std::byte{0xff});
         refused(ObjectType::Unit, changed, "native-object-count-invalid");
-        if (version == 1) {
-            changed = source;
-            std::copy_n(source.begin() + 20, 4, changed.begin() + 36);
-            refused(ObjectType::Unit, changed, "native-modification-duplicate");
-            changed = source;
-            std::copy_n(source.begin() + 8, 4, changed.begin() + static_cast<std::ptrdiff_t>(customObjectOffset + 4));
-            refused(ObjectType::Unit, changed, "native-object-id-duplicate");
-        }
-    }
-    for (const auto type : {ObjectType::Ability, ObjectType::Item, ObjectType::Buff,
-        ObjectType::Upgrade, ObjectType::Doodad, ObjectType::Destructable}) {
-        auto source = BuildFixture(type, 1.25f, 0.75f, 1);
-        const auto wireType = type == ObjectType::Doodad ? ObjectType::Unit : type;
-        const auto markerOffset = 20 + (HasLevelData(wireType) ? 16 : 8) + 4;
-        source[markerOffset] = std::byte{'X'};
-        refused(type, source, type == ObjectType::Buff ? "native-version-unsupported" : "native-end-marker-invalid");
     }
     for (const auto type : {ObjectType::Unit, ObjectType::Ability, ObjectType::Item, ObjectType::Buff,
         ObjectType::Upgrade, ObjectType::Doodad, ObjectType::Destructable}) {
@@ -650,7 +629,6 @@ void TestUnknownEndMarkersStillRequireCompleteBoundaries() {
         NativeObjectCodec codec(type);
         const auto document = ParseOwned(codec, source);
         Check(document && document->IsEditable() && document->Supports(NativeObjectOperation::PreserveSource)
-            && document->Supports(NativeObjectOperation::EditExistingValue)
             && !document->Supports(NativeObjectOperation::ReplaceFromTemplate),
             "complete v3 boundary keeps an unknown marker editable");
         if (document) {
@@ -660,8 +638,7 @@ void TestUnknownEndMarkersStillRequireCompleteBoundaries() {
         // 整数段不是恰好一个时含义不确定：只能查看，不能改。
         for (const auto& uncertain : {build({}), build({0, 0})}) {
             const auto readOnly = ParseOwned(codec, uncertain);
-            Check(readOnly && !readOnly->Supports(NativeObjectOperation::EditExistingValue)
-                && !readOnly->Supports(NativeObjectOperation::EditStructure),
+            Check(readOnly && !readOnly->IsEditable(),
                 "v3 with an uncertain set count stays read-only next to an unknown marker");
         }
     }
@@ -670,7 +647,8 @@ void TestUnknownEndMarkersStillRequireCompleteBoundaries() {
     refused(ObjectType::Unit, unsupported, "native-version-unsupported");
 }
 
-void TestClassicV1ExistingValueEdits() {
+// 第 1 版没改过照原字节写回；一改就写成第 2 版，内容和同样改动的第 2 版文件一样（原版编辑器存旧图时也是这样）。
+void TestVersion1IsWrittenAsVersion2OnceEdited() {
     for (const auto type : {ObjectType::Unit, ObjectType::Ability, ObjectType::Item,
         ObjectType::Upgrade, ObjectType::Doodad, ObjectType::Destructable}) {
         const auto source = BuildFixture(type, 1.25f, 0.75f, 1);
@@ -683,81 +661,110 @@ void TestClassicV1ExistingValueEdits() {
         const auto unrealKey = FixtureKey(type, "U001", 2, 3, 1);
         const auto textKey = FixtureKey(type, "S001", 2, 3, 1);
         const auto customKey = FixtureKey(type, "ZZZZ", 4, 7, 1);
-        Check(document->Version() == 1 && document->IsStructurallySafe() && !document->IsEditable()
-            && document->Supports(NativeObjectOperation::PreserveSource)
-            && document->Supports(NativeObjectOperation::EditExistingValue)
-            && !document->Supports(NativeObjectOperation::EditStructure)
-            && !document->Supports(NativeObjectOperation::ReplaceFromTemplate),
-            "six observed v1 categories support existing values without full structure permission");
         const auto validated = codec.Validate(*document);
-        const auto warningCode = "native-v1-" + std::string(ToString(type)) + "-read-only";
-        Check(validated.Succeeded() && std::any_of(validated.diagnostics.begin(), validated.diagnostics.end(),
-            [&](const Diagnostic& diagnostic) { return diagnostic.code == warningCode
-                && diagnostic.severity == DiagnosticSeverity::Warning; }),
-            "v1 source limitation diagnostic is preserved without forbidding existing values");
-        Check(codec.Serialize(*document).value == std::optional{source}, "v1 no-op retains every original byte");
+        Check(document->Version() == 1 && document->IsStructurallySafe() && document->IsEditable()
+            && document->Supports(NativeObjectOperation::PreserveSource)
+            && document->Supports(NativeObjectOperation::ReplaceFromTemplate) && document->EditBlockReason().empty()
+            && validated.Succeeded() && validated.diagnostics.empty(), "version 1 opens like version 2 without a restriction");
+        Check(codec.Serialize(*document).value == std::optional{source}
+            && document->SerializedByteSize() == std::optional<std::size_t>(source.size()), "an untouched version 1 file keeps every byte");
         Check(document->ModificationValueType(original, unrealKey) == NativeValueType::Unreal,
             "v1 known field lookup preserves actual Unreal storage type");
-        Check(!NativeObjectDocument::CreateEmpty(type, 1).Succeeded(), "v1 creation remains unsupported");
-        Check(!document->AddOriginalObject("hrif").Succeeded(), "v1 original object addition denied");
-        Check(!document->AddCustomObject("H002", "hfoo").Succeeded(), "v1 custom object addition denied");
-        Check(!document->CloneCustomObject(custom, "H002").Succeeded(), "v1 clone denied");
-        Check(!document->AddModification(original, FixtureKey(type, "I002", 2, 3, 1),
-            NativeValueType::Int32, std::int32_t{1}).Succeeded(), "v1 new field denied");
-        Check(!document->RemoveModification(original, intKey).Succeeded(), "v1 field deletion denied");
-        Check(!document->RemoveOriginalObjectOverrides(original).Succeeded(), "v1 original override deletion denied");
-        Check(!document->DeleteCustomObject(custom).Succeeded(), "v1 custom deletion denied");
-        Check(!document->SetModification(original, intKey, std::string{"wrong type"}).Succeeded(),
-            "v1 cannot change stored value type");
-        Check(!document->SetModification(original, textKey, std::string{"a\0b", 3}).Succeeded(),
-            "v1 string edit cannot introduce embedded NUL");
-        Check(!document->SetModification(original, FixtureKey(type, "MISS", 2, 3, 1), std::int32_t{1}).Succeeded(),
-            "v1 value edit cannot create a missing field");
-        Check(codec.Serialize(*document).value == std::optional{source}, "all denied v1 direct operations are non-mutating");
+        Check(!NativeObjectDocument::CreateEmpty(type, 1).Succeeded(), "new files are never created as version 1");
+        Check(!document->SetModification(original, intKey, std::string{"wrong type"}).Succeeded()
+            && !document->SetModification(original, textKey, std::string{"a\0b", 3}).Succeeded()
+            && !document->SetModification(original, FixtureKey(type, "MISS", 2, 3, 1), std::int32_t{1}).Succeeded()
+            && !document->AddCustomObject("H001", "hfoo").Succeeded(), "wrong type, embedded NUL, missing field and taken id are refused");
+        Check(document->Version() == 1 && codec.Serialize(*document).value == std::optional{source}, "refused edits change nothing");
 
-        Check(document->SetModification(custom, customKey, std::int32_t{9}).Succeeded(), "v1 unknown existing field can be edited");
-        Check(codec.Serialize(*document).value == std::optional{BuildFixture(type, 1.25f, 0.75f, 1, 42,
-            std::string_view{"A\xd6\xd0", 3}, 9)}, "v1 numeric edit preserves non-UTF8 string, wire headers and end markers");
         const std::string changedText = "更长的原生字段\r\nsecond line";
-        Check(document->SetModification(original, textKey, LocalizedStringValue{changedText}).Succeeded(),
-            "v1 existing string accepts variable-length typed value");
-        Check(document->SetModification(original, intKey, std::int32_t{-700}).Succeeded()
+        Check(document->SetModification(custom, customKey, std::int32_t{9}).Succeeded(), "an unknown existing field can be edited");
+        Check(document->Version() == 2 && codec.Serialize(*document).value == std::optional{BuildUpgraded(type, 1.25f, 0.75f, 42,
+            std::string_view{"A\xd6\xd0", 3}, 9)}, "one edit writes the whole file as version 2 and keeps the other fields");
+        Check(document->SetModification(original, textKey, LocalizedStringValue{changedText}).Succeeded()
+            && document->SetModification(original, intKey, std::int32_t{-700}).Succeeded()
             && document->SetModification(original, realKey, std::int32_t{13}).Succeeded()
-            && document->SetModification(original, unrealKey, -0.0f).Succeeded(), "v1 four wire value types edit together");
+            && document->SetModification(original, unrealKey, -0.0f).Succeeded(), "all four value types edit together");
         const auto first = codec.Serialize(*document);
-        Check(first.value == std::optional{BuildFixture(type, 13.0f, -0.0f, 1, -700, changedText, 9)},
-            "v1 multiple edits preserve exact complete wire bytes including negative zero and later object");
-        if (first.value) {
-            auto reopened = ParseOwned(codec, *first.value);
-            const auto* reopenedCustom = reopened ? reopened->FindObject(custom) : nullptr;
-            Check(reopened && codec.Validate(*reopened).Succeeded() && reopened->OriginalObjectCount() == 1
-                && reopened->CustomObjectCount() == 1 && reopenedCustom && reopenedCustom->parentRawcode == "hfoo",
-                "v1 edited file reopens with original table identities and parent");
+        Check(first.value == std::optional{BuildUpgraded(type, 13.0f, -0.0f, -700, changedText, 9)}
+            && document->SerializedByteSize() == std::optional<std::size_t>(first.value->size()),
+            "several edits, a longer text and negative zero are written exactly");
+
+        // 每种改结构的操作都和在第 2 版文件上做一样。
+        using Edit = Status (*)(NativeObjectDocument&, ObjectType);
+        constexpr std::array<Edit, 7> edits{
+            [](NativeObjectDocument& d, ObjectType) { return d.AddOriginalObject("hrif"); },
+            [](NativeObjectDocument& d, ObjectType) { return d.AddCustomObject("H002", "hfoo"); },
+            [](NativeObjectDocument& d, ObjectType t) { return d.CloneCustomObject({t, "H001"}, "H002"); },
+            [](NativeObjectDocument& d, ObjectType t) {
+                return d.AddModification({t, "hfoo"}, FixtureKey(t, "I002", 2, 3, 1), NativeValueType::Int32, std::int32_t{1});
+            },
+            [](NativeObjectDocument& d, ObjectType t) { return d.RemoveModification({t, "hfoo"}, FixtureKey(t, "R001", 2, 3, 1)); },
+            [](NativeObjectDocument& d, ObjectType t) { return d.RemoveOriginalObjectOverrides({t, "hfoo"}); },
+            [](NativeObjectDocument& d, ObjectType t) { return d.DeleteCustomObject({t, "H001"}); },
+        };
+        for (const auto edit : edits) {
+            auto old = ParseOwned(codec, source), modern = ParseOwned(codec, BuildUpgraded(type));
+            Check(old && modern && edit(*old, type).Succeeded() && edit(*modern, type).Succeeded() && old->Version() == 2,
+                "version 1 accepts every structure edit");
+            const auto written = codec.Serialize(*old);
+            Check(written.Succeeded() && written.value && written.value == codec.Serialize(*modern).value
+                && old->SerializedByteSize() == std::optional<std::size_t>(written.value->size()),
+                "the edited version 1 file equals the same edit made to its version 2 form");
         }
-        Check(document->SetModification(original, textKey, std::string{}).Succeeded()
-            && document->SetModification(custom, customKey, std::int32_t{12345}).Succeeded(),
-            "v1 repeated edit can shrink earlier string and change later object");
-        Check(codec.Serialize(*document).value == std::optional{BuildFixture(type, 13.0f, -0.0f, 1, -700, {}, 12345)},
-            "v1 later edits still use initial source offsets after variable-length serialization");
-        Check(document->SetModification(original, intKey, std::int32_t{42}).Succeeded()
-            && document->SetModification(original, realKey, 1.25f).Succeeded()
-            && document->SetModification(original, unrealKey, 0.75f).Succeeded()
-            && document->SetModification(original, textKey, std::string{"A\xd6\xd0", 3}).Succeeded()
-            && document->SetModification(custom, customKey, std::int32_t{7}).Succeeded(), "v1 existing value edits can be undone");
-        Check(codec.Serialize(*document).value == std::optional{source}, "v1 undo restores original bytes exactly");
         auto truncated = source;
         truncated.pop_back();
         auto invalid = ParseOwned(codec, truncated, false);
-        Check(invalid && !invalid->Supports(NativeObjectOperation::PreserveSource)
-            && !invalid->Supports(NativeObjectOperation::EditExistingValue) && !codec.Serialize(*invalid).Succeeded(),
-            "v1 truncated boundary never grants edit or preservation permission");
+        Check(invalid && !invalid->Supports(NativeObjectOperation::PreserveSource) && !invalid->IsEditable()
+            && !codec.Serialize(*invalid).Succeeded(), "a truncated version 1 file is neither edited nor written");
     }
     auto buff = ParseOwned(NativeObjectCodec(ObjectType::Buff), BuildFixture(ObjectType::Buff, 1.25f, 0.75f, 1), false);
-    Check(buff && !buff->Supports(NativeObjectOperation::PreserveSource)
-        && !buff->Supports(NativeObjectOperation::EditExistingValue), "unobserved Buff v1 remains unsupported");
+    Check(buff && !buff->Supports(NativeObjectOperation::PreserveSource) && !buff->IsEditable(), "unobserved Buff v1 remains unsupported");
 }
 
-void TestClassicV1DuplicateIdentityDenied() {
+// 第 1 版装饰物每种变化的颜色各是一个字段；原版 1.27a 编辑器存一次，dvr0 变成第 10 种变化的 dvr1，dvr2 变成第 2 种变化的。
+void TestVersion1DoodadColours() {
+    const auto build = [](std::int32_t version, std::int32_t firstValue) {
+        std::vector<std::byte> output;
+        AppendInt32(output, version);
+        AppendInt32(output, 1);
+        AppendId(output, "YOks"); AppendZeroId(output);
+        AppendInt32(output, 31);
+        const auto field = [&](std::string_view old, std::string_view now, std::int32_t variation, std::int32_t value) {
+            AppendModificationHeader(output, version == 1 ? ObjectType::Unit : ObjectType::Doodad, version == 1 ? old : now,
+                NativeValueType::Int32, variation, 0);
+            AppendInt32(output, value);
+            AppendEndMarker(output, "YOks");
+        };
+        for (int digit = 0; digit < 10; ++digit)
+            for (const std::string_view channel : {"dvr", "dvg", "dvb"})
+                field(std::string(channel) + static_cast<char>('0' + digit), std::string(channel) + '1', digit ? digit : 10,
+                    digit == 0 && channel == "dvr" ? firstValue : 100 + digit);
+        field("donc", "donc", 0, 1);
+        AppendInt32(output, 0);
+        return output;
+    };
+    const NativeObjectCodec codec(ObjectType::Doodad);
+    const auto source = build(1, 100);
+    auto document = ParseOwned(codec, source);
+    const ObjectKey object{ObjectType::Doodad, "YOks"};
+    const auto* record = document ? document->FindObject(object) : nullptr;
+    Check(record && record->modifications.size() == 31
+        && record->modifications[0].key == ModificationKey{"dvr1", std::nullopt, 0u, 10u}
+        && record->modifications[5].key == ModificationKey{"dvb1", std::nullopt, 0u, 1u}
+        && record->modifications[28].key == ModificationKey{"dvg1", std::nullopt, 0u, 9u}
+        && record->modifications[30].key == ModificationKey{"donc", std::nullopt, 0u, 0u}, "old colour fields read as styles 10, 1 … 9");
+    if (!record) return;
+    Check(codec.Serialize(*document).value == std::optional{source}, "untouched old colours keep every byte");
+    Check(document->SetModification(object, {"dvr1", std::nullopt, 0u, 10u}, std::int32_t{55}).Succeeded()
+        && codec.Serialize(*document).value == std::optional{build(2, 55)}, "edited old colours are written like the original editor does");
+    auto modern = ParseOwned(codec, BuildFixture(ObjectType::Doodad));
+    Check(modern && !Version1ColourVariation("dvis") && !Version1ColourVariation("dvrA") && Version1ColourVariation("dvb0") == 10u,
+        "other doodad fields are not mistaken for colours");
+}
+
+// 有重复物体或字段的文件，两个版本都照原样保留，只是不能改。
+void TestVersion1DuplicateIdentityReadOnly() {
     for (const auto type : {ObjectType::Unit, ObjectType::Ability, ObjectType::Item,
         ObjectType::Upgrade, ObjectType::Doodad, ObjectType::Destructable}) {
         const auto wireType = type == ObjectType::Doodad ? ObjectType::Unit : type;
@@ -775,11 +782,9 @@ void TestClassicV1DuplicateIdentityDenied() {
             }
             AppendInt32(source, 0);
             NativeObjectCodec codec(type);
-            auto document = ParseOwned(codec, source, false);
-            Check(document && !document->IsStructurallySafe()
-                && !document->Supports(NativeObjectOperation::PreserveSource)
-                && !document->Supports(NativeObjectOperation::EditExistingValue)
-                && !codec.Serialize(*document).Succeeded(), "v1 duplicate object or field identity still rejects all writes");
+            auto document = ParseOwned(codec, source);
+            Check(document && !document->IsEditable() && !document->EditBlockReason().empty()
+                && codec.Serialize(*document).value == std::optional{source}, "duplicate version 1 objects or fields are kept but not edited");
         }
     }
 }
@@ -822,8 +827,7 @@ void TestVersion3ReadOnlyAcrossSevenTypes() {
             && !document->SetModification({type, "hfoo"}, FixtureKey(type, "I001"), std::int32_t{43}).Succeeded(),
             "v3 with several field sets never permits native writeback");
         Check(document && !document->Supports(NativeObjectOperation::PreserveSource)
-            && !document->Supports(NativeObjectOperation::EditExistingValue)
-            && !document->Supports(NativeObjectOperation::EditStructure)
+            && !document->Supports(NativeObjectOperation::Edit)
             && !document->Supports(NativeObjectOperation::ReplaceFromTemplate), "v3 capabilities do not expand with v1 support");
 
         auto invalid = bytes;
@@ -858,8 +862,7 @@ void TestVersion3SingleSetEditsStructure() {
         NativeObjectCodec codec(type);
         auto document = ParseOwned(codec, source);
         Check(document && document->IsEditable() && document->Supports(NativeObjectOperation::PreserveSource)
-            && document->Supports(NativeObjectOperation::EditExistingValue)
-            && !document->Supports(NativeObjectOperation::ReplaceFromTemplate) && document->StructureEditBlockReason().empty()
+            && !document->Supports(NativeObjectOperation::ReplaceFromTemplate) && document->EditBlockReason().empty()
             && codec.Validate(*document).Succeeded() && codec.Serialize(*document).value == std::optional{source}
             && document->SerializedByteSize() == std::optional<std::size_t>(source.size()),
             "v3 with one field set per object is fully editable and round trips byte for byte");
@@ -1281,7 +1284,8 @@ void TestLniCloneKeepsActualWireTypes() {
     auto classicBytes = *original.value;
     classicBytes[0] = std::byte{1};
     const auto classic = ParseOwned(nativeCodec, classicBytes);
-    Check(classic && !restored->RestoreCloneSources(sources, *classic).Succeeded(), "clone provenance cannot widen classic v1 structure editing");
+    auto onClassic = *restored;
+    Check(classic && onClassic.RestoreCloneSources(sources, *classic).Succeeded(), "clone sources of a version 1 file restore too");
     auto candidate = *baseline.value;
     const auto applied = ApplyLniChangesToNative(candidate, *restored, &*schema.value);
     Check(applied.Succeeded(), "clone writeback does not coerce Unreal to metadata int");
@@ -1515,9 +1519,10 @@ void TestNativeWireByteSizes() {
             && !document->ObjectSerializedByteSize({type, "NONE"}), "deleted and missing records have no wire size");
     }
     const NativeObjectCodec codec(ObjectType::Unit);
-    const auto classic = ParseOwned(codec, BuildFixture(ObjectType::Unit, 1.25f, 0.75f, 1));
-    Check(classic && !classic->SerializedByteSize()
-        && !classic->ObjectSerializedByteSize({ObjectType::Unit, "H001"}), "clone size API cannot widen v1 structural capability");
+    const auto classicBytes = BuildFixture(ObjectType::Unit, 1.25f, 0.75f, 1);
+    const auto classic = ParseOwned(codec, classicBytes);
+    Check(classic && classic->SerializedByteSize() == std::optional<std::size_t>(classicBytes.size())
+        && classic->ObjectSerializedByteSize({ObjectType::Unit, "H001"}) == std::optional<std::size_t>(28), "version 1 sizes are known too");
 }
 
 void TestNativeCloneProjectionBudget() {
@@ -1636,63 +1641,55 @@ std::unique_ptr<LniObjectDocument> LniFromRecords(ObjectType type, std::span<con
     return std::unique_ptr<LniObjectDocument>(dynamic_cast<LniObjectDocument*>(parsed.document.release()));
 }
 
-void TestClassicV1LniTransactions() {
+void TestVersion1LniTransactions() {
     for (const auto type : {ObjectType::Unit, ObjectType::Ability, ObjectType::Item,
         ObjectType::Upgrade, ObjectType::Doodad, ObjectType::Destructable}) {
         const auto source = BuildFixture(type, 1.25f, 0.75f, 1);
         NativeObjectCodec codec(type);
         auto baseline = ParseOwned(codec, source);
-        if (!baseline) continue;
+        const auto modern = ParseOwned(codec, BuildUpgraded(type));
+        if (!baseline || !modern) continue;
         auto lni = LniFromRecords(type, baseline->Objects());
         if (!lni) continue;
         NativeObjectDocument edited = *baseline;
         Check(ApplyLniChangesToNative(edited, *lni).Succeeded()
             && codec.Serialize(edited).value == std::optional{source}, "v1 LNI no-op preserves original bytes across six categories");
+        Check(MergeGeneratedNativeWithLniEdits(*baseline, *lni, *modern).Succeeded(), "templates may replace an unedited version 1 category");
         Check(lni->SetModification({type, "hfoo"}, FixtureKey(type, "I001", 2, 3, 1), std::int32_t{99}).Succeeded()
             && lni->SetModification({type, "H001"}, FixtureKey(type, "ZZZZ", 4, 7, 1), std::int32_t{8}).Succeeded(),
             "v1 LNI edits original and custom existing values");
-        const auto expected = BuildFixture(type, 1.25f, 0.75f, 1, 99, std::string_view{"A\xd6\xd0", 3}, 8);
-        Check(ApplyLniChangesToNative(edited, *lni).Succeeded()
-            && codec.Serialize(edited).value == std::optional{expected},
-            "v1 LNI writes values using version-specific wire addresses without adding index bytes");
-        Check(ApplyLniChangesToNative(edited, *lni).Succeeded()
-            && codec.Serialize(edited).value == std::optional{expected}, "v1 repeated LNI apply is idempotent");
+        const auto expected = BuildUpgraded(type, 1.25f, 0.75f, 99, std::string_view{"A\xd6\xd0", 3}, 8);
+        for (int pass = 0; pass < 2; ++pass)
+            Check(ApplyLniChangesToNative(edited, *lni).Succeeded()
+                && codec.Serialize(edited).value == std::optional{expected}, "v1 LNI values are written as version 2, repeated apply is idempotent");
 
-        for (int operation = 0; operation < 5; ++operation) {
+        for (int operation = 0; operation < 4; ++operation) {
             std::vector<ObjectRecord> records(baseline->Objects().begin(), baseline->Objects().end());
-            records[0].modifications[0].value = std::int32_t{999}; // 此合法修改先被差分应用。
+            records[0].modifications[0].value = std::int32_t{999};
             switch (operation) {
-            case 0:
-                records[1].modifications.push_back({FixtureKey(type, "NEW1", 4, 7, 1), std::int32_t{1}});
-                break;
-            case 1:
-                records[1].modifications.clear();
-                break;
-            case 2:
-                records[1].parentRawcode = "hrif";
-                break;
-            case 3:
-                records.pop_back();
-                break;
-            case 4: {
+            case 0: records[1].modifications.push_back({FixtureKey(type, "NEW1", 4, 7, 1), std::int32_t{1}}); break;
+            case 1: records[1].modifications.clear(); break;
+            case 2: records.pop_back(); break;
+            case 3: {
                 ObjectRecord added = records[1];
                 added.key.rawcode = "H002";
                 records.push_back(std::move(added));
                 break;
             }
             }
-            auto unsupported = LniFromRecords(type, records);
-            NativeObjectDocument staged = *baseline;
-            Check(unsupported && !ApplyLniChangesToNative(staged, *unsupported).Succeeded(),
-                "v1 LNI field addition/deletion, reparent and object addition/deletion stay denied");
-            Check(codec.Serialize(staged).value == std::optional{source}
-                && staged.Objects()[0].modifications[0].value == Value{std::int32_t{42}},
-                "late v1 structural rejection rolls back earlier legal value change and source state");
+            const auto changed = LniFromRecords(type, records);
+            NativeObjectDocument old = *baseline, current = *modern;
+            Check(changed && ApplyLniChangesToNative(old, *changed).Succeeded() && ApplyLniChangesToNative(current, *changed).Succeeded()
+                && codec.Serialize(old).value == codec.Serialize(current).value,
+                "field and object addition or deletion give the same file as for version 2");
         }
-        auto modern = ParseOwned(codec, BuildFixture(type));
-        Check(modern && !MergeGeneratedNativeWithLniEdits(*baseline, *lni, *modern).Succeeded()
-            && !MergeGeneratedNativeWithLniEdits(*modern, *lni, *baseline).Succeeded(),
-            "v1 baseline and generated output both remain excluded from template whole-category replacement");
+        std::vector<ObjectRecord> records(baseline->Objects().begin(), baseline->Objects().end());
+        records[0].modifications[0].value = std::int32_t{999}; // 此合法修改先被差分应用。
+        records[1].parentRawcode = "hrif";
+        const auto moved = LniFromRecords(type, records);
+        NativeObjectDocument staged = *baseline;
+        Check(moved && !ApplyLniChangesToNative(staged, *moved).Succeeded() && staged.Version() == 1
+            && codec.Serialize(staged).value == std::optional{source}, "a refused new parent rolls back the earlier legal change");
     }
 }
 
@@ -1705,34 +1702,28 @@ void TestDoodadV1LniIndexIdentity() {
     std::vector<ObjectRecord> records(baseline->Objects().begin(), baseline->Objects().end());
     for (auto& record : records) {
         for (auto& modification : record.modifications) {
-            modification.key.level = 0;
-            modification.key.dataIndex = 0;
-            modification.key.variation = 0;
+            modification.key.level.reset();
+            modification.key.dataIndex.reset();
+            modification.key.variation.reset();
         }
     }
     records[0].modifications[0].value = std::int32_t{99};
-    auto placeholders = LniFromRecords(type, records);
+    auto bare = LniFromRecords(type, records);
     NativeObjectDocument edited = *baseline;
-    Check(placeholders && ApplyLniChangesToNative(edited, *placeholders).Succeeded()
-        && codec.Serialize(edited).value == std::optional{BuildFixture(type, 1.25f, 0.75f, 1, 99)},
-        "v1 doodad zero LNI placeholders collapse to simple source address");
+    Check(bare && ApplyLniChangesToNative(edited, *bare).Succeeded()
+        && codec.Serialize(edited).value == std::optional{BuildUpgraded(type, 1.25f, 0.75f, 99)},
+        "keys without indexes, as older projects stored them, still address the same fields");
 
-    for (int component = 0; component < 3; ++component) {
-        records.assign(baseline->Objects().begin(), baseline->Objects().end());
-        records[0].modifications[0].value = std::int32_t{999};
-        auto& key = records[1].modifications[0].key;
-        if (component == 0) key.level = 1;
-        if (component == 1) key.dataIndex = 1;
-        if (component == 2) key.variation = 1;
-        auto unsupported = LniFromRecords(type, records);
-        NativeObjectDocument unchanged = *baseline;
-        Check(unsupported && !ApplyLniChangesToNative(unchanged, *unsupported).Succeeded()
-            && codec.Serialize(unchanged).value == std::optional{source},
-            "v1 doodad nonzero level/data/variation is not silently erased or written as v2");
-    }
+    records.assign(baseline->Objects().begin(), baseline->Objects().end());
+    records[0].modifications[0].value = std::int32_t{999};
+    records[1].modifications[0].key.level = 1;
+    const auto unsupported = LniFromRecords(type, records);
+    NativeObjectDocument refused = *baseline;
+    Check(unsupported && !ApplyLniChangesToNative(refused, *unsupported).Succeeded()
+        && codec.Serialize(refused).value == std::optional{source}, "a doodad field with a level is refused, not silently moved");
     records.assign(baseline->Objects().begin(), baseline->Objects().end());
     auto alias = records[0].modifications[0];
-    alias.key.level = 0; alias.key.dataIndex = 0; alias.key.variation = 0;
+    alias.key.level.reset(); alias.key.dataIndex.reset(); alias.key.variation.reset();
     records[0].modifications.push_back(alias);
     auto ambiguous = LniFromRecords(type, records);
     NativeObjectDocument unchanged = *baseline;
@@ -2308,8 +2299,9 @@ int main(int argc, char** argv) {
     TestAmbiguousIdentityIsReadOnly();
     TestUnknownEndMarkersArePreservedWhileEditing();
     TestUnknownEndMarkersStillRequireCompleteBoundaries();
-    TestClassicV1ExistingValueEdits();
-    TestClassicV1DuplicateIdentityDenied();
+    TestVersion1IsWrittenAsVersion2OnceEdited();
+    TestVersion1DoodadColours();
+    TestVersion1DuplicateIdentityReadOnly();
     TestVersion3ReadOnlyAcrossSevenTypes();
     TestVersion3SingleSetEditsStructure();
     TestIndependentSkinMembersStayReadOnly();
@@ -2323,7 +2315,7 @@ int main(int argc, char** argv) {
     TestLniCloneOfPendingCustomSource();
     TestNativeWireByteSizes();
     TestNativeCloneProjectionBudget();
-    TestClassicV1LniTransactions();
+    TestVersion1LniTransactions();
     TestDoodadV1LniIndexIdentity();
     TestCreateEmptyAndOriginalOverrides();
     TestApplyNewObjectsAndUndoAcrossSevenTypes();

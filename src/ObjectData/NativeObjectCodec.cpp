@@ -126,17 +126,6 @@ private:
         || type == ObjectType::Doodad;
 }
 
-[[nodiscard]] bool SupportsClassicV1ValueEdits(ObjectType type) noexcept {
-    return type == ObjectType::Unit || type == ObjectType::Ability || type == ObjectType::Item
-        || type == ObjectType::Upgrade || type == ObjectType::Doodad
-        || type == ObjectType::Destructable;
-}
-
-[[nodiscard]] bool AllowsUnknownEndMarkerPreservation(ObjectType type, std::int32_t version) noexcept {
-    // Unit 的经典 v1/v2 使用相同字段分帧；其他 v1 类别不继承这条只读规则。
-    return version == kSupportedVersion || version == kVersion3 || (version == kClassicVersion1 && type == ObjectType::Unit);
-}
-
 [[nodiscard]] bool IsZeroId(const std::array<std::byte, 4>& id) noexcept {
     return std::all_of(id.begin(), id.end(), [](std::byte value) {
         return value == std::byte{0};
@@ -208,11 +197,10 @@ private:
     ObjectType type,
     const std::array<std::byte, 4>& fieldId,
     std::int32_t levelOrVariation,
-    std::int32_t dataIndex,
-    bool hasLevelDataInWire) {
+    std::int32_t dataIndex) {
     ModificationKey key;
     key.fieldId = IdToString(fieldId);
-    if (hasLevelDataInWire) {
+    if (HasLevelData(type)) {
         key.dataIndex = static_cast<std::uint32_t>(dataIndex);
         if (type == ObjectType::Doodad) {
             key.variation = static_cast<std::uint32_t>(levelOrVariation);
@@ -319,6 +307,12 @@ void AppendArray(std::vector<std::byte>& output, const std::array<std::byte, Siz
 
 } // namespace
 
+std::optional<std::uint32_t> Version1ColourVariation(std::string_view fieldId) noexcept {
+    if (fieldId.size() != 4 || !fieldId.starts_with("dv") || (fieldId[2] != 'r' && fieldId[2] != 'g' && fieldId[2] != 'b')
+        || fieldId[3] < '0' || fieldId[3] > '9') return std::nullopt;
+    return fieldId[3] == '0' ? 10u : static_cast<std::uint32_t>(fieldId[3] - '0');
+}
+
 Result<NativeObjectDocument> NativeObjectDocument::CreateEmpty(ObjectType type, std::int32_t version) {
     if (version != kSupportedVersion) {
         return Result<NativeObjectDocument>::Failure(std::string(kSubsystem), "native-version-unsupported",
@@ -396,7 +390,7 @@ std::optional<std::span<const std::int32_t>> NativeObjectDocument::Version3Unkno
 
 std::optional<NativeValueType> NativeObjectDocument::ModificationValueType(
     const ObjectKey& object, const ModificationKey& modification) const noexcept {
-    if (!Supports(NativeObjectOperation::EditExistingValue)) return std::nullopt;
+    if (!Supports(NativeObjectOperation::Edit)) return std::nullopt;
     const auto* record = FindObject(object);
     if (!record) return std::nullopt;
     const auto field = std::find_if(record->modifications.begin(), record->modifications.end(),
@@ -458,7 +452,7 @@ std::optional<std::size_t> NativeObjectDocument::StoredObjectSerializedByteSize(
 }
 
 std::optional<std::size_t> NativeObjectDocument::SerializedByteSize() const noexcept {
-    if (!Supports(NativeObjectOperation::EditStructure)) return std::nullopt;
+    if (!Supports(NativeObjectOperation::Edit)) return std::nullopt;
     std::size_t bytes = 12; // 版本和两张对象表的数量。
     std::size_t originals = 0, customs = 0;
     for (const auto& object : storage_) {
@@ -476,7 +470,7 @@ std::optional<std::size_t> NativeObjectDocument::SerializedByteSize() const noex
 
 std::optional<std::size_t> NativeObjectDocument::ObjectSerializedByteSize(
     const ObjectKey& object) const noexcept {
-    if (!Supports(NativeObjectOperation::EditStructure)) return std::nullopt;
+    if (!Supports(NativeObjectOperation::Edit)) return std::nullopt;
     const auto* record = FindObject(object);
     if (!record) return std::nullopt;
     const auto index = static_cast<std::size_t>(record - objects_.data());
@@ -492,31 +486,26 @@ bool NativeObjectDocument::IsStructurallySafe() const noexcept {
 }
 
 bool NativeObjectDocument::IsEditable() const noexcept {
-    return Supports(NativeObjectOperation::EditStructure);
+    return Supports(NativeObjectOperation::Edit);
 }
 
 bool NativeObjectDocument::Supports(NativeObjectOperation operation) const noexcept {
     if (!structurallySafe_) return false;
-    const bool classicV1 = version_ == kClassicVersion1 && SupportsClassicV1ValueEdits(type_);
-    const bool structured = version_ == kSupportedVersion || (version_ == kVersion3 && version3MultipleSets_.empty());
+    const bool structured = version_ != kVersion3 || version3MultipleSets_.empty();
     switch (operation) {
     case NativeObjectOperation::PreserveSource:
-        // v1 Unit 未知标记只允许完整来源透传；v1 身份歧义仍由结构失败拒绝。
-        return structured || (classicV1 && (editable_
-            || (AllowsUnknownEndMarkerPreservation(type_, version_) && HasUnknownEndMarkerDiagnostic(parseDiagnostics_))));
-    case NativeObjectOperation::EditExistingValue:
-        return editable_ && (structured || classicV1);
-    case NativeObjectOperation::EditStructure:
+        return structured;
+    case NativeObjectOperation::Edit:
         return editable_ && structured;
     case NativeObjectOperation::ReplaceFromTemplate:
         // 整类替换按生成结果重写字段，会丢掉源文件里不认识的结束标记和第 3 版的整数段，因此仍不授权。
-        return editable_ && version_ == kSupportedVersion && !HasUnknownEndMarkerDiagnostic(parseDiagnostics_);
+        return editable_ && version_ != kVersion3 && !HasUnknownEndMarkerDiagnostic(parseDiagnostics_);
     }
     return false;
 }
 
-std::string NativeObjectDocument::StructureEditBlockReason() const {
-    if (Supports(NativeObjectOperation::EditStructure)) return {};
+std::string NativeObjectDocument::EditBlockReason() const {
+    if (Supports(NativeObjectOperation::Edit)) return {};
     if (!identityConflict_.empty()) return identityConflict_;
     if (!structurallySafe_) {
         const auto error = std::find_if(parseDiagnostics_.begin(), parseDiagnostics_.end(),
@@ -528,7 +517,6 @@ std::string NativeObjectDocument::StructureEditBlockReason() const {
     }
     if (version_ == kVersion3 && !version3MultipleSets_.empty())
         return "物编文件是第 3 版格式，其中 " + version3MultipleSets_ + " 带有多组字段，目前只能查看";
-    if (version_ == kClassicVersion1) return "物编文件是第 1 版旧格式，只能修改已有物体的字段";
     return "物编文件版本 " + std::to_string(version_) + " 不支持新建或删除物体";
 }
 
@@ -540,11 +528,23 @@ std::size_t NativeObjectDocument::CustomObjectCount() const noexcept {
     return customObjectCount_;
 }
 
+Status NativeObjectDocument::UpgradeFormat() {
+    Status editable = RequireEditable("换成新格式");
+    if (!editable.Succeeded()) return editable;
+    if (version_ == kClassicVersion1) MarkEdited();
+    return Status::Ok();
+}
+
+void NativeObjectDocument::MarkEdited() {
+    edited_ = true;
+    if (version_ != kClassicVersion1) return;
+    version_ = kSupportedVersion;
+    if (type_ != ObjectType::Doodad) return;
+    for (auto& object : storage_)
+        for (auto& field : object.modifications) field.changed = true; // 每个字段多两个整数，不能照抄来源字节
+}
+
 Status NativeObjectDocument::RequireEditable(std::string_view operation) const {
-    if (Supports(NativeObjectOperation::EditExistingValue) && version_ == kClassicVersion1) {
-        return Status::Failure(std::string(kSubsystem), "native-v1-structure-unsupported",
-            std::string(operation) + "涉及结构编辑；经典 native v1 仅允许修改已存在字段的值，原对象和字段结构必须保留。");
-    }
     if (!Supports(NativeObjectOperation::PreserveSource)) {
         return Status::Failure(
             std::string(kSubsystem),
@@ -564,9 +564,7 @@ Status NativeObjectDocument::SetModification(
     const ObjectKey& object,
     const ModificationKey& modification,
     Value value) {
-    if (!Supports(NativeObjectOperation::EditExistingValue)) {
-        return RequireEditable("修改已有 native 字段");
-    }
+    if (const Status editable = RequireEditable("修改已有 native 字段"); !editable.Succeeded()) return editable;
     if (object.type != type_) {
         return Status::Failure(
             std::string(kSubsystem),
@@ -636,7 +634,7 @@ Status NativeObjectDocument::SetModification(
     storedModification->value = *normalized.value;
     storedModification->changed = true;
     publicModification->value = std::move(*normalized.value);
-    edited_ = true;
+    MarkEdited();
     return Status::Ok();
 }
 
@@ -760,7 +758,7 @@ Status NativeObjectDocument::AddModification(
 
     storedObject->modifications.push_back(std::move(newStorage));
     publicObject->modifications.push_back(std::move(publicModification));
-    edited_ = true;
+    MarkEdited();
     return Status::Ok();
 }
 
@@ -797,7 +795,7 @@ Status NativeObjectDocument::RemoveModification(
     for (auto& remaining : stored->modifications) {
         if (remaining.publicModificationIndex > fieldIndex) --remaining.publicModificationIndex;
     }
-    edited_ = true;
+    MarkEdited();
     return Status::Ok();
 }
 
@@ -859,7 +857,7 @@ Status NativeObjectDocument::AddCustomObject(
     objects_.push_back(std::move(publicObject));
     storage_.push_back(std::move(newStorage));
     ++customObjectCount_;
-    edited_ = true;
+    MarkEdited();
     return Status::Ok();
 }
 
@@ -889,7 +887,7 @@ Status NativeObjectDocument::AddOriginalObject(const std::string& rawcode) {
     objects_.push_back(std::move(record));
     storage_.push_back(std::move(stored));
     ++originalObjectCount_;
-    edited_ = true;
+    MarkEdited();
     return Status::Ok();
 }
 
@@ -974,7 +972,7 @@ Status NativeObjectDocument::CloneCustomObject(
     candidate.objects_.push_back(std::move(copiedRecord));
     candidate.storage_.push_back(std::move(copiedStorage));
     ++candidate.customObjectCount_;
-    candidate.edited_ = true;
+    candidate.MarkEdited();
 
     const NativeObjectCodec codec(type_);
     const auto encoded = codec.Serialize(candidate);
@@ -1056,7 +1054,7 @@ Status NativeObjectDocument::RemoveObjectRecord(const ObjectKey& object, NativeO
     }
     if (table == NativeObjectTable::Original) --originalObjectCount_;
     else --customObjectCount_;
-    edited_ = true;
+    MarkEdited();
     return Status::Ok();
 }
 
@@ -1129,10 +1127,9 @@ CodecParseResult NativeObjectCodec::Parse(std::span<const std::byte> input) cons
         result.document = std::move(document);
         return result;
     }
-    const bool classicV1 = document->version_ == kClassicVersion1
-        && SupportsClassicV1ValueEdits(type_);
+    const bool version1 = document->version_ == kClassicVersion1 && type_ != ObjectType::Buff; // 没见过第 1 版的魔法效果文件
     const bool version3 = document->version_ == kVersion3;
-    if (document->version_ != kSupportedVersion && !classicV1 && !version3) {
+    if (document->version_ != kSupportedVersion && !version1 && !version3) {
         fail(
             "native-version-unsupported",
             "不支持的 native 对象版本 " + std::to_string(document->version_)
@@ -1146,16 +1143,9 @@ CodecParseResult NativeObjectCodec::Parse(std::span<const std::byte> input) cons
 
     document->structurallySafe_ = true;
     document->editable_ = true;
-    if (classicV1) {
-        document->parseDiagnostics_.push_back(MakeDiagnostic(DiagnosticSeverity::Warning,
-            "native-v1-" + std::string(ToString(type_)) + "-read-only",
-            "经典 native v1 保留来源结构；在没有额外只读限制时，仅允许修改已存在字段的值并保源写出，新增、删除、重定父及模板整类替换仍被拒绝。",
-            0, sizeof(std::int32_t)));
-    }
-    // 战役原图中的 v1 Doodad 字段没有 v2 的 variation/dataIndex 两个整数。
-    // v1 写出只替换已有值的源范围，不用 v2 结构重编码。
-    const bool hasLevelDataInWire = HasLevelData(type_)
-        && !(classicV1 && type_ == ObjectType::Doodad);
+    // 第 1 版和第 2 版的记录写法相同，只有装饰物不同：没有变化号和数据号，颜色的变化号写在字段名里。
+    const bool version1Doodad = version1 && type_ == ObjectType::Doodad;
+    const bool hasLevelDataInWire = HasLevelData(type_) && !version1Doodad;
     std::unordered_set<std::string> objectIdentities;
     std::size_t totalModificationCount = 0;
     std::size_t totalVersion3IntegerCount = 0;
@@ -1292,8 +1282,7 @@ CodecParseResult NativeObjectCodec::Parse(std::span<const std::byte> input) cons
                 const auto prefix = "对象 rawcode " + IdForDiagnostic(effectiveId) + " 重复；";
                 if (document->identityConflict_.empty())
                     document->identityConflict_ = "物体 " + IdForDiagnostic(effectiveId) + " 在物编文件里出现了不止一次，无法确定改哪一个";
-                if (classicV1) fail("native-object-id-duplicate", prefix + "无法建立唯一查询身份。", objectOffset, 8);
-                else makeReadOnly("native-object-id-duplicate", prefix + "文档可逐字节往返，但禁止歧义编辑。", objectOffset, 8);
+                makeReadOnly("native-object-id-duplicate", prefix + "文档可逐字节往返，但禁止歧义编辑。", objectOffset, 8);
             }
             std::unordered_set<std::string> modificationIdentities;
 
@@ -1333,6 +1322,10 @@ CodecParseResult NativeObjectCodec::Parse(std::span<const std::byte> input) cons
                         fail("native-level-data-invalid", "native modification 的等级/变化或数据索引为负数。", modificationOffset + 8, 8);
                         return false;
                     }
+                }
+                if (const auto variation = version1Doodad ? Version1ColourVariation(IdToString(storedModification.fieldId)) : std::nullopt) {
+                    storedModification.fieldId[3] = std::byte{'1'};
+                    storedModification.levelOrVariation = static_cast<std::int32_t>(*variation);
                 }
 
                 storedModification.valueOffset = reader.Position();
@@ -1388,11 +1381,7 @@ CodecParseResult NativeObjectCodec::Parse(std::span<const std::byte> input) cons
                         + IdForDiagnostic(storedModification.fieldId) + " 在偏移 " + std::to_string(markerOffset)
                         + " 的结束标记 " + IdForDiagnostic(storedModification.endMarker)
                         + " 既不是零，也不匹配原始或自定义对象 rawcode。";
-                    if (!AllowsUnknownEndMarkerPreservation(type_, document->version_)) {
-                        fail("native-end-marker-invalid", reason + "此版本禁止编辑与序列化。", markerOffset, 4);
-                        return false;
-                    }
-                    // 字段类型已确定值的边界，标记始终占四字节；只继续经典 v2 或 Unit v1。
+                    // 字段类型已确定值的边界，标记始终占四字节。
                     // 两张表必须完整到达成员末尾才可保源，任何后续结构错误仍会撤销授权。
                     // 不推测未知标记的语义：边界确定，编辑时按字段原样写回这四个字节（未改字段
                     // 整段复制源字节，改值字段沿用存储的标记）；会重写字段的模板整类替换仍拒绝。
@@ -1412,8 +1401,7 @@ CodecParseResult NativeObjectCodec::Parse(std::span<const std::byte> input) cons
                     type_,
                     storedModification.fieldId,
                     storedModification.levelOrVariation,
-                    storedModification.dataIndex,
-                    hasLevelDataInWire);
+                    storedModification.dataIndex);
                 publicModification.value = storedModification.value;
                 publicModification.sourceKey = publicModification.key.fieldId;
                 publicModification.origin = OriginSpan{
@@ -1428,9 +1416,7 @@ CodecParseResult NativeObjectCodec::Parse(std::span<const std::byte> input) cons
                     const auto prefix = "对象 " + IdForDiagnostic(effectiveId) + " 中存在重复字段键；";
                     if (document->identityConflict_.empty())
                         document->identityConflict_ = "物体 " + IdForDiagnostic(effectiveId) + " 有重复的字段，无法确定改哪一个";
-                    if (classicV1) fail("native-modification-duplicate", prefix + "无法建立唯一查询身份。", modificationOffset,
-                        storedModification.sourceLength);
-                    else makeReadOnly("native-modification-duplicate", prefix + "文档可逐字节往返，但禁止歧义编辑。", modificationOffset,
+                    makeReadOnly("native-modification-duplicate", prefix + "文档可逐字节往返，但禁止歧义编辑。", modificationOffset,
                         storedModification.sourceLength);
                 }
                 publicObject.modifications.push_back(std::move(publicModification));
@@ -1483,7 +1469,7 @@ Status NativeObjectCodec::Validate(const CodecDocument& document) const {
         }
         return result;
     }
-    if (!native->Supports(NativeObjectOperation::EditExistingValue)) {
+    if (!native->Supports(NativeObjectOperation::Edit)) {
         result.diagnostics.push_back(MakeDiagnostic(
             DiagnosticSeverity::Error,
             "native-document-ambiguous",
@@ -1510,71 +1496,11 @@ Result<std::vector<std::byte>> NativeObjectCodec::Serialize(
     if (!native->edited_) {
         return Result<std::vector<std::byte>>::Success(native->sourceBytes_);
     }
-    if (!native->Supports(NativeObjectOperation::EditExistingValue)) {
+    if (!native->Supports(NativeObjectOperation::Edit)) {
         return Result<std::vector<std::byte>>::Failure(
             std::string(kSubsystem),
             "native-document-read-only",
             "存在稳定身份歧义或未知结束标记的 native 文档禁止生成编辑结果。");
-    }
-
-    if (native->version_ == kClassicVersion1) {
-        // 只替换值范围；对象头、字段类型、尾标记和未改字段全部复制来源字节。
-        // 所有偏移始终属于最初来源，前面字符串变长不会移动后面修改的定位。
-        const auto invalidSource = [] {
-            return Result<std::vector<std::byte>>::Failure(std::string(kSubsystem),
-                "native-serialize-internal-mismatch", "经典 native v1 来源范围或结构不一致，未输出部分修改。");
-        };
-        const auto outputTooLarge = [] {
-            return Result<std::vector<std::byte>>::Failure(std::string(kSubsystem),
-                "native-output-too-large", "经典 native v1 编辑结果超过 1 GiB 安全上限，未输出部分修改。");
-        };
-        const std::size_t headerBytes = HasLevelData(type_) && type_ != ObjectType::Doodad ? 16 : 8;
-        std::size_t previousEnd = 0;
-        std::size_t replacedBytes = 0;
-        std::size_t replacementBytes = 0;
-        std::size_t originalCount = 0;
-        std::size_t customCount = 0;
-        for (const auto& object : native->storage_) {
-            if (object.deleted || !object.version3UnknownValues.empty()) return invalidSource();
-            if (object.table == NativeObjectTable::Original) ++originalCount;
-            else ++customCount;
-            for (const auto& modification : object.modifications) {
-                if (modification.isNew || modification.sourceOffset < previousEnd
-                    || modification.sourceOffset > native->sourceBytes_.size()
-                    || modification.sourceLength > native->sourceBytes_.size() - modification.sourceOffset
-                    || modification.sourceLength < headerBytes + 5
-                    || modification.valueOffset != modification.sourceOffset + headerBytes
-                    || modification.valueLength != modification.sourceLength - headerBytes - 4) {
-                    return invalidSource();
-                }
-                previousEnd = modification.sourceOffset + modification.sourceLength;
-                if (!modification.changed) continue;
-                replacedBytes += modification.valueLength;
-                const std::size_t valueBytes = modification.valueType == NativeValueType::String
-                    ? std::get<std::string>(modification.value).size() + 1 : sizeof(std::int32_t);
-                if (valueBytes > kMaximumInputBytes - replacementBytes) return outputTooLarge();
-                replacementBytes += valueBytes;
-            }
-        }
-        if (originalCount != native->originalObjectCount_ || customCount != native->customObjectCount_
-            || replacedBytes > native->sourceBytes_.size()) return invalidSource();
-        const auto retainedBytes = native->sourceBytes_.size() - replacedBytes;
-        if (retainedBytes > kMaximumInputBytes - replacementBytes) return outputTooLarge();
-        std::vector<std::byte> output;
-        output.reserve(retainedBytes + replacementBytes);
-        std::size_t cursor = 0;
-        for (const auto& object : native->storage_) {
-            for (const auto& modification : object.modifications) {
-                if (!modification.changed) continue;
-                output.insert(output.end(), native->sourceBytes_.begin() + static_cast<std::ptrdiff_t>(cursor),
-                    native->sourceBytes_.begin() + static_cast<std::ptrdiff_t>(modification.valueOffset));
-                AppendValue(output, modification.valueType, modification.value);
-                cursor = modification.valueOffset + modification.valueLength;
-            }
-        }
-        output.insert(output.end(), native->sourceBytes_.begin() + static_cast<std::ptrdiff_t>(cursor),
-            native->sourceBytes_.end());
-        return Result<std::vector<std::byte>>::Success(std::move(output));
     }
 
     std::vector<std::byte> output;
@@ -1696,7 +1622,6 @@ CodecInspection NativeObjectCodec::Inspect(const CodecDocument& document) const 
     inspection.properties.emplace_back("structurallySafe", native->structurallySafe_ ? "true" : "false");
     inspection.properties.emplace_back("editable", native->IsEditable() ? "true" : "false");
     inspection.properties.emplace_back("preserveSource", native->Supports(NativeObjectOperation::PreserveSource) ? "true" : "false");
-    inspection.properties.emplace_back("editExistingValue", native->Supports(NativeObjectOperation::EditExistingValue) ? "true" : "false");
     inspection.properties.emplace_back("replaceFromTemplate", native->Supports(NativeObjectOperation::ReplaceFromTemplate) ? "true" : "false");
     inspection.properties.emplace_back("sourceSha256", native->sourceSha256_);
     inspection.diagnostics = native->parseDiagnostics_;
