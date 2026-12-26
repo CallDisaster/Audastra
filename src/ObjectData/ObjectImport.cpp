@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <map>
 #include <set>
 #include <tuple>
@@ -111,12 +112,45 @@ void AlignLevelPlaceholders(
     return NativeValueType::String;
 }
 
+[[nodiscard]] bool NativeValueCompatible(NativeValueType valueType, const Value& value) {
+    switch (valueType) {
+    case NativeValueType::Int32:
+        return std::holds_alternative<std::int32_t>(value);
+    case NativeValueType::Real:
+    case NativeValueType::Unreal:
+        if (const auto* floating = std::get_if<float>(&value)) return std::isfinite(*floating);
+        return std::holds_alternative<std::int32_t>(value);
+    case NativeValueType::String:
+        return std::holds_alternative<std::string>(value)
+            || std::holds_alternative<RawcodeValue>(value)
+            || std::holds_alternative<EnumValue>(value)
+            || std::holds_alternative<AssetPathValue>(value)
+            || std::holds_alternative<LocalizedStringValue>(value);
+    }
+    return false;
+}
+
 // 新增字段的类型策略只有一处；预算与真正 Added 写入保持一致，已有字段不走此推断。
+// 从地图里已改过的原版物体新建自定义物体时（例如老图里 udef/udup 存成 Real/Unreal），
+// 若元数据存储类型与当前值不兼容，且基线原版记录已有同地址字段并与其兼容，则沿用该真实存储类型。
 [[nodiscard]] NativeValueType NewNativeValueType(ObjectType type, const ModificationKey& key,
-    const Value& value, const ObjectFieldSchema* schema) {
+    const Value& value, const ObjectFieldSchema* schema,
+    const NativeObjectDocument* nativeBaseline = nullptr,
+    const std::optional<std::string>& parentRawcode = std::nullopt) {
     auto valueType = InferNativeValueType(value);
     const auto* definition = schema ? schema->FindNative(type, key.fieldId) : nullptr;
     if (definition && definition->nativeValueType) valueType = *definition->nativeValueType;
+    if (nativeBaseline && parentRawcode && !NativeValueCompatible(valueType, value)) {
+        const ObjectKey parentKey{type, *parentRawcode};
+        const auto* parent = nativeBaseline->FindObject(parentKey);
+        if (parent && !parent->parentRawcode) {
+            const auto aligned = NativeAddress(type, key, nativeBaseline->Version());
+            if (const auto parentType = nativeBaseline->ModificationValueType(parentKey, aligned);
+                parentType && NativeValueCompatible(*parentType, value)) {
+                return *parentType;
+            }
+        }
+    }
     return valueType;
 }
 
@@ -249,7 +283,9 @@ void AlignLevelPlaceholders(
 Status ApplyLniChangesToNativeStaged(
     NativeObjectDocument& nativeDocument,
     std::span<const ObjectRecord> sourceObjects,
-    const ObjectFieldSchema* schema) {
+    const ObjectFieldSchema* schema,
+    const NativeObjectDocument* nativeBaseline = nullptr) {
+    const NativeObjectDocument& typeBaseline = nativeBaseline ? *nativeBaseline : nativeDocument;
     // 构造比较视图：不透明字段（多行文本等只读值）在两侧都剔除——
     // 它们不可编辑，写回时保持 native 原值，不参与差异计算。
     std::vector<ObjectRecord> nativeView(
@@ -324,7 +360,8 @@ Status ApplyLniChangesToNativeStaged(
                 }
                 // DiffObjects 的 Added 对象仅有对象级记录；全部初始字段需要在此显式写入。
                 for (const auto& modification : lniObject->modifications) {
-                    const auto valueType = NewNativeValueType(change.object.type, modification.key, modification.value, schema);
+                    const auto valueType = NewNativeValueType(change.object.type, modification.key, modification.value,
+                        schema, &typeBaseline, lniObject->parentRawcode);
                     auto fieldAdded = nativeDocument.AddModification(change.object, modification.key, valueType, modification.value);
                     if (!fieldAdded.Succeeded()) {
                         fieldAdded.diagnostics.push_back({DiagnosticSeverity::Error, "ObjectData.Import",
@@ -595,9 +632,10 @@ Result<std::vector<std::size_t>> PlanNativeCloneProjection(
         return true;
     };
     // 此处仅处理普通新根：类型选择沿用既有 Added-object 策略；已有来源始终读实际 storage。
-    const auto newFieldBytes = [schema, type](const ObjectModification& field) -> std::optional<std::size_t> {
+    const auto newFieldBytes = [schema, type, &nativeDocument](const ObjectModification& field,
+        const std::optional<std::string>& parentRawcode) -> std::optional<std::size_t> {
         if (field.valueWasOpaque || std::holds_alternative<UnknownBytesValue>(field.value)) return std::nullopt;
-        const auto valueType = NewNativeValueType(type, field.key, field.value, schema);
+        const auto valueType = NewNativeValueType(type, field.key, field.value, schema, &nativeDocument, parentRawcode);
         const std::size_t headerBytes = type == ObjectType::Ability || type == ObjectType::Upgrade
             || type == ObjectType::Doodad ? 20 : 12;
         if (valueType == NativeValueType::Int32) {
@@ -641,7 +679,7 @@ Result<std::vector<std::size_t>> PlanNativeCloneProjection(
                         return reject("lni-parent-cycle", "普通新克隆根的自定义父链存在循环。");
                     }
                     for (const auto& field : current->modifications) {
-                        const auto size = newFieldBytes(field);
+                        const auto size = newFieldBytes(field, current->parentRawcode);
                         if (!size) return reject("lni-native-clone-pending-field", "普通新克隆根含不能按既有 Added 规则编码的字段。");
                         if (*size > limit - bytes) return overBudget();
                         bytes += *size;
@@ -692,7 +730,7 @@ Status StagePendingNativeCloneSources(
     std::vector<ObjectRecord> sourceView(candidate.Objects().begin(), candidate.Objects().end());
     for (const auto& record : *flattened.value)
         if (pendingRoots.contains(record.key.rawcode)) sourceView.push_back(record);
-    const auto applied = ApplyLniChangesToNativeStaged(candidate, sourceView, schema);
+    const auto applied = ApplyLniChangesToNativeStaged(candidate, sourceView, schema, &nativeDocument);
     if (!applied.Succeeded()) return applied;
     nativeDocument = std::move(candidate);
     return Status::Ok();
@@ -738,7 +776,7 @@ Status ApplyLniChangesToNative(
     if (!sourcesStaged.Succeeded()) return sourcesStaged;
     const auto cloned = lniDocument.PrepareNativeClones(staged);
     if (!cloned.Succeeded()) return cloned;
-    const auto applied = ApplyLniChangesToNativeStaged(staged, *flattened.value, schema);
+    const auto applied = ApplyLniChangesToNativeStaged(staged, *flattened.value, schema, &nativeDocument);
     if (!applied.Succeeded()) return applied;
     nativeDocument = std::move(staged);
     return applied;

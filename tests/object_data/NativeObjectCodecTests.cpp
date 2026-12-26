@@ -2202,6 +2202,102 @@ void TestLniClonePreservesOpaqueSection() {
         "LNI clone refuses unknown section boundary rather than losing text");
 }
 
+void TestNewCustomFromModifiedOriginalKeepsActualWireTypes() {
+    // 地图里已改过的原版物体若带有与元数据不同的实际存储类型（例如 udef 存成 Unreal、udup 存成 Real），
+    // 以它为父级新建自定义物体（含保存前再克隆、或同批清除原版覆盖）时应沿用原版实际存储类型，
+    // 而没有对应原版存储类型的非法字段仍须拒绝。
+    const std::string table = "ID;PWXL;N;E\nB;X4;Y4\n"
+        "C;X1;Y1;K\"ID\"\nC;X2;K\"field\"\nC;X3;K\"type\"\nC;X4;K\"slk\"\n"
+        "C;X1;Y2;K\"udef\"\nC;X2;K\"def\"\nC;X3;K\"int\"\nC;X4;K\"UnitBalance\"\n"
+        "C;X1;Y3;K\"udup\"\nC;X2;K\"defup\"\nC;X3;K\"int\"\nC;X4;K\"UnitBalance\"\n"
+        "C;X1;Y4;K\"unam\"\nC;X2;K\"Name\"\nC;X3;K\"string\"\nC;X4;K\"Profile\"\nE\n";
+    ObjectFieldSchemaOptions options;
+    options.sources = {{ObjectType::Unit, "test.slk"}};
+    options.stringFiles.clear();
+    auto schema = ObjectFieldSchema::Load([&](const std::string& path) {
+        Result<std::vector<std::byte>> result;
+        if (path == "test.slk") result.value = std::vector<std::byte>(
+            reinterpret_cast<const std::byte*>(table.data()),
+            reinterpret_cast<const std::byte*>(table.data() + table.size()));
+        return result;
+    }, options);
+    Check(schema.Succeeded() && schema.value, "original-parent wire type metadata loads");
+    if (!schema.value) return;
+
+    auto baseline = NativeObjectDocument::CreateEmpty(ObjectType::Unit);
+    if (!baseline.value) { Check(false, "empty baseline created"); return; }
+    Check(baseline.value->AddOriginalObject("hfoo").Succeeded(), "modified original unit added");
+    Check(baseline.value->AddModification({ObjectType::Unit, "hfoo"}, {"udef"}, NativeValueType::Unreal, 5.0f).Succeeded()
+        && baseline.value->AddModification({ObjectType::Unit, "hfoo"}, {"udup"}, NativeValueType::Real, 2.5f).Succeeded(),
+        "original unit uses Unreal/Real despite int metadata");
+    NativeObjectCodec nativeCodec(ObjectType::Unit);
+    const auto originalBytes = nativeCodec.Serialize(*baseline.value);
+    if (!originalBytes.value) { Check(false, "baseline serialized"); return; }
+    const auto lniBytes = ConvertNativeObjectDataToLni(ObjectType::Unit, *originalBytes.value);
+    if (!lniBytes.value) { Check(false, "baseline converted to LNI"); return; }
+    auto parsed = LniObjectCodec(ObjectType::Unit).Parse(*lniBytes.value);
+    auto* edited = dynamic_cast<LniObjectDocument*>(parsed.document.get());
+    if (!edited) { Check(false, "LNI document parsed"); return; }
+
+    Check(edited->AddObject("h00R", "hfoo").Succeeded(), "new custom unit created from modified original");
+    Check(edited->SetModification({ObjectType::Unit, "h00R"}, {"udef"}, 5.0f).Succeeded()
+        && edited->SetModification({ObjectType::Unit, "h00R"}, {"udup"}, 2.5f).Succeeded(),
+        "new custom unit inherits float fields from modified original");
+    Check(edited->CloneCustomObject({ObjectType::Unit, "h00R"}, "h00S").Succeeded(),
+        "pending new custom unit from modified original can be cloned before save");
+
+    auto candidate = *baseline.value;
+    Check(ApplyLniChangesToNative(candidate, *edited, &*schema.value).Succeeded(),
+        "new custom unit and its pending clone preserve original parent actual wire types");
+    for (const auto* id : {"h00R", "h00S"}) {
+        const ObjectKey key{ObjectType::Unit, id};
+        Check(candidate.ModificationValueType(key, {"udef"}) == NativeValueType::Unreal
+            && candidate.ModificationValueType(key, {"udup"}) == NativeValueType::Real,
+            "new custom unit keeps exact Unreal and Real wire tags from parent original");
+        const auto* record = candidate.FindObject(key);
+        Check(record != nullptr, "projected custom record exists");
+        if (!record) continue;
+        const auto udef = std::find_if(record->modifications.begin(), record->modifications.end(),
+            [](const auto& mod) { return mod.key.fieldId == "udef"; });
+        const auto udup = std::find_if(record->modifications.begin(), record->modifications.end(),
+            [](const auto& mod) { return mod.key.fieldId == "udup"; });
+        Check(udef != record->modifications.end() && udef->value == Value{5.0f}
+            && udup != record->modifications.end() && udup->value == Value{2.5f},
+            "projected values including fractional float survive without loss");
+    }
+
+    // 同一批编辑里移除原版 hfoo 的覆盖时，仍从基线读取其原存储类型，不因变更顺序失败（覆盖非克隆新增对象）。
+    auto removedParent = *edited;
+    Check(removedParent.AddObject("h00U", "hfoo").Succeeded()
+        && removedParent.SetModification({ObjectType::Unit, "h00U"}, {"udef"}, 5.0f).Succeeded()
+        && removedParent.RemoveModification({ObjectType::Unit, "hfoo"}, {"udef"}).Succeeded()
+        && removedParent.RemoveModification({ObjectType::Unit, "hfoo"}, {"udup"}).Succeeded(),
+        "add direct child and clear original parent overrides in same edit");
+    auto removedCandidate = *baseline.value;
+    Check(ApplyLniChangesToNative(removedCandidate, removedParent, &*schema.value).Succeeded()
+        && removedCandidate.ModificationValueType({ObjectType::Unit, "h00R"}, {"udef"}) == NativeValueType::Unreal
+        && removedCandidate.ModificationValueType({ObjectType::Unit, "h00U"}, {"udef"}) == NativeValueType::Unreal,
+        "clearing original overrides in same transaction still preserves child wire type");
+
+    // 负向对照：未在基线中带有浮点的原版对象（hkni），或与基线也不兼容的类型（unam=3），仍须严格拒绝。
+    auto badUnmodified = *edited;
+    Check(badUnmodified.AddObject("h00T", "hkni").Succeeded()
+        && badUnmodified.SetModification({ObjectType::Unit, "h00T"}, {"udef"}, 5.0f).Succeeded(),
+        "construct invalid float on child of unmodified standard unit");
+    auto rejectedUnmodified = *baseline.value;
+    Check(!ApplyLniChangesToNative(rejectedUnmodified, badUnmodified, &*schema.value).Succeeded()
+        && nativeCodec.Serialize(rejectedUnmodified).value == originalBytes.value,
+        "unmodified standard parent cannot bypass int metadata type check");
+
+    auto badWrongField = *edited;
+    Check(badWrongField.SetModification({ObjectType::Unit, "h00R"}, {"unam"}, std::int32_t{3}).Succeeded(),
+        "construct invalid int on string field of child");
+    auto rejectedWrongField = *baseline.value;
+    Check(!ApplyLniChangesToNative(rejectedWrongField, badWrongField, &*schema.value).Succeeded()
+        && nativeCodec.Serialize(rejectedWrongField).value == originalBytes.value,
+        "unrelated field type mismatch on child of modified original still rejects");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2237,6 +2333,7 @@ int main(int argc, char** argv) {
     TestLegacyOpaqueBlockStaysReadOnly();
     TestCloneCustomObjectAcrossSevenTypes();
     TestLniClonePreservesOpaqueSection();
+    TestNewCustomFromModifiedOriginalKeepsActualWireTypes();
     if (argc == 2) {
         TestOptionalGoldenRoot(std::filesystem::path(argv[1]));
     }

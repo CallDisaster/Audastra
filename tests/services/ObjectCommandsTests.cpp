@@ -1,5 +1,7 @@
 #include "ObjectCommandsFixture.h"
+#include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/ObjectData/ObjectFieldLimits.h"
+#include "War3MapCore/ObjectData/ObjectImport.h"
 #include "War3MapCore/Services/ObjectFieldText.h"
 
 #include <cmath>
@@ -300,9 +302,52 @@ void DeletionRemainsFailClosed() {
     }
     Require(context.document->FindObject(assessment.subject), "rejected deletion preserved exact object");
 }
+void CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly() {
+    // 地图里已改过的原版单位（例如 u001 的整数生命值在原生物编里以 Real/Unreal 存成浮点）：
+    // 用 PlanObjectCreation 复制出自定义单位后，直接投影回原生文档（小地图冻结与存图同一路径）
+    // 必须保留原版实际存储类型，随后再用 PlanObjectFieldChanges 改写该字段也应正常通过。
+    ObjectCommandsFixture fixture;
+    auto native = NativeObjectDocument::CreateEmpty(ObjectType::Unit);
+    Require(native.Succeeded() && native.value, "empty native unit table");
+    Require(native.value->AddOriginalObject("u001").Succeeded()
+        && native.value->AddModification({ObjectType::Unit, "u001"}, {"uhpm"}, NativeValueType::Unreal, 250.0f).Succeeded(),
+        "modified standard unit with Unreal wire type on int metadata field");
+    const auto nativeBytes = NativeObjectCodec(ObjectType::Unit).Serialize(*native.value);
+    Require(nativeBytes.Succeeded() && nativeBytes.value, "serialize modified standard unit");
+    const auto lniBytes = ConvertNativeObjectDataToLni(ObjectType::Unit, *nativeBytes.value);
+    Require(lniBytes.Succeeded() && lniBytes.value, "convert modified standard unit to LNI");
+    auto parsed = LniObjectCodec(ObjectType::Unit).Parse(*lniBytes.value);
+    auto* editable = parsed.Succeeded() ? dynamic_cast<LniObjectDocument*>(parsed.document.get()) : nullptr;
+    Require(editable != nullptr, "parse editable LNI");
+    *fixture.documents[0] = *editable;
+
+    auto context = fixture.Context(ObjectType::Unit);
+    const auto created = PlanObjectCreation(context, "u001", std::string("U002"), std::string("复制体"));
+    Require(created.Succeeded(), "plan creation from modified standard unit");
+    auto projected = *native.value;
+    Require(ApplyLniChangesToNative(projected, created.value->after, &fixture.schema, &fixture.standard).Succeeded(),
+        "created custom unit from modified standard unit projects to native without type mismatch");
+    Require(projected.ModificationValueType({ObjectType::Unit, "U002"}, {"uhpm"}) == NativeValueType::Unreal,
+        "projected custom unit preserves standard override Unreal wire type");
+
+    // 保存前改写为合法 int32 走元数据 Int32；保存后再改写 int32 沿用原有 Unreal 存储类型。
+    *fixture.documents[0] = created.value->after;
+    context = fixture.Context(ObjectType::Unit);
+    const auto edited = PlanObjectFieldChanges(context, "U002", std::array{ObjectFieldChange{"uhpm", {}, {}, std::int32_t{400}}});
+    Require(edited.Succeeded(), "edit copied custom unit int field");
+    auto beforeSaveEdit = *native.value;
+    Require(ApplyLniChangesToNative(beforeSaveEdit, edited.value->after, &fixture.schema, &fixture.standard).Succeeded()
+        && beforeSaveEdit.ModificationValueType({ObjectType::Unit, "U002"}, {"uhpm"}) == NativeValueType::Int32,
+        "pre-save integer edit writes standard Int32 wire type");
+    auto afterEdit = projected;
+    auto savedLni = edited.value->after;
+    savedLni.DropSavedCloneSources(projected);
+    Require(ApplyLniChangesToNative(afterEdit, savedLni, &fixture.schema, &fixture.standard).Succeeded(),
+        "subsequent integer edit projects cleanly onto Unreal wire storage");
+}
 }
 int main() {
-    try { AllKindsReadCreateAndRoundtrip(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); CompactTextRoundtrip(); DeletionRemainsFailClosed();
+    try { AllKindsReadCreateAndRoundtrip(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
         std::cout << "ObjectCommands tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "ObjectCommands test failure: " << error.what() << '\n'; return 1; }
 }
