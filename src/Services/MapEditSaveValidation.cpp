@@ -80,12 +80,13 @@ Status ValidatePlacementOperation(const MapEditPlacementOperation& operation) {
         const auto finite = [](const auto& axes) {
             return std::all_of(axes.begin(), axes.end(), [](float value) { return std::isfinite(value) && std::abs(value) <= 1'000'000.0f; });
         };
-        if (!validSource(transform->source) || (!facing && !transform->position && !transform->scale)
+        if (!validSource(transform->source) || (!facing && !transform->position && !transform->scale && !transform->variation)
+            || (transform->variation && *transform->variation < 0)
             || (facing && (!std::isfinite(*facing) || *facing < 0 || *facing >= static_cast<float>(2 * std::numbers::pi_v<double>)))
             || (transform->position && !finite(*transform->position))
             || (transform->scale && !std::all_of(transform->scale->begin(), transform->scale->end(), MapData::ValidPlacementScale))) {
             return Status::Failure("MapEdit.Save", "SAVE_PLACEMENT_REQUEST_INVALID",
-                "变换需要绑定行，并至少给出有限世界坐标、[0, 360) 度朝向或 (0, 1000] 缩放之一。");
+                "变换需要绑定行，并至少给出有限世界坐标、[0, 360) 度朝向、(0, 1000] 缩放或非负的变化之一。");
         }
         return Status::Ok();
     }

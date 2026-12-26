@@ -7,9 +7,11 @@
 #include <QJsonDocument>
 
 #include <array>
+#include <cmath>
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 
 void TestRegisteredPlacementHost();
@@ -205,6 +207,59 @@ void TransformMovesAndScalesDoodadsWithinGates() {
     Require(InvokePlacementTool("entities_transform", unit, f.host).value("ok").toBool()
         && f.current->Units()->units[0].position == std::array<float, 3>{64, -128, 77}
         && f.current->Units()->units[0].rotation == 1.5f, "普通单位可以同时改绝对位置和朝向");
+}
+void VariationsCanBeChanged() {
+    Fixture f; const auto before = f.original->Doodads()->doodads[1];
+    auto request = f.Base(MapDataKind::Doodads); request.insert("source", f.Locator(MapDataKind::Doodads, 1)); request.insert("variation", 3);
+    const auto result = InvokePlacementTool("entities_transform", request, f.host);
+    auto after = f.current->Doodads()->doodads[1];
+    Require(result.value("ok").toBool() && result.value("requested_variation").toInt() == 3 && after.variation == 3, "换成第几种变化");
+    after.variation = before.variation;
+    Require(after.position == before.position && after.rotation == before.rotation && after.scale == before.scale
+        && after.creationId == before.creationId, "别的都不动");
+    Require(f.session.Undo() && f.session.Snapshot().Doodads()->doodads[1].variation == before.variation, "沿原撤销栈");
+    const auto refused = [&](MapDataKind kind, const QJsonValue& variation) {
+        auto value = f.Base(kind); value.insert("source", f.Locator(kind, 0)); value.insert("variation", variation);
+        return Code(InvokePlacementTool("entities_transform", value, f.host));
+    };
+    Require(refused(MapDataKind::Units, 1) == "MAP_PLACEMENT_VARIATION_UNSUPPORTED", "单位没有变化");
+    Require(refused(MapDataKind::Doodads, -1) == "ENTITY_ARGUMENT_TYPE" && refused(MapDataKind::Doodads, 1.5) == "ENTITY_ARGUMENT_TYPE", "变化是从 0 数起的整数");
+    // 独立事务：先挪、再换变化，合起来是一条
+    Fixture alone(true);
+    auto moved = alone.Base(MapDataKind::Doodads); moved.insert("source", alone.Locator(MapDataKind::Doodads, 0)); moved.insert("variation", 2);
+    Require(InvokePlacementTool("entities_transform", moved, alone.host).value("ok").toBool()
+        && std::get<MapDataPlacementTransform>(*alone.pending).variation == 2, "独立事务记住要换成哪一种");
+}
+void RandomLooksFollowTheObjectData() {
+    Fixture f; f.objects = Tests::ObjectCommandsFixture(false, true); Tests::AddPlacementCustomObjects(f.objects);
+    QJsonArray records;
+    for (int i = 0; i < 32; ++i) {
+        auto record = NewRecord("doodad", "D001"); record["x"] = 64 + i; record.insert("random_look", true); records.append(record);
+    }
+    auto preview = f.Create(MapDataKind::Doodads, records); preview.insert("dry_run", true);
+    const auto planned = InvokePlacementTool("entities_create", preview, f.host);
+    const auto created = InvokePlacementTool("entities_create", f.Create(MapDataKind::Doodads, records), f.host);
+    Require(planned.value("ok").toBool() && created.value("ok").toBool()
+        && planned.value("after").toObject().value("rows") == created.value("after").toObject().value("rows"), "预览是什么样，提交就是什么样");
+    const auto& rows = f.current->Doodads()->doodads; std::set<std::int32_t> variations; std::set<float> facings, scales;
+    for (std::size_t i = rows.size() - 32; i < rows.size(); ++i) {
+        Require(rows[i].variation >= 0 && rows[i].variation < 2 && rows[i].scale[0] >= 0.8f && rows[i].scale[0] <= 1.2f
+            && rows[i].scale[0] == rows[i].scale[1] && rows[i].scale[0] == rows[i].scale[2], "都在物编允许的范围里");
+        variations.insert(rows[i].variation); facings.insert(rows[i].rotation); scales.insert(rows[i].scale[0]);
+    }
+    Require(variations.size() == 2 && facings.size() > 16 && scales.size() > 16, "一批里各有各的样子");
+    // 给了的照给的来，只随机没给的
+    auto given = NewRecord("doodad", "D001"); given.insert("random_look", true); given.insert("variation", 0); given.insert("facing_radians", 1);
+    given.insert("scale", QJsonObject{{"x", 3}, {"y", 3}, {"z", 3}});
+    auto gate = NewRecord("destructable", "b001"); gate.insert("random_look", true);
+    Require(InvokePlacementTool("entities_create", f.Create(MapDataKind::Doodads, {given, gate}), f.host).value("ok").toBool(), "指定的和定死的");
+    const auto& kept = f.current->Doodads()->doodads.end()[-2]; const auto& fixed = f.current->Doodads()->doodads.back();
+    Require(kept.variation == 0 && kept.rotation == 1 && kept.scale == std::array<float, 3>{3, 3, 3}, "给了的不动");
+    Require(fixed.scale[0] == 0.9f && std::abs(fixed.rotation - 1.5707963f) < 1e-6f, "大门的朝向和大小由物编定死");
+    auto unit = NewRecord("unit", "u001"); unit.insert("random_look", true);
+    Require(Code(InvokePlacementTool("entities_create", f.Create(MapDataKind::Units, {unit}), f.host)) == "PLACEMENT_RANDOM_LOOK_UNSUPPORTED", "单位没有这一项");
+    auto wrong = NewRecord("doodad", "D001"); wrong.insert("random_look", 1);
+    Require(Code(InvokePlacementTool("entities_create", f.Create(MapDataKind::Doodads, {wrong}), f.host)) == "ENTITY_ARGUMENT_TYPE", "只认真假");
 }
 void RotationUnitsAndSpecialTailRemainExact() {
     Fixture f; const auto special = f.original->Doodads()->SerializeOriginal();
@@ -455,13 +510,14 @@ void NewCommandsKeepPublicationAndStandaloneGates() {
 int main() {
     try {
         SchemaAndCopyReceiptUseOriginalRowsAndOrder(); RotationUnitsAndSpecialTailRemainExact(); TransformMovesAndScalesDoodadsWithinGates();
+        VariationsCanBeChanged(); RandomLooksFollowTheObjectData();
         InvalidLateSourceAndStaleRequestsNeverPublish(); HostDenialAndCompleteEscapedBudgetPreserveRedoAndIdentity();
         StandaloneRecipeUsesOriginalReplayAndTransactionEnvelope(); ReadOnlyAndGuiPriorAuthorChangesRemainSeparate();
         CreateFourStandardAndCustomKindsUseRealSources(); PreviewAllOperationsNeverAppliesOrConsumesIdentity();
         DeleteUsesOriginalRowsAndRejectsStaleLateSources(); CreationValidationRejectsWholeBatchBeforePublish();
         NewCommandsKeepPublicationAndStandaloneGates();
         TestRegisteredPlacementHost();
-        std::cout << "12 placement facade scenarios and actual registered host roundtrips passed\n";
+        std::cout << "14 placement facade scenarios and actual registered host roundtrips passed\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -640,6 +640,12 @@ void ReignOfChaosLayoutsEditLikeTheNewerOnes() {
     }
     MapDataPlacementTransform scaled{Source(original, PlacementFile::Doodads, 0), {}, {}, std::array<float, 3>{2, 3, 4}};
     check(scaled, PlacementFile::Doodads, [](auto& rows) { rows[0].scale = {2, 3, 4}; }, "缩放只改一行，格式不变");
+    MapDataPlacementTransform varied{Source(original, PlacementFile::Doodads, 1), {}, {}, {}, 5};
+    check(varied, PlacementFile::Doodads, [](auto& rows) { rows[1].variation = 5; }, "换变化只改一行，格式不变");
+    varied.variation = -1;
+    Require(HasCode(PrepareMapDataPlacement(original, original, varied), "PLACEMENT_VARIATION_INVALID"), "没有负数的变化");
+    varied.source = Source(original, PlacementFile::Units, 1); varied.variation = 1;
+    Require(HasCode(PrepareMapDataPlacement(original, original, varied), "MAP_PLACEMENT_VARIATION_UNSUPPORTED"), "单位没有变化");
     // 新放一棵树；带掉落物品的写不进这种格式，要明确拒绝。
     DoodadPlacement tree; tree.rawcode = "LTlt"; tree.scale = {1, 1, 1}; tree.flags = 2; tree.creationId = 40;
     MapDataPlacementCreate created{Sha(original, MapDataKind::Doodads), std::vector<DoodadPlacement>{tree}};

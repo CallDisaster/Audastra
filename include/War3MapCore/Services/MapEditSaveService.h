@@ -85,12 +85,13 @@ struct MapEditPlacementCopy {
     std::array<float, 3> offset{};
 };
 
-// 与 MapData::MapDataPlacementTransform 同义：三项各自可选、至少一项，未给出的保持原值。
+// 与 MapData::MapDataPlacementTransform 同义：四项各自可选、至少一项，未给出的保持原值。
 struct MapEditPlacementTransform {
     MapEditPlacementSource source;
     std::optional<float> facingRadians;
     std::optional<std::array<float, 3>> position;
     std::optional<std::array<float, 3>> scale;
+    std::optional<std::int32_t> variation;
 };
 
 struct MapEditPlacementCreate {

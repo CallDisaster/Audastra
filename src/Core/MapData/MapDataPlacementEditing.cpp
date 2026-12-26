@@ -72,7 +72,7 @@ Result<detail::PlacementEditCandidate> Execute(const MapDocument& document, cons
         auto current = FindPlacement(document, transform->source.id);
         if (!current.Succeeded()) return Failed<detail::PlacementEditCandidate>(current);
         const PlacementMove move{transform->source.id, transform->position.value_or(current.value->position),
-            transform->facingRadians, transform->scale};
+            transform->facingRadians, transform->scale, transform->variation};
         return detail::PreparePlacementMoves(document, std::span(&move, 1));
     }
     if (const auto* created = std::get_if<MapDataPlacementCreate>(&intent))
@@ -140,8 +140,8 @@ struct MapDataPlacementEditingAccess {
         const auto kind = Kind(file);
         if (const auto status = SourceStatus(current, kind); !status.Succeeded()) return Failed<PreparedMapDataPlacement>(status);
         if (const auto* transform = std::get_if<MapDataPlacementTransform>(&intent)) {
-            if (!transform->facingRadians && !transform->position && !transform->scale)
-                return Failure<PreparedMapDataPlacement>("MAP_PLACEMENT_TRANSFORM_EMPTY", "变换须至少给出位置、朝向或缩放之一。");
+            if (!transform->facingRadians && !transform->position && !transform->scale && !transform->variation)
+                return Failure<PreparedMapDataPlacement>("MAP_PLACEMENT_TRANSFORM_EMPTY", "变换须至少给出位置、朝向、缩放或变化之一。");
             const auto facing = transform->facingRadians;
             if (facing && (!std::isfinite(*facing) || *facing < 0 || *facing >= kTurn))
                 return Failure<PreparedMapDataPlacement>("MAP_PLACEMENT_FACING_INVALID", "绝对朝向须为 [0, 2π) 有限弧度。");
@@ -149,6 +149,8 @@ struct MapDataPlacementEditingAccess {
                 return Failure<PreparedMapDataPlacement>("MAP_PLACEMENT_START_MOVE_UNSUPPORTED", "起始位置需要同步玩家设置，不能经普通实体变换移动。");
             if (transform->scale && file != PlacementFile::Doodads)
                 return Failure<PreparedMapDataPlacement>("MAP_PLACEMENT_SCALE_UNSUPPORTED", "缩放只开放装饰物和可破坏物；单位外观缩放来自物编。");
+            if (transform->variation && file != PlacementFile::Doodads)
+                return Failure<PreparedMapDataPlacement>("MAP_PLACEMENT_VARIATION_UNSUPPORTED", "只有装饰物和可破坏物有几种变化。");
         }
         std::vector<std::uint32_t> copied;
         const bool copy = std::holds_alternative<MapDataPlacementCopy>(intent);

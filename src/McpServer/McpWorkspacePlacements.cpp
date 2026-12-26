@@ -27,6 +27,7 @@ std::optional<MapData::MapDataPlacementIntent> MergedTransform(const MapData::Ma
     if (!merged.facingRadians) merged.facingRadians = prior->facingRadians;
     if (!merged.position) merged.position = prior->position;
     if (!merged.scale) merged.scale = prior->scale;
+    if (!merged.variation) merged.variation = prior->variation;
     return merged;
 }
 bool IsMemberPath(const std::filesystem::path& path, const std::string& memberName) {
@@ -158,7 +159,7 @@ Result<Services::MapEditSaveReceipt> McpWorkspace::ExportPlacementArchiveCandida
         using Operation = std::decay_t<decltype(operation)>;
         if constexpr (std::is_same_v<Operation, MapData::MapDataPlacementTransform>)
             request.placementEdit = Services::MapEditPlacementTransform{source(operation.source),
-                operation.facingRadians, operation.position, operation.scale};
+                operation.facingRadians, operation.position, operation.scale, operation.variation};
         else if constexpr (std::is_same_v<Operation, MapData::MapDataPlacementCopy>) {
             Services::MapEditPlacementCopy copy;
             copy.offset = operation.offset;

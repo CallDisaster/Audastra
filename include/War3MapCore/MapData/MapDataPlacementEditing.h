@@ -26,6 +26,7 @@ struct MapDataPlacementTransform {
     std::optional<float> facingRadians; // 绝对朝向，输入为 [0, 2π) 弧度；保留请求 float，不从结果反推。
     std::optional<std::array<float, 3>> position; // 游戏世界 XYZ 绝对值；起始位置需同步玩家设置，不接受。
     std::optional<std::array<float, 3>> scale; // 只用于装饰物/可破坏物。
+    std::optional<std::int32_t> variation;     // 第几种变化，从 0 数起；只用于装饰物/可破坏物。
 };
 struct MapDataPlacementCopy {
     std::vector<MapDataPlacementSource> sources;

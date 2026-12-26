@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -133,7 +134,8 @@ QJsonObject CreationSchema() {
         {"object_id", TextSchema(4)}, {"x", number}, {"y", number}, {"height_offset", number},
         {"facing_radians", QJsonObject{{"type", "number"}, {"minimum", 0}, {"exclusiveMaximum", 6.283185307179586}}},
         {"scale", BasicSchema({{"x", scale}, {"y", scale}, {"z", scale}}, {"x", "y", "z"})},
-        {"variation", IntegerSchema(0, std::numeric_limits<int>::max())}, {"owner", IntegerSchema(0, 15)},
+        {"variation", IntegerSchema(0, std::numeric_limits<int>::max())}, {"random_look", QJsonObject{{"type", "boolean"}}},
+        {"owner", IntegerSchema(0, 15)},
         {"hero_level", IntegerSchema(1, std::numeric_limits<int>::max())}, {"life_percent", IntegerSchema(-1, 100)},
         {"mana", IntegerSchema(-1, std::numeric_limits<int>::max())},
         {"item_sets", QJsonObject{{"type", "array"}, {"maxItems", 32}, {"items", set}}}},
@@ -183,7 +185,22 @@ PlacementCreateRequest Creation(const QJsonObject& object) {
             request.itemSets.push_back(std::move(set));
         }
     }
+    if (object.contains("random_look")) {
+        if (!object.value("random_look").isBool()) throw PlacementJsonError("ENTITY_ARGUMENT_TYPE", "random_look 须为布尔值。");
+        if (request.type != ObjectData::ObjectType::Doodad && request.type != ObjectData::ObjectType::Destructable)
+            throw PlacementJsonError("PLACEMENT_RANDOM_LOOK_UNSUPPORTED", "random_look 只用于装饰物和可破坏物。");
+    }
     return request;
+}
+// random_look：没给的几项照界面上的取法随机。同样的参数总是同一个样子，先预览再提交不会变。
+void DrawLook(PlacementCreateRequest& request, const QJsonObject& given, const ObjectCommandContext& source) {
+    if (!given.value("random_look").toBool()) return;
+    const auto seed = std::bit_cast<std::uint64_t>(request.point.x) * 0x9E3779B97F4A7C15ull
+        ^ std::rotl(std::bit_cast<std::uint64_t>(request.point.y) * 0xC2B2AE3D27D4EB4Full, 31);
+    const auto look = ChoosePlacementLook(ReadPlacementTypePose(source, request.rawcode), {}, 0, seed);
+    if (!given.contains("variation")) request.variation = static_cast<std::int32_t>(look.variation);
+    if (!request.facingRadians) request.facingRadians = look.facingRadians;
+    if (!request.scale) request.scale = {look.scale, look.scale, look.scale};
 }
 } // namespace
 
@@ -211,7 +228,7 @@ std::vector<ToolDefinition> PlacementToolDefinitions() {
     add("entities_copy", "按共同游戏世界XYZ偏移复制1..32个同类单位或普通地物，完整原生记录保留；sloc与特殊地物拒绝。GUI用当前已有行与原Undo；独立事务只接受一批原始来源，不混字段/旋转/第二复制。64MiB wire预检，不保存。",
         copy, {"project_identity", "expected_revision", "kind", "expected_member_sha256", "sources", "offset"});
     auto create = common; create.insert("placements", QJsonObject{{"type", "array"}, {"minItems", 1}, {"maxItems", 32}, {"items", CreationSchema()}});
-    add("entities_create", "按实际物编ID新建1..32个实例；units容纳unit/item，doodads容纳doodad/destructable。同界面校验类型、父链和地图边界；height_offset相对当前地面，mana沿现有绝对值协议。facing_radians、scale不给时按物编；物编写了固定朝向的装饰物和可破坏物（多数桥、门）始终用固定朝向。内联掉落需真实物品ID。dry_run仅预览，实际编辑返回新行ID；独立事务只接受一批同类操作，不保存。",
+    add("entities_create", "按实际物编ID新建1..32个实例；units容纳unit/item，doodads容纳doodad/destructable。同界面校验类型、父链和地图边界；height_offset相对当前地面，mana沿现有绝对值协议。facing_radians、scale不给时按物编；物编写了固定朝向的装饰物和可破坏物（多数桥、门）始终用固定朝向。random_look=true时没给的variation、facing_radians、scale在物编允许的范围里随机，和界面摆放一样，同样的参数总是同一个样子，只用于doodad/destructable；一片石头、草丛或枯木用它才不会个个相同。内联掉落需真实物品ID。dry_run仅预览，实际编辑返回新行ID；独立事务只接受一批同类操作，不保存。",
         create, {"project_identity", "expected_revision", "kind", "expected_member_sha256", "placements"});
     auto remove = common; remove.insert("sources", QJsonObject{{"type", "array"}, {"minItems", 1}, {"maxItems", 32}, {"items", source}});
     add("entities_delete", "按当前成员SHA和完整行身份删除1..32个实例，单次事务保留原Undo；拒绝sloc和特殊地物。dry_run仅预览，不消耗命令身份，不保存。独立事务只接受一批原始来源操作。",
@@ -219,7 +236,8 @@ std::vector<ToolDefinition> PlacementToolDefinitions() {
     auto transform = common; transform.insert("source", source); transform.insert("facing_radians", facing);
     transform.insert("position", BasicSchema({{"x", number}, {"y", number}, {"z", number}, {"height_offset", number}}, {"x", "y"}));
     transform.insert("scale", BasicSchema({{"x", scale}, {"y", scale}, {"z", scale}}, {"x", "y", "z"}));
-    add("entities_transform", "设置一个当前单位或普通地物的绝对位置、朝向或缩放；三项各自可选、至少一项，没给的保持原值。position的x/y为游戏世界坐标且须在地图内，另给z（绝对）或height_offset（相对新位置当前地面）之一；scale只用于装饰物/可破坏物，三轴(0,1000]；起始位置只能改朝向。原会话Undo/独立事务，同一原行可连续变换，不保存。",
+    transform.insert("variation", IntegerSchema(0, std::numeric_limits<int>::max()));
+    add("entities_transform", "设置一个当前单位或普通地物的绝对位置、朝向、缩放或变化；四项各自可选、至少一项，没给的保持原值。position的x/y为游戏世界坐标且须在地图内，另给z（绝对）或height_offset（相对新位置当前地面）之一；scale只用于装饰物/可破坏物，三轴(0,1000]；variation是第几种变化，从0数起，也只用于装饰物/可破坏物；起始位置只能改朝向。原会话Undo/独立事务，同一原行可连续变换，不保存。",
         transform, {"project_identity", "expected_revision", "kind", "expected_member_sha256", "source"});
     return definitions;
 }
@@ -278,11 +296,12 @@ QJsonObject InvokePlacementTool(const QString& name, const QJsonObject& argument
             };
             for (const auto& value : arguments.value("placements").toArray()) {
                 if (!value.isObject()) return Failure("ENTITY_ARGUMENT_TYPE", "每个新建项须为对象。");
-                const auto request = Creation(value.toObject());
+                auto request = Creation(value.toObject());
                 const bool unitFile = request.type == ObjectData::ObjectType::Unit || request.type == ObjectData::ObjectType::Item;
                 if (unitFile != (kind == MapDataKind::Units)) return Failure("ENTITY_KIND_INVALID", "一批新建只能写同一个原生成员。");
                 const auto source = objectContext(request.type);
                 if (!source.Succeeded()) return Failure(source);
+                DrawLook(request, value.toObject(), *source.value);
                 const auto terrain = host.terrainPoint(request.point);
                 if (!terrain.Succeeded()) return Failure(terrain);
                 std::optional<ObjectCommandContext> drops;
@@ -350,6 +369,7 @@ QJsonObject InvokePlacementTool(const QString& name, const QJsonObject& argument
                 command.scale = std::array<float, 3>{Number(axes, "x", 0, 1000, false, "PLACEMENT_SCALE_INVALID"),
                     Number(axes, "y", 0, 1000, false, "PLACEMENT_SCALE_INVALID"), Number(axes, "z", 0, 1000, false, "PLACEMENT_SCALE_INVALID")};
             }
+            if (arguments.contains("variation")) command.variation = Integer(arguments, "variation", 0, std::numeric_limits<int>::max());
             intent = std::move(command);
         } else {
             if (!arguments.value("source").isObject()) return Failure("ENTITY_ARGUMENT_TYPE", "source须为定位对象。");
@@ -365,7 +385,7 @@ QJsonObject InvokePlacementTool(const QString& name, const QJsonObject& argument
         else if (!remove) newIndices = oldIndices;
         QJsonObject prepared; bool previewed = false;
         const char* operation = create ? "create" : remove ? "delete" : copy ? "copy" : transform ? "transform" : "rotate";
-        const char* title = create ? "新建摆放" : remove ? "删除摆放" : copy ? "复制摆放" : transform ? "位置、朝向与缩放" : "绝对朝向（弧度）";
+        const char* title = create ? "新建摆放" : remove ? "删除摆放" : copy ? "复制摆放" : transform ? "位置、朝向、缩放与变化" : "绝对朝向（弧度）";
         const auto response = [&](const MapDataEditSession::EditReceipt* receipt, const QJsonObject& hostChanges) -> Status {
             auto oldRows = Rows(plan.value->OwnedBefore(), kind, context, oldIndices), newRows = Rows(plan.value->OwnedAfter(), kind, context, newIndices);
             if (!oldRows.Succeeded()) return {oldRows.diagnostics};
@@ -405,6 +425,7 @@ QJsonObject InvokePlacementTool(const QString& name, const QJsonObject& argument
                 const auto axes = [](const std::array<float, 3>& value) { return QJsonObject{{"x", value[0]}, {"y", value[1]}, {"z", value[2]}}; };
                 if (requested->position) prepared["requested_position"] = axes(*requested->position);
                 if (requested->scale) prepared["requested_scale"] = axes(*requested->scale);
+                if (requested->variation) prepared["requested_variation"] = *requested->variation;
             }
             if (receipt) {
                 prepared["session_identity"] = QString::number(receipt->SessionIdentity());

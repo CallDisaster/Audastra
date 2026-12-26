@@ -305,7 +305,7 @@ Status ApplyPlacementEdit(const MapEditPlacementOperation& operation, const MapD
         auto current = MapData::FindPlacement(map, ids.front());
         if (!current.Succeeded() || !current.value) return ForwardStatus(std::move(current.diagnostics));
         const MapData::PlacementMove move{ids.front(), transform->position.value_or(current.value->position),
-            transform->facingRadians, transform->scale};
+            transform->facingRadians, transform->scale, transform->variation};
         const auto status = MapData::MovePlacements(edits, std::span(&move, 1));
         if (!status.Succeeded()) return ForwardStatus(status.diagnostics);
     } else if (const auto* created = std::get_if<MapEditPlacementCreate>(&operation)) {
