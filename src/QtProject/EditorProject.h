@@ -514,6 +514,8 @@ public:
         std::size_t scannedMembers = 0;
     };
     [[nodiscard]] AssetMentionScan FindAssetMentions(const QStringList& paths) const;
+    // 游戏自带同一路径的文件：图里没写到它，也会代替原来的那个。
+    [[nodiscard]] bool ReplacesGameFile(const QString& path) const;
     // 当前内容里的资源（含改名、待导入与草稿），accept 按归一后的路径挑；关联了 Lua 文件夹时 .lua 取文件夹里的。
     // 读到时才去取内容，读不出来返回空；unread 是还没读就知道看不到的来源。
     struct AssetFile {

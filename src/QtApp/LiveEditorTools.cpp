@@ -2925,43 +2925,8 @@ private:
                 }
             }
 
-            // 引用扫描：路径提及（跳过同批待删文件自身）+ 存活 Lua 模块的 require 提及。
+            // 路径和模块名（require、exec-lua）都查；同批要删的文件自己不算。
             const auto scan = project_.FindAssetMentions(resolvedPaths);
-            const auto allLuaModules = QtProject::CaptureLuaModules(project_);
-            std::set<std::string, std::less<>> deletingModules;
-            std::vector<std::string> targetModuleNames(static_cast<std::size_t>(resolvedPaths.size()));
-            for (int i = 0; i < resolvedPaths.size(); ++i) {
-                auto mod = QtProject::LuaModuleName(resolvedPaths[i]);
-                std::transform(mod.begin(), mod.end(), mod.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-                targetModuleNames[static_cast<std::size_t>(i)] = mod;
-                if (!mod.empty()) deletingModules.insert(mod);
-            }
-            const auto containsRequireMention = [](std::string_view text, std::string_view lowerMod) -> std::size_t {
-                if (lowerMod.empty()) return 0;
-                std::string slashMod(lowerMod);
-                std::replace(slashMod.begin(), slashMod.end(), '.', '/');
-                std::size_t count = 0;
-                const auto isIdent = [](unsigned char c) { return std::isalnum(c) || c == '_'; };
-                for (std::size_t pos = 0; pos + 7 < text.size(); ++pos) {
-                    if (pos > 0 && isIdent(static_cast<unsigned char>(text[pos - 1]))) continue;
-                    if (text.substr(pos, 7) != "require") continue;
-                    if (pos + 7 < text.size() && isIdent(static_cast<unsigned char>(text[pos + 7]))) continue;
-                    std::size_t cur = pos + 7;
-                    while (cur < text.size() && (text[cur] == ' ' || text[cur] == '\t' || text[cur] == '(')) ++cur;
-                    if (cur >= text.size() || (text[cur] != '\'' && text[cur] != '"')) continue;
-                    const char quote = text[cur++];
-                    const std::size_t end = text.find(quote, cur);
-                    if (end == std::string_view::npos || end - cur != lowerMod.size()) continue;
-                    bool match = true;
-                    for (std::size_t k = 0; k < lowerMod.size(); ++k) {
-                        const char c = static_cast<char>(std::tolower(static_cast<unsigned char>(text[cur + k])));
-                        const char norm = c == '\\' ? '/' : c;
-                        if (norm != lowerMod[k] && norm != slashMod[k]) { match = false; break; }
-                    }
-                    if (match) ++count;
-                }
-                return count;
-            };
 
             QString foundText;
             int listed = 0;
@@ -2977,23 +2942,6 @@ private:
                         mentions.append(QJsonObject{{"member", member}, {"kind", kind}, {"count", static_cast<qint64>(mention.count)}});
                     if (listed++ < 16)
                         foundText += QStringLiteral("\n  %1 ← %2（%3 ×%4）").arg(resolvedPaths[index], member, kind).arg(mention.count);
-                }
-                if (allLuaModules && !targetModuleNames[static_cast<std::size_t>(index)].empty()) {
-                    const auto& targetMod = targetModuleNames[static_cast<std::size_t>(index)];
-                    for (const auto& [modName, source] : *allLuaModules) {
-                        std::string lowerOther = modName;
-                        std::transform(lowerOther.begin(), lowerOther.end(), lowerOther.begin(),
-                            [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-                        if (deletingModules.contains(lowerOther)) continue;
-                        const auto hits = containsRequireMention(source, targetMod);
-                        if (hits == 0) continue;
-                        const auto member = QString::fromStdString(modName) + QStringLiteral(".lua");
-                        ++totalForFile;
-                        if (mentions.size() < 16)
-                            mentions.append(QJsonObject{{"member", member}, {"kind", "lua-require"}, {"count", static_cast<qint64>(hits)}});
-                        if (listed++ < 16)
-                            foundText += QStringLiteral("\n  %1 ← %2（lua-require ×%3）").arg(resolvedPaths[index], member).arg(hits);
-                    }
                 }
                 auto row = deletedRows[index].toObject();
                 row.insert("mentioned_in", mentions);
@@ -3128,17 +3076,28 @@ private:
                     const auto member = QString::fromStdString(mention.member), kind = QString::fromStdString(mention.kind);
                     if (requested.contains(QtProject::EditorProject::AssetKey(member))) continue;
                     ++totalForFile;
-                    if (mentions.size() < 16)
-                        mentions.append(QJsonObject{{"member", member}, {"kind", kind}, {"count", static_cast<qint64>(mention.count)}});
-                    if (listed++ < 16) found += QStringLiteral("\n  %1 ← %2（%3 ×%4）").arg(paths[index], member, kind).arg(mention.count);
+                    // 暂停图标、头像、装饰物各种变化的模型没有人直接写，写着的是它们跟着的那个文件。
+                    const auto via = QString::fromStdString(mention.via);
+                    if (mentions.size() < 16) {
+                        QJsonObject place{{"member", member}, {"kind", kind}, {"count", static_cast<qint64>(mention.count)}};
+                        if (!via.isEmpty()) place.insert("via", via);
+                        mentions.append(place);
+                    }
+                    if (listed++ < 16)
+                        found += QStringLiteral("\n  %1 ← %2（%3 ×%4%5）").arg(paths[index], member, kind, QString::number(mention.count),
+                            via.isEmpty() ? QString{} : QStringLiteral("，写着 ") + via);
                 }
                 auto row = removed[index].toObject();
                 row.insert("mentioned_in", mentions);
                 if (totalForFile > mentions.size()) row.insert("mention_count", totalForFile);
+                if (project_.ReplacesGameFile(paths[index])) {
+                    row.insert("replaces_game_file", true);
+                    if (listed++ < 16) found += QStringLiteral("\n  %1：代替游戏自带的同名文件").arg(paths[index]);
+                }
                 removed[index] = row;
             }
             if (listed != 0 && !arguments.value("allow_referenced").toBool(false))
-                return Mcp::Failure("IMPORTS_REMOVE_REFERENCED", QStringLiteral("要删除的文件路径仍出现在 %1 处，确认要删时加 "
+                return Mcp::Failure("IMPORTS_REMOVE_REFERENCED", QStringLiteral("要删除的文件还有 %1 处在用，确认要删时加 "
                     "allow_referenced=true：%2").arg(listed).arg(found).toStdString());
             QJsonArray unread;
             for (const auto& source : scan.unread) unread.append(source);

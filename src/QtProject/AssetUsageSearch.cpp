@@ -1,6 +1,5 @@
 #include "AssetUsageSearch.h"
 
-#include "Icons/IconProvider.h"
 #include "ProjectQuerySources.h"
 
 #include "War3MapCore/MapData/MapDataEditSession.h"
@@ -33,10 +32,7 @@ AssetUsageSearch::AssetUsageSearch(const EditorProject& project, const QString& 
         if (source.state != Services::ProjectSearchState::Ready && source.state != Services::ProjectSearchState::Missing)
             unread_ << QString::fromStdString(std::string(ObjectData::NativeFileName(source.type)));
     const auto self = EditorProject::AssetKey(path);
-    const auto inGame = [&](const QString& name) { return project.iconProvider_ && project.iconProvider_->HasGameFile(name); };
-    // 贴图先找 .tga：图里放一个 .tga，游戏自带的同名 .blp 就用不上了。
-    replacesGameFile_ = inGame(IsModel(self) ? self.chopped(4) + QStringLiteral(".mdx") : self)
-        || (self.endsWith(QLatin1String(".tga")) && inGame(self.chopped(4) + QStringLiteral(".blp")));
+    replacesGameFile_ = project.ReplacesGameFile(path);
 
     const auto member = [&](const char* name) {
         files_.push_back({QString::fromLatin1(name), [&project, name = std::string(name)]() -> std::optional<std::vector<std::byte>> {

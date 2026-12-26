@@ -711,6 +711,17 @@ void TestArchiveMemberTools() {
     const auto oldMentions = oldRow.value("mentioned_in").toArray();
     Expect(oldMentions.size() == 1 && oldMentions[0].toObject().value("member").toString() == "war3map.wct"
         && oldMentions[0].toObject().value("kind").toString() == "trigger", "trigger custom code mentions must be reported");
+    // 头像跟着模型走：脚本里只写了模型，头像照样算有人用，并写明跟着谁。
+    auto addPortrait = source; addPortrait["output_path"] = text(root / L"portrait.w3x");
+    addPortrait["files"] = file("war3mapImported/Hero_portrait.mdx");
+    const auto withPortrait = call("archive_members_add", addPortrait);
+    QJsonObject removePortrait{{"source_map_path", text(root / L"portrait.w3x")}, {"expected_source_sha256", withPortrait.value("candidate_sha256")},
+        {"output_path", text(root / L"portrait-removed.w3x")}, {"archive_paths", QJsonArray{"war3mapImported\\Hero_portrait.mdx"}}};
+    Expect(failedWith(call("archive_members_remove", removePortrait), "MEMBER_REFERENCED"), "the portrait of a named model was removed unasked");
+    removePortrait["allow_referenced"] = true;
+    const auto followed = call("archive_members_remove", removePortrait).value("removed").toArray().first().toObject().value("mentioned_in").toArray();
+    Expect(followed.size() == 1 && followed[0].toObject().value("member").toString() == "war3map.j"
+        && followed[0].toObject().value("via").toString() == "war3mapImported\\Hero.mdx", "the answer must name the model a portrait follows");
     auto managed = remove; managed["output_path"] = text(root / L"managed.w3x"); managed["archive_paths"] = QJsonArray{"war3map.imp"};
     Expect(failedWith(call("archive_members_remove", managed), "ARCHIVE_MEMBER_MANAGED"), "archive_members_remove deleted a map data file");
     Expect(War3Map::Sha256File(path).value == sourceSha.value, "archive member tools changed the source map");

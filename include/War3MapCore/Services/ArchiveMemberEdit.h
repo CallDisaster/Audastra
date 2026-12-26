@@ -1,6 +1,7 @@
 #pragma once
 
 #include "War3MapCore/MapArchiveSession.h"
+#include "War3MapCore/Services/ResourcePathMatch.h"
 #include "War3MapCore/Types.h"
 
 #include <cstddef>
@@ -32,6 +33,7 @@ struct ArchivePathMention {
     std::string member;
     std::string kind;
     std::size_t count = 0;
+    std::string via; // 写着的是另一个文件，游戏跟着它找到这一个（见 ResourcePathMatch.h）；直接写着这一个时为空
 };
 
 struct ArchiveMemberRemoveOptions {
@@ -51,9 +53,28 @@ struct ArchiveMemberEditReceipt {
 
 // 在脚本、触发器（wtg/wct）、七类物编（含 Skin）、w3i/wts/misc、导入模型和 UI 文本里按字符串查找每个目标路径。
 // 大小写和斜杠方向不限，.mdl/.mdx 互通，JASS 字符串里的双反斜杠按一个算；.ai 等不透明成员不读。
+// 按钮图标的暂停图标、模型的头像、装饰物各种变化的模型，写着它们跟着的那个文件也算，via 是那个文件。
 // 目标自身之间的出现不计。结果与 targets 对齐；找不到不等于没有引用（动态拼接查不出）。
 [[nodiscard]] std::vector<std::vector<ArchivePathMention>> FindArchivePathMentions(
     std::span<const MapArchiveMember> members, std::span<const std::string> targets);
+
+// 同样的查找，一个成员一个成员地看：大图不用整张放进内存，要找的路径也只整理一次。
+class ArchivePathSearch {
+public:
+    explicit ArchivePathSearch(std::span<const std::string> targets);
+    void Look(const MapArchiveMember& member);
+    [[nodiscard]] std::vector<std::vector<ArchivePathMention>> Take() { return std::move(found_); }
+
+private:
+    struct Way {
+        ResourcePathMatcher path;
+        std::string via;
+        bool variation = false; // 装饰物和可破坏物的一种变化
+    };
+    std::set<std::string> targets_;
+    std::vector<std::vector<Way>> ways_; // 与 targets 对齐，每个路径可能被写成的几种
+    std::vector<std::vector<ArchivePathMention>> found_;
+};
 
 // 校验一个成员路径：安全的归档相对路径、不是编辑器管理的地图数据文件、本批内不重复。
 // 返回作者写法（统一为反斜杠）；requested 记录本批已用的规范路径。

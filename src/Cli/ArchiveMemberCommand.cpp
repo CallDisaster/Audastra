@@ -79,7 +79,7 @@ int Report(const Result<Services::ArchiveMemberEditReceipt>& result) {
         if (index < receipt.mentions.size())
             for (const auto& mention : receipt.mentions[index])
                 std::cout << "mentioned_in=" << mention.member << " kind=" << mention.kind << " count=" << mention.count
-                          << " removed_member=" << member << '\n';
+                          << (mention.via.empty() ? "" : " via=" + mention.via) << " removed_member=" << member << '\n';
     }
     return 0;
 }

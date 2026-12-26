@@ -81,7 +81,7 @@ std::vector<ToolDefinition> LuaFileToolDefinitions() {
         {{"path", path}, {"text", QJsonObject{{"type", "string"}, {"maxLength", kMaxLuaText}}},
             {"expected_sha256", QJsonObject{{"type", "string"}, {"pattern", "^[0-9a-f]{64}$"}}}}, {"path", "text"});
     add("lua_files_delete", "批量删除地图里的 Lua 文件（未关联外部文件夹时整批进入资源撤销栈，保存地图时生效；关联外部文件夹时逐项核对 SHA 后放进系统回收站，不进撤销）；一次1..256个。"
-        "删除前按当前内容查找引用（同批待删文件自身不计为存活引用），找到则拒绝（LUA_FILES_DELETE_REFERENCED），确认要删时传 allow_referenced=true；dry_run=true 只预检不删除。"
+        "删除前按当前内容查找引用（路径，还有 require 和 exec-lua 里的模块名；同批待删文件自身不计为存活引用），找到则拒绝（LUA_FILES_DELETE_REFERENCED），确认要删时传 allow_referenced=true；dry_run=true 只预检不删除。"
         "外部文件夹所在磁盘没有回收站时返回 RECYCLE_BIN_UNAVAILABLE 且不删除，确认要永久删除时传 permanent=true",
         ToolPermission::Edit,
         {{"paths", QJsonObject{{"type", "array"}, {"minItems", 1}, {"maxItems", kMaxLuaDeleteFiles}, {"items", path}}},
@@ -107,7 +107,8 @@ std::vector<ToolDefinition> LuaFileToolDefinitions() {
     add("imports_remove", "批量删除地图里的导入文件或尚未保存的待导入文件，整批进入资源撤销栈，保存地图时生效；一次1..512个。"
         "删除前按当前内容（含未保存修改）在脚本、触发器、物编、地图数据、模型和 UI 文本里按字符串查找路径，找到就拒绝"
         "（IMPORTS_REMOVE_REFERENCED，并列出位置），确认要删时传 allow_referenced=true；找不到不等于没有引用，"
-        "动态拼接的路径查不出，读不到的来源列在 unread_sources。地图数据文件和 Lua 文件不在本工具范围（Lua 批量删除请用 lua_files_delete）", ToolPermission::Edit,
+        "动态拼接的路径查不出，读不到的来源列在 unread_sources。暂停图标、头像和装饰物各种变化的模型没有人直接写，"
+        "按游戏跟着找的那个文件查，via 是它；代替游戏自带文件的也拒绝（replaces_game_file）。地图数据文件和 Lua 文件不在本工具范围（Lua 批量删除请用 lua_files_delete）", ToolPermission::Edit,
         {{"archive_paths", QJsonObject{{"type", "array"}, {"minItems", 1}, {"maxItems", kMaxImportRemoveFiles},
             {"items", QJsonObject{{"type", "string"}, {"maxLength", 260}}}}},
             {"allow_referenced", QJsonObject{{"type", "boolean"}, {"default", false}}}}, {"archive_paths"});

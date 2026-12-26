@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -117,6 +118,25 @@ int main() {
         Require(unlisted.Succeeded() && unlisted.value && !unlisted.value->HasMember("war3mapImported\\old.mdx"),
             "unlisted member is gone");
         Require(unlisted.value->ReadMember("war3map.imp").value == std::optional{*imp.value}, "import table bytes unchanged");
+
+        // 头像没有人直接写，写着的是它跟着的模型：没确认不删，确认了也写明跟着谁。
+        auto named = members;
+        named.front().data = Bytes("function main takes nothing returns nothing\n"
+            "call AddSpecialEffect(\"war3mapImported\\\\Hero.mdx\", 0, 0)\nendfunction\n");
+        named.push_back({"war3mapImported\\Hero_portrait.mdx", Bytes("portrait")});
+        const auto portraits = WriteVerifiedArchive(root / "portraits.w3x", named);
+        Require(portraits.Succeeded() && portraits.value, "write a map with a portrait");
+        const std::vector<std::wstring> portrait{portraits.value->path.wstring(), Wide(portraits.value->sha256),
+            (root / "portrait-removed.w3x").wstring(), L"war3mapImported\\Hero_portrait.mdx"};
+        Require(RunRemove(portrait) == 2 && !std::filesystem::exists(portrait[2]), "the portrait of a named model is not removed unasked");
+        auto confirmed = portrait;
+        confirmed.push_back(L"--allow-referenced");
+        std::ostringstream shown;
+        auto* const console = std::cout.rdbuf(shown.rdbuf());
+        const auto portraitRemoved = RunRemove(confirmed);
+        std::cout.rdbuf(console);
+        Require(portraitRemoved == 0 && shown.str().find("mentioned_in=war3map.j kind=script count=1 "
+            "via=war3mapImported\\Hero.mdx removed_member=war3mapImported\\Hero_portrait.mdx\n") != std::string::npos, "the report names the model it follows");
         std::filesystem::remove_all(root);
         std::cout << "archive-member-add tests passed\n";
         return 0;

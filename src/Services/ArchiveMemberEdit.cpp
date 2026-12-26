@@ -3,7 +3,6 @@
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/Resources/ImportTable.h"
-#include "War3MapCore/Services/ResourcePathMatch.h"
 
 #include <algorithm>
 #include <array>
@@ -91,7 +90,7 @@ std::optional<const char*> MentionKind(const std::string& key) {
     if (key.find('\\') == std::string::npos && (key.starts_with("WAR3MAP.") || key.starts_with("WAR3MAPSKIN.")))
         for (const auto* extension : {".W3U", ".W3T", ".W3B", ".W3D", ".W3A", ".W3H", ".W3Q"})
             if (endsWith(extension)) return "object-data";
-    if (key == "WAR3MAP.W3I" || key == "WAR3MAP.WTS" || key == "WAR3MAPMISC.TXT" || key == "WAR3MAPSKIN.TXT" ||
+    if (key == "WAR3MAP.W3I" || key == "WAR3MAP.W3S" || key == "WAR3MAP.WTS" || key == "WAR3MAPMISC.TXT" || key == "WAR3MAPSKIN.TXT" ||
         key == "WAR3MAPEXTRA.TXT") return "map-data";
     // 触发器参数和自定义代码里的路径；脚本重建前它们可能还没进入 war3map.j。
     if (key == "WAR3MAP.WTG" || key == "WAR3MAP.WCT") return "trigger";
@@ -105,26 +104,36 @@ std::optional<const char*> MentionKind(const std::string& key) {
 
 } // namespace
 
+ArchivePathSearch::ArchivePathSearch(std::span<const std::string> targets) : found_(targets.size()) {
+    for (const auto& target : targets) {
+        targets_.insert(UpperKey(target));
+        auto& list = ways_.emplace_back();
+        list.push_back({ResourcePathMatcher(target), {}});
+        if (auto companion = FindResourceCompanion(target)) list.push_back({std::move(companion->matcher), std::move(companion->name)});
+        for (auto& variation : FindResourceVariations(target)) list.push_back({std::move(variation.matcher), std::move(variation.name), true});
+    }
+}
+
+void ArchivePathSearch::Look(const MapArchiveMember& member) {
+    const auto key = UpperKey(member.name);
+    if (targets_.contains(key)) return;
+    const auto kind = MentionKind(key);
+    if (!kind) return;
+    const auto text = ResourcePathMatcher::Normalize({reinterpret_cast<const char*>(member.data.data()), member.data.size()});
+    // 只有装饰物和可破坏物有几种变化；图里自带物体表格时，模型写在表格里。
+    const bool varied = key.ends_with(".W3D") || key.ends_with(".W3B") || key.ends_with(".SLK");
+    for (std::size_t index = 0; index < ways_.size(); ++index)
+        for (const auto& way : ways_[index]) {
+            if (way.variation && !varied) continue;
+            if (const auto count = way.path.Count(text); count != 0) found_[index].push_back({member.name, *kind, count, way.via});
+        }
+}
+
 std::vector<std::vector<ArchivePathMention>> FindArchivePathMentions(std::span<const MapArchiveMember> members,
     std::span<const std::string> targets) {
-    std::set<std::string> targetKeys;
-    std::vector<ResourcePathMatcher> paths;
-    for (const auto& target : targets) {
-        targetKeys.insert(UpperKey(target));
-        paths.emplace_back(target);
-    }
-    std::vector<std::vector<ArchivePathMention>> result(targets.size());
-    for (const auto& member : members) {
-        const auto key = UpperKey(member.name);
-        if (targetKeys.contains(key)) continue;
-        const auto kind = MentionKind(key);
-        if (!kind) continue;
-        const auto text = ResourcePathMatcher::Normalize({reinterpret_cast<const char*>(member.data.data()), member.data.size()});
-        for (std::size_t index = 0; index < targets.size(); ++index)
-            if (const auto count = paths[index].Count(text); count != 0)
-                result[index].push_back({member.name, *kind, count});
-    }
-    return result;
+    ArchivePathSearch search(targets);
+    for (const auto& member : members) search.Look(member);
+    return search.Take();
 }
 
 Result<std::string> NormalizeArchiveMemberPath(std::string_view member, std::set<std::string>& requested) {
@@ -231,7 +240,8 @@ Result<ArchiveMemberEditReceipt> RemoveArchiveMembers(const std::filesystem::pat
             for (std::size_t index = 0; index < members.size(); ++index)
                 for (const auto& mention : receipt.mentions[index])
                     if (listed++ < 16)
-                        found += "\n  " + members[index] + " ← " + mention.member + "（" + mention.kind + " ×" + std::to_string(mention.count) + "）";
+                        found += "\n  " + members[index] + " ← " + mention.member + "（" + mention.kind + " ×" + std::to_string(mention.count)
+                            + (mention.via.empty() ? "" : "，写着 " + mention.via) + "）";
             if (listed != 0)
                 return Fail(kSubsystem, {}, "MEMBER_REFERENCED", "要删除的文件路径仍出现在 " + std::to_string(listed) +
                     " 处，确认要删时加 allow_referenced（CLI 为 --allow-referenced）：" + found);

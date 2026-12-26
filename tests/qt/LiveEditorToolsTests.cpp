@@ -1,6 +1,7 @@
 #include "LiveEditorTools.h"
 #include "LiveEditorWarVKTools.h"
 #include "EditorProject.h"
+#include "Icons/IconProvider.h"
 #include "War3MapCore/MapData/WarVKMapSettings.h"
 #include "War3MapCore/Render/SurfaceMaterialTable.h"
 #include "ProjectSurfaceMaterials.h"
@@ -392,6 +393,7 @@ private slots:
     void LuaFileToolsShareAssetUndoAndRejectStaleText();
     void LuaFileToolsCreateOnlyAtProvenArchiveAbsence();
     void ImportsAddQueuesOwnedBytesWithUndo();
+    void ImportsRemoveNamesWhatTheFileFollows();
     void PluginDataRemoveNeedsConfirmAndUndoes();
     void ImportsAddWarnsGeosetOverGameLimit();
     void LuaFilesListPagesCapturedDirectoryAndRejectsStaleContinuation();
@@ -3149,6 +3151,71 @@ void LiveEditorToolsTests::ImportsAddQueuesOwnedBytesWithUndo() {
     f.project.AssetUndoStack()->undo();
     f.project.AssetUndoStack()->undo();
     QVERIFY(!pending());
+}
+
+// 有些文件没有人直接写：暂停图标、头像、装饰物第几种变化的模型跟着另一个文件走，代替游戏自带文件的不用写，Lua 写的是模块名。删之前都要说明。
+void LiveEditorToolsTests::ImportsRemoveNamesWhatTheFileFollows() {
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+    const auto member = [](const char* name, std::string_view text) {
+        const auto* data = reinterpret_cast<const std::byte*>(text.data());
+        return MapArchiveMember{name, std::vector<std::byte>(data, data + text.size())};
+    };
+    const auto game = std::filesystem::path(f.outputs.filePath("game").toStdWString());
+    std::filesystem::create_directories(game);
+    const std::array gameFiles{member("UI\\Cursor.blp", "BLP1")};
+    QVERIFY(WriteVerifiedArchive(game / "war3.mpq", gameFiles).Succeeded());
+    QVERIFY(f.project.iconProvider_->SetGameRoot(game));
+    const auto source = std::filesystem::path(f.outputs.filePath("imports-follow.w3x").toStdWString());
+    MapData::SoundsDocument sounds;
+    MapData::SoundRecord theme{};
+    theme.name = "gg_snd_Theme"; theme.filePath = "war3mapImported\\Old.mp3";
+    sounds.entries.push_back(theme);
+    const auto w3s = sounds.Serialize(); QVERIFY(w3s.Succeeded());
+    const std::array members{MapArchiveMember{"war3map.w3s", *w3s.value}, member("war3mapImported\\Old.mp3", "ID3"), member("war3mapImported\\New.mp3", "ID3"),
+        member("scripts\\main.lua", "return 1\n"), member("war3map.j", "call Cheat(\"exec-lua: \\\"scripts.main\\\"\")\n"),
+        member("war3mapImported\\Hero_Portrait.mdx", "MDLX"), member("ReplaceableTextures\\CommandButtonsDisabled\\DISBTNHero.blp", "BLP1"),
+        member("Doodads\\Rock1.mdx", "MDLX"), member("UI\\Cursor.tga", "TGA"), member("war3mapImported\\Spare.blp", "BLP1"),
+        member("notes.txt", "Art=Icons\\BTNHero.blp\nFile=war3mapImported\\Hero.mdl\n"), member("Doodads\\Doodads.slk", "C;X2;Y2;K\"Doodads\\Rock\"\n")};
+    QVERIFY(WriteVerifiedArchive(source, members).Succeeded());
+    auto archive = MapArchiveSession::Open(source); QVERIFY(archive.Succeeded());
+    f.project.archiveSession_ = std::make_shared<MapArchiveSession>(std::move(*archive.value));
+    f.project.sourceArchivePath_ = source;
+    f.project.mapDocument_ = std::make_unique<MapDocument>(MapDocument::FromArchive(*f.project.archiveSession_));
+    f.project.mapEdits_ = std::make_unique<MapData::MapDataEditSession>(*f.project.mapDocument_);
+    f.project.ResetEditTracking();
+    f.tools = std::make_unique<LiveEditorTools>(f.project);
+    const auto remove = [&](const QString& path, bool allowed) {
+        auto value = f.Context();
+        value.insert("archive_paths", QJsonArray{path});
+        value.insert("allow_referenced", allowed);
+        return f.tools->Invoke("imports_remove", value);
+    };
+    const auto follows = [&](const QString& path) {
+        if (ErrorCode(remove(path, false)) != QLatin1String("IMPORTS_REMOVE_REFERENCED")) return QStringLiteral("not refused");
+        const auto row = remove(path, true).value("removed").toArray()[0].toObject();
+        f.project.AssetUndoStack()->undo();
+        return row.value("replaces_game_file").toBool() ? QStringLiteral("game")
+            : row.value("mentioned_in").toArray()[0].toObject().value("via").toString();
+    };
+    QCOMPARE(follows("war3mapImported\\Hero_Portrait.mdx"), QStringLiteral("war3mapImported\\Hero.mdx"));
+    QCOMPARE(follows("ReplaceableTextures\\CommandButtonsDisabled\\DISBTNHero.blp"), QStringLiteral("BTNHero.blp"));
+    QCOMPARE(follows("Doodads\\Rock1.mdx"), QStringLiteral("Doodads\\Rock.mdx"));
+    QCOMPARE(follows("UI\\Cursor.tga"), QStringLiteral("game"));
+    // 声音按当前内容：换了文件还没保存，新的在用，旧的不用了。
+    QCOMPARE(ErrorCode(remove("war3mapImported\\Old.mp3", false)), QString("IMPORTS_REMOVE_REFERENCED"));
+    sounds.entries[0].filePath = "war3mapImported\\New.mp3";
+    QVERIFY(f.project.mapEdits_->EditSounds(sounds).Succeeded());
+    QCOMPARE(ErrorCode(remove("war3mapImported\\New.mp3", false)), QString("IMPORTS_REMOVE_REFERENCED"));
+    const auto old = remove("war3mapImported\\Old.mp3", false);
+    QVERIFY2(old.value("ok").toBool(), qPrintable(Explain(old)));
+    // 入口模块只写在触发脚本里。
+    auto entry = f.Context();
+    entry.insert("paths", QJsonArray{"scripts\\main.lua"});
+    QCOMPARE(ErrorCode(f.tools->Invoke("lua_files_delete", entry)), QString("LUA_FILES_DELETE_REFERENCED"));
+    const auto spare = remove("war3mapImported\\Spare.blp", false);
+    QVERIFY2(spare.value("ok").toBool(), qPrintable(Explain(spare)));
+    const auto row = spare.value("removed").toArray()[0].toObject();
+    QVERIFY(!row.contains("replaces_game_file") && row.value("mentioned_in").toArray().isEmpty());
 }
 
 void LiveEditorToolsTests::LuaFilesListPagesCapturedDirectoryAndRejectsStaleContinuation() {

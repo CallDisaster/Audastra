@@ -1,17 +1,19 @@
 #include "EditorProject.h"
+#include "Icons/IconProvider.h"
 #include "ProjectLuaFolder.h"
 
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/MapArchiveSession.h"
+#include "War3MapCore/MapData/MapDataEditSession.h"
+#include "War3MapCore/MapDocument.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/Services/CampaignService.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
 
-#include <array>
 #include <optional>
 
 // 删除资源前的路径查找：逐个来源读入、查找后即释放，不把整张地图同时放进内存。
-// 查找规则由 Services::FindArchivePathMentions 统一提供，这里只负责给出“当前内容”。
+// 查找规则由 Services::ArchivePathSearch 统一提供，这里只负责给出“当前内容”。
 namespace War3Map::QtProject {
 namespace {
 
@@ -27,14 +29,11 @@ bool ScannableAsset(const QString& key) {
 
 EditorProject::AssetMentionScan EditorProject::FindAssetMentions(const QStringList& paths) const {
     AssetMentionScan scan;
-    scan.mentions.resize(static_cast<std::size_t>(paths.size()));
     std::vector<std::string> targets;
     for (const auto& path : paths) targets.push_back(path.toStdString());
+    Services::ArchivePathSearch search(targets);
     const auto scanBytes = [&](std::string name, std::vector<std::byte> bytes) {
-        const std::array<MapArchiveMember, 1> member{MapArchiveMember{std::move(name), std::move(bytes)}};
-        auto found = Services::FindArchivePathMentions(member, targets);
-        for (std::size_t index = 0; index < found.size(); ++index)
-            for (auto& mention : found[index]) scan.mentions[index].push_back(std::move(mention));
+        search.Look({std::move(name), std::move(bytes)});
         ++scan.scannedMembers;
     };
     // 地图自带的成员：缺失是正常的（例如没有 war3mapSkin.w3u），只有脚本必须至少读到一份。
@@ -48,7 +47,21 @@ EditorProject::AssetMentionScan EditorProject::FindAssetMentions(const QStringLi
     bool script = false;
     for (const auto* name : {"war3map.j", "scripts\\war3map.j", "war3map.lua"}) script = scanSource(name) || script;
     if (!script) scan.unread << QStringLiteral("war3map.j");
-    for (const auto* name : {"war3map.w3i", "war3map.wts", "war3mapMisc.txt", "war3mapSkin.txt", "war3mapExtra.txt",
+    // 载入画面和声音按当前内容，还没保存的也算；读不成表时照原文件找。
+    const auto edited = mapEdits_ ? mapEdits_->SharedSnapshot() : nullptr;
+    const auto* map = edited ? edited.get() : mapDocument_.get();
+    const auto scanText = [&](std::string name, const std::string& text) {
+        const auto* data = reinterpret_cast<const std::byte*>(text.data());
+        scanBytes(std::move(name), {data, data + text.size()});
+    };
+    if (map && map->Settings()) scanText("war3map.w3i", map->Settings()->loadingScreen.path + '\n' + map->Settings()->prologueScreen.path);
+    else scanSource("war3map.w3i");
+    if (map && map->Sounds()) {
+        std::string files;
+        for (const auto& sound : map->Sounds()->entries) files += sound.filePath + '\n';
+        scanText("war3map.w3s", files);
+    } else scanSource("war3map.w3s");
+    for (const auto* name : {"war3map.wts", "war3mapMisc.txt", "war3mapSkin.txt", "war3mapExtra.txt",
              "war3mapSkin.w3u", "war3mapSkin.w3t", "war3mapSkin.w3b", "war3mapSkin.w3d", "war3mapSkin.w3a",
              "war3mapSkin.w3h", "war3mapSkin.w3q"})
         scanSource(name);
@@ -70,9 +83,8 @@ EditorProject::AssetMentionScan EditorProject::FindAssetMentions(const QStringLi
     // 物编：有修改的类型按当前文档渲染为 LNI 文本，其余读地图里的 native 文件。
     for (std::size_t index = 0; index < objectDocuments_.size(); ++index) {
         const auto& document = objectDocuments_[index];
-        if (!document) continue;
-        const std::string name(ObjectData::NativeFileName(document->Type()));
-        if (!objectDirty_[index]) {
+        const std::string name(ObjectData::NativeFileName(static_cast<ObjectData::ObjectType>(index)));
+        if (!document || !objectDirty_[index]) {
             scanSource(name);
             continue;
         }
@@ -85,7 +97,18 @@ EditorProject::AssetMentionScan EditorProject::FindAssetMentions(const QStringLi
     VisitAssetBytes(ScannableAsset, [&](const QString& path, std::vector<std::byte> bytes) {
         scanBytes(path.toStdString(), std::move(bytes));
     }, scan.unread);
+    scan.mentions = search.Take();
     return scan;
+}
+
+bool EditorProject::ReplacesGameFile(const QString& path) const {
+    if (!iconProvider_) return false;
+    const auto key = AssetKey(path);
+    const auto inGame = [&](const char* written, const char* read) {
+        return key.endsWith(QLatin1String(written)) && iconProvider_->HasGameFile(key.chopped(4) + QLatin1String(read));
+    };
+    // 贴图先找 .tga：图里放一个 .tga，游戏自带的同名 .blp 就用不上了。
+    return iconProvider_->HasGameFile(key) || inGame(".mdl", ".mdx") || inGame(".tga", ".blp");
 }
 
 std::vector<EditorProject::AssetFile> EditorProject::AssetFiles(const std::function<bool(const QString& key)>& accept,

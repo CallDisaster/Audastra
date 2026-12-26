@@ -1,3 +1,4 @@
+#include "War3MapCore/Services/ArchiveMemberEdit.h"
 #include "War3MapCore/Services/ResourceUsages.h"
 
 #include "War3MapCore/MapData/MapAuxiliary.h"
@@ -128,6 +129,29 @@ void TestLuaModules() {
     Expect(count("scripts\\ac\\init.lua", "require 'ac' require 'ac.init'") == 2, "a folder loads its init.lua");
     Expect(count("main.lua", "call Cheat(\"exec-lua: \\\"main\\\"\") -- main") == 1, "the entry module");
     Expect(count("war3mapImported\\util.mdx", "require 'util'") == 0, "only Lua files are modules");
+}
+
+// 删除前的查找：没有人直接写的文件，按游戏跟着找的那个文件查，via 写明是哪个。
+void TestMentions() {
+    const auto member = [](const char* name, const std::string& text) {
+        const auto* data = reinterpret_cast<const std::byte*>(text.data());
+        return MapArchiveMember{name, std::vector<std::byte>(data, data + text.size())};
+    };
+    const std::vector members{member("war3map.w3d", std::string("Doodads\\Rock.mdl") + '\0'), member("war3map.w3u", std::string("Doodads\\Rock.mdl") + '\0'),
+        member("war3map.w3a", std::string("Units\\Hero") + '\0'), member("war3map.j", "call SetIcon(\"ReplaceableTextures\\\\CommandButtons\\\\BTNHero.blp\")")};
+    const std::vector<std::string> targets{"Doodads\\Rock1.mdx", "Doodads\\Rock.mdx", "Units\\Hero_Portrait.mdx",
+        "ReplaceableTextures\\CommandButtonsDisabled\\DISBTNHero.blp", "Units\\Other_Portrait.mdx"};
+    std::string text;
+    for (const auto& mentions : FindArchivePathMentions(members, targets)) {
+        for (const auto& mention : mentions) text += mention.member + '<' + mention.via + '*' + std::to_string(mention.count) + ' ';
+        text += '\n';
+    }
+    Expect(text ==
+        "war3map.w3d<Doodads\\Rock.mdx*1 \n" // 单位没有变化，写着 Rock.mdl 也不是在用 Rock1.mdx
+        "war3map.w3d<*1 war3map.w3u<*1 \n"
+        "war3map.w3a<Units\\Hero.mdx*1 \n"
+        "war3map.j<BTNHero.blp*1 \n"
+        "\n", "mentions before removing:\n" + text);
 }
 
 std::uint32_t AddArgument(Trigger::TriggerDocument& document, std::string value) {
@@ -263,6 +287,7 @@ int main() {
         TestCompanions();
         TestVariations();
         TestLuaModules();
+        TestMentions();
         TestPlaces();
         std::cout << "ResourceUsages tests passed\n";
         return 0;
