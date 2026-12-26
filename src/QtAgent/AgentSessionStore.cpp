@@ -182,8 +182,7 @@ QString Title(const QJsonArray& messages) {
 struct KnownFile {
     qint64 size = 0;
     QDateTime modified;
-    AgentSessionHeading heading; // 读不出来时没有编号，原因在 error
-    QString error;
+    AgentSessionHeading heading;
 };
 struct KnownFiles {
     QMutex mutex;
@@ -371,14 +370,14 @@ QList<AgentSessionHeading> AgentSessionStore::Headings(const QString& mapIdentit
             known = Known().files.value(path);
         }
         if (known.size != file.size() || known.modified != file.lastModified()) {
+            // 读不出来的不记：可能只是正被别的程序占着，下次再读。
+            const auto session = Read(mapIdentity, file.completeBaseName(), itemError);
+            if (!session) return false;
             // 大小和时间是列目录时取的：读的时候正好又存了一次，下次照样对不上，会再读。
-            known = {file.size(), file.lastModified(), {}, {}};
-            if (const auto session = Read(mapIdentity, file.completeBaseName(), &known.error))
-                known.heading = {session->id, session->title, session->updatedAt, session->providerId, session->modelId};
+            known = {file.size(), file.lastModified(), {session->id, session->title, session->updatedAt, session->providerId, session->modelId}};
             const QMutexLocker lock(&Known().mutex);
             Known().files.insert(path, known);
         }
-        if (known.heading.id.isEmpty()) { *itemError = known.error; return false; }
         result.append(known.heading);
         return true;
     });

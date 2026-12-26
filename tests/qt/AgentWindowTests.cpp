@@ -59,6 +59,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <windows.h>
 
 using namespace War3Map::Agent;
 
@@ -1517,8 +1518,20 @@ void AgentWindowTests::conversationListOnlyRereadsWhatChanged() {
     QCOMPARE(titles(&warning), QStringList{QStringLiteral("南门")});
     QVERIFY(warning.contains(QStringLiteral("已跳过 1 个")));
     warning.clear();
-    QCOMPARE(titles(&warning), QStringList{QStringLiteral("南门")}); // 坏掉的也记着，照样说
+    QCOMPARE(titles(&warning), QStringList{QStringLiteral("南门")}); // 再列一次，照样说
     QVERIFY(warning.contains(QStringLiteral("已跳过 1 个")));
+    // 正被别的程序占着：这一次列不出来，放开以后还在，不用等它再变。
+    {
+        auto third = store.Create(map); QVERIFY(third);
+        const auto native = QDir::toNativeSeparators(store.SessionPath(map, third->id)).toStdWString();
+        const auto held = CreateFileW(native.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        QVERIFY(held != INVALID_HANDLE_VALUE);
+        const auto blocked = titles(&warning);
+        CloseHandle(held);
+        QCOMPARE(blocked, QStringList{QStringLiteral("南门")}); QVERIFY(warning.contains(QStringLiteral("已跳过 2 个")));
+        QCOMPARE(titles(&warning), (QStringList{QStringLiteral("新会话"), QStringLiteral("南门")}));
+        QVERIFY(store.Archive(map, third->id));
+    }
     // 改名以后大小没变，时间也落在同一个刻度里：自己存的照样重读。
     const auto renamed = store.SessionPath(map, newer->id);
     const auto saved = QFileInfo(renamed).lastModified();
