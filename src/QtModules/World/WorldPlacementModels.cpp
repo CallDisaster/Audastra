@@ -595,6 +595,18 @@ std::size_t RegroundPlacements(std::span<Render::ModelInstanceRequest> requests,
 namespace {
 // 先找的模型文件与它不存在时改用的模型文件。
 struct ModelVariantPaths { std::string variant, base; };
+// 物编写的模型。
+std::optional<std::string> ModelField(const ObjectFields& fields, ObjectType type) {
+    return fields.Text(type == ObjectType::Doodad ? std::initializer_list<std::string_view>{"file", "dfil"}
+        : type == ObjectType::Destructable ? std::initializer_list<std::string_view>{"file", "bfil"}
+        : type == ObjectType::Unit ? std::initializer_list<std::string_view>{"file", "umdl"}
+                                   : std::initializer_list<std::string_view>{"file", "ifil"});
+}
+// 装饰物和可破坏物有几种变化；别的类型只有一种。
+double VariationField(const ObjectFields& fields, ObjectType type) {
+    return type == ObjectType::Doodad ? fields.Value({"numvar", "dvar"}, 1)
+        : type == ObjectType::Destructable ? fields.Value({"numvar", "bvar"}, 1) : 1;
+}
 std::optional<Render::ModelInstanceRequest> RequestFromFields(const ObjectFields& fields, ObjectType type,
     const MapData::PlacementTransform& placement, std::int32_t owner, std::int32_t teamColor, std::int32_t variationIndex,
     const WorldPlacementGround& ground, ModelVariantPaths* variant = nullptr) {
@@ -602,13 +614,9 @@ std::optional<Render::ModelInstanceRequest> RequestFromFields(const ObjectFields
     const bool destructable = type == ObjectType::Destructable;
     const bool unit = type == ObjectType::Unit;
     const bool helper = destructable && fields.IsPathingHelper();
-    const auto model = fields.Text(doodad ? std::initializer_list<std::string_view>{"file", "dfil"}
-        : destructable ? std::initializer_list<std::string_view>{"file", "bfil"}
-        : unit ? std::initializer_list<std::string_view>{"file", "umdl"}
-               : std::initializer_list<std::string_view>{"file", "ifil"});
+    const auto model = ModelField(fields, type);
     if (Blank(model) && !helper) return std::nullopt;
-    const auto count = doodad ? fields.Value({"numvar", "dvar"}, 1)
-        : destructable ? fields.Value({"numvar", "bvar"}, 1) : 1;
+    const auto count = VariationField(fields, type);
     const auto variation = doodad || destructable ? Variation(variationIndex, count) : 0;
     auto request = Place(placement, Blank(model) ? std::string{} : Render::MdxModelFile(*model, variation,
         static_cast<std::uint32_t>(std::max(1.0, count))));
@@ -704,7 +712,7 @@ void CaptureRow(const QtProject::EditorProject& project, ObjectFields& fields, c
 }
 } // namespace
 
-void ResolveModelVariantFallbacks(const WorldPlacementCapture& capture, const Resources::ResourceResolver& resolver,
+void ResolveModelVariantFallbacks(std::span<const WorldModelVariant> variants, const Resources::ResourceResolver& resolver,
     ModelVariantFallbacks& decided) {
     std::map<std::string, std::optional<bool>, std::less<>> known;
     const auto exists = [&](const std::string& path) {
@@ -717,20 +725,20 @@ void ResolveModelVariantFallbacks(const WorldPlacementCapture& capture, const Re
         known.emplace(path, state);
         return state;
     };
-    for (const auto& item : capture.variantFallbacks) {
+    for (const auto& item : variants) {
         const bool fallback = exists(item.variant) == std::optional<bool>(false) && exists(item.base) == std::optional<bool>(true);
         decided.insert_or_assign(item.variant, fallback ? item.base : std::string{});
     }
 }
 
-std::size_t ApplyModelVariantFallbacks(WorldPlacementCapture& capture, const ModelVariantFallbacks& fallbacks) {
+std::size_t ApplyModelVariantFallbacks(std::span<Render::ModelInstanceRequest> requests, std::span<const WorldModelVariant> variants,
+    const ModelVariantFallbacks& fallbacks, std::vector<WorldModelVariant>* undecided) {
     std::size_t switched = 0;
-    if (fallbacks.empty()) return switched;
-    for (const auto& item : capture.variantFallbacks) {
-        if (item.request >= capture.requests.size()) continue;
-        auto& request = capture.requests[item.request];
+    for (const auto& item : variants) {
         const auto found = fallbacks.find(item.variant);
-        if (found == fallbacks.end()) continue;
+        if (found == fallbacks.end()) { if (undecided) undecided->push_back(item); continue; }
+        if (item.request >= requests.size()) continue;
+        auto& request = requests[item.request];
         const auto& target = found->second.empty() ? item.variant : found->second;
         if (request.modelPath != target) { request.modelPath = target; ++switched; }
     }
@@ -822,10 +830,20 @@ Result<WorldPlacementCapture> CapturePlacementRows(const QtProject::EditorProjec
 }
 std::optional<Render::ModelInstanceRequest> CapturePlacementPreview(const QtProject::EditorProject& project, ObjectType type,
     const MapData::PlacementTransform& placement, std::int32_t owner, WorldPlacementPresentationCandidate* presentation,
-    const WorldPlacementGround& ground) {
+    const WorldPlacementGround& ground, std::vector<WorldModelVariant>* variants) {
     ObjectFields fields(project);
     if (!fields.Find(type, placement.rawcode)) return std::nullopt;
-    auto request = RequestFromFields(fields, type, placement, type == ObjectType::Item ? 15 : owner, -1, 0, ground);
+    ModelVariantPaths chosen;
+    auto request = RequestFromFields(fields, type, placement, type == ObjectType::Item ? 15 : owner, -1, placement.variation, ground, &chosen);
+    if (request && variants && !chosen.base.empty()) {
+        variants->push_back({0, chosen.variant, chosen.base});
+        // 其余几种变化一起判定，换一种时不用再等
+        const auto model = ModelField(fields, type).value_or(std::string{});
+        const auto count = PlacementVariationCount(project, type, placement.rawcode);
+        for (std::uint32_t variation = 0; count > 1 && variation < count; ++variation)
+            if (auto path = Render::MdxModelFile(model, variation, count); path != chosen.variant)
+                variants->push_back({WorldModelVariant::kNoRequest, std::move(path), chosen.base});
+    }
     if (request) {
         request->previewGhost = true; request->surfaceMaterial.reset();
         if (presentation && type == ObjectType::Destructable)
@@ -837,9 +855,7 @@ std::optional<Render::ModelInstanceRequest> CapturePlacementPreview(const QtProj
 std::uint32_t PlacementVariationCount(const QtProject::EditorProject& project, ObjectType type, const std::string& rawcode) {
     ObjectFields fields(project);
     if (!fields.Find(type, rawcode)) return 1;
-    const auto count = type == ObjectType::Doodad ? fields.Value({"numvar", "dvar"}, 1)
-        : type == ObjectType::Destructable ? fields.Value({"numvar", "bvar"}, 1) : 1;
-    return static_cast<std::uint32_t>(std::clamp(count, 1.0, 64.0));
+    return static_cast<std::uint32_t>(std::clamp(VariationField(fields, type), 1.0, 64.0));
 }
 
 std::variant<MapData::UnitPlacement, MapData::DoodadPlacement> MakeNewPlacement(

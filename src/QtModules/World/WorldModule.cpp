@@ -719,6 +719,7 @@ void WorldModule::Refresh() {
     scene_.reset(); requests_.clear(); placementIds_.clear(); unresolvedPlacements_.clear();
     emptyModelDiagnosticVersion_.reset(); instanceDiagnosticVersion_.reset();
     pathingHelperCache_.reset(); pathingHelperPresentation_.reset(); pathingHelperRequests_.clear(); stagedPresentations_.clear();
+    stagedVariants_.clear();
     if (modelStatus_) {
         modelStatus_->setProperty("pathingHelperCount", QVariant::fromValue(qulonglong{0}));
         modelStatus_->setProperty("pathingHelperUnknownFootprints", QVariant::fromValue(qulonglong{0}));
@@ -1167,7 +1168,7 @@ void WorldModule::StartStaticModels(std::uint64_t generation, QString animationR
             pathingHelperPresentation_ = std::make_shared<const WorldPathingHelperPrepared>(std::move(**preparedHelpers));
             SyncEditorHelperArt();
         }
-        stagedPresentations_ = placed->presentations;
+        stagedPresentations_ = placed->presentations; stagedVariants_.clear();
         (void)viewport_->RefreshEditorVisibility();
         RefreshBuildingSplats(true);
         ValidateSelection();

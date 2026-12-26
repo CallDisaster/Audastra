@@ -20,11 +20,19 @@
 
 namespace War3Map::Modules {
 namespace {
+// 沿用的行里还没判定过的模型文件，行号换成新表里的；行没有了就不再管它。
+void KeepModelVariants(std::span<const WorldModelVariant> undecided, std::span<const std::uint32_t> remap,
+    std::vector<WorldModelVariant>& output) {
+    for (auto item : undecided) {
+        if (item.request >= remap.size() || remap[item.request] == UINT32_MAX) continue;
+        item.request = remap[item.request]; output.push_back(std::move(item));
+    }
+}
 std::optional<WorldPlacementCapture> CaptureUnitTail(const QtProject::EditorProject& project,
     const MapDocument& document, const MapData::MapDataEditSession::EditReceipt& receipt,
     const Services::WorldInstanceRegistry& previous, std::span<const Render::ModelInstanceRequest> requests,
     std::span<const MapData::PlacementId> ids, std::span<const WorldPlacementPresentationCandidate> presentations,
-    std::span<const WorldUnresolvedPlacement> unresolved, const WorldPlacementGround& ground) {
+    std::span<const WorldUnresolvedPlacement> unresolved, std::span<const WorldModelVariant> undecided, const WorldPlacementGround& ground) {
     const auto& units = document.Units();
     const auto lineage = receipt.PlacementLineage();
     if (!units || units->version != 8 || units->subversion != 11
@@ -73,12 +81,14 @@ std::optional<WorldPlacementCapture> CaptureUnitTail(const QtProject::EditorProj
         if (presentation.requestIndex >= remap.size() || remap[presentation.requestIndex] == UINT32_MAX) continue;
         presentation.requestIndex = remap[presentation.requestIndex]; merged.presentations.push_back(std::move(presentation));
     }
+    KeepModelVariants(undecided, remap, merged.variantFallbacks);
     const auto base = static_cast<std::uint32_t>(merged.requests.size());
     for (auto& request : captured.value->requests) merged.requests.push_back(std::move(request));
     for (auto& id : captured.value->ids) merged.ids.push_back(std::move(id));
     for (auto& presentation : captured.value->presentations) {
         presentation.requestIndex += base; merged.presentations.push_back(std::move(presentation));
     }
+    for (auto& item : captured.value->variantFallbacks) { item.request += base; merged.variantFallbacks.push_back(std::move(item)); }
     for (const auto& row : unresolved)
         if (row.owner.file != MapData::PlacementFile::Units || row.owner.index < newCount) merged.unresolvedRows.push_back(row);
     for (auto& row : captured.value->unresolvedRows) merged.unresolvedRows.push_back(std::move(row));
@@ -171,10 +181,9 @@ bool WorldModule::StagePlacementInstances(const MapDocument& document, const Wor
     }
     auto tail = changedFile == MapData::PlacementFile::Units
         ? CaptureUnitTail(project_, document, receipt, *stagedInstanceRegistry_, stagedRequests_, stagedPlacementIds_, stagedPresentations_,
-            stagedUnresolved_, PlacementGround())
+            stagedUnresolved_, stagedVariants_, PlacementGround())
         : std::nullopt;
     auto capture = tail ? std::move(*tail) : CaptureWorldPlacements(project_, document, changedFile, PlacementGround());
-    (void)ApplyModelVariantFallbacks(capture, modelVariants_);
     if (changedFile && !tail) {
         WorldPlacementCapture merged;
         merged.requests.reserve(stagedRequests_.size() + capture.requests.size());
@@ -189,6 +198,7 @@ bool WorldModule::StagePlacementInstances(const MapDocument& document, const Wor
                 for (auto& presentation : capture.presentations) {
                     presentation.requestIndex += base; merged.presentations.push_back(std::move(presentation));
                 }
+                for (auto& item : capture.variantFallbacks) { item.request += base; merged.variantFallbacks.push_back(std::move(item)); }
                 for (auto& row : capture.unresolvedRows) merged.unresolvedRows.push_back(std::move(row));
             } else {
                 for (std::size_t index = 0; index < stagedPlacementIds_.size(); ++index) {
@@ -203,11 +213,16 @@ bool WorldModule::StagePlacementInstances(const MapDocument& document, const Wor
             if (presentation.requestIndex < retainedRemap.size() && retainedRemap[presentation.requestIndex] != UINT32_MAX) {
                 presentation.requestIndex = retainedRemap[presentation.requestIndex]; merged.presentations.push_back(std::move(presentation));
             }
+        KeepModelVariants(stagedVariants_, retainedRemap, merged.variantFallbacks);
         capture.requests = std::move(merged.requests); capture.ids = std::move(merged.ids);
         capture.presentations = std::move(merged.presentations); capture.unresolvedRows = std::move(merged.unresolvedRows);
+        capture.variantFallbacks = std::move(merged.variantFallbacks);
         // 这里只生成候选数组，不将receipt的“未修改”声明当作SHA证明。下方原Prepare
         // 必须完整核验两个成员的前后SHA和真实谱系，失败时不会发布复用的请求。
     }
+    // 没判定过的模型文件（新放下的类型、新换的变化）随增量在后台判定；先按有编号的文件准备。
+    std::vector<WorldModelVariant> undecided;
+    (void)ApplyModelVariantFallbacks(capture, modelVariants_, &undecided);
     SyncGroundObjects(capture.requests); // 挪了桥或树时，没有编辑过的单位也要跟着换高度
     stagedInstanceTiming_.captureNs = WorldInstanceNowNs() - stagedInstanceTiming_.captureStartedNs;
     Render::AnimationInstanceSpec defaults; defaults.globalMs = 1000;
@@ -225,6 +240,7 @@ bool WorldModule::StagePlacementInstances(const MapDocument& document, const Wor
     stagedInstanceRegistry_ = std::move(change.value->registry);
     stagedRequests_ = std::move(capture.requests); stagedPlacementIds_ = std::move(capture.ids);
     stagedPresentations_ = std::move(capture.presentations); stagedUnresolved_ = std::move(capture.unresolvedRows);
+    stagedVariants_ = std::move(undecided);
     allowedInstanceEditRevision_ = revision; *instanceRevisionGate_ = revision;
     placementsDirty_ = false;
     if (!pendingPlacements_.Entries().empty()) {
@@ -234,6 +250,32 @@ bool WorldModule::StagePlacementInstances(const MapDocument& document, const Wor
     UpdateOverlay();
     QueuePlacementInstances();
     return true;
+}
+std::shared_ptr<const Services::WorldInstanceRegistry> WorldModule::AdoptModelVariants(
+    std::shared_ptr<const Services::WorldInstanceRegistry> shown, const ModelVariantFallbacks& decided) {
+    for (const auto& [variant, target] : decided) modelVariants_.insert_or_assign(variant, target);
+    std::vector<std::string> before; before.reserve(stagedVariants_.size());
+    for (const auto& item : stagedVariants_) before.push_back(stagedRequests_[item.request].modelPath);
+    std::vector<WorldModelVariant> undecided;
+    if (!ApplyModelVariantFallbacks(stagedRequests_, stagedVariants_, modelVariants_, &undecided)) {
+        stagedVariants_ = std::move(undecided); return shown;
+    }
+    std::unordered_map<std::uint64_t, std::string> switched;
+    for (std::size_t i = 0; i < stagedVariants_.size(); ++i)
+        if (const auto at = stagedVariants_[i].request; stagedRequests_[at].modelPath != before[i])
+            switched.emplace(stagedInstanceRegistry_->CapturedSpecs()[at].identity.value, stagedRequests_[at].modelPath);
+    stagedVariants_ = std::move(undecided);
+    const auto patched = [&switched](const Services::WorldInstanceRegistry& registry) {
+        std::vector<Render::ModelInstanceRequest> models; models.reserve(registry.CapturedSpecs().size());
+        for (const auto& spec : registry.CapturedSpecs()) {
+            models.push_back(spec.model);
+            if (const auto found = switched.find(spec.identity.value); found != switched.end()) models.back().modelPath = found->second;
+        }
+        return registry.WithModels(models);
+    };
+    const bool latest = shown == stagedInstanceRegistry_;
+    stagedInstanceRegistry_ = patched(*stagedInstanceRegistry_);
+    return latest ? stagedInstanceRegistry_ : patched(*shown);
 }
 void WorldModule::QueuePlacementInstances() {
     if (!animation_ || animation_->InstancesBusy() || !instanceRegistry_ || !stagedInstanceRegistry_
@@ -296,6 +338,9 @@ void WorldModule::QueuePlacementInstances() {
         if (presentation.requestIndex >= requestRemap.size() || requestRemap[presentation.requestIndex] == UINT32_MAX) continue;
         presentation.requestIndex = requestRemap[presentation.requestIndex]; presentations.push_back(std::move(presentation));
     }
+    std::vector<WorldModelVariant> variants;
+    KeepModelVariants(stagedVariants_, requestRemap, variants);
+    auto decided = std::make_shared<ModelVariantFallbacks>();
     const auto capturedVersion = PlacementPresentationVersion();
     const auto previousHelpers = pathingHelperPresentation_;
     const auto previousRegistry = instanceRegistry_;
@@ -330,8 +375,11 @@ void WorldModule::QueuePlacementInstances() {
     }
     change.prepareOwnedAssets = [renderRequests, presentations = std::move(presentations), version,
         resourceIdentity = std::move(*resourceIdentity.value), previousHelpers, previousRegistry, candidate,
-        identities = std::move(nextIdentities), preparedHelpers, renderIndexByIdentity = std::move(renderIndexByIdentity)]
+        identities = std::move(nextIdentities), preparedHelpers, renderIndexByIdentity = std::move(renderIndexByIdentity),
+        variants = std::move(variants), decided]
         (Render::AnimationInstanceDelta& delta, std::shared_ptr<WorldResourceReader> reader, WorldPathingHelperTimings& helperTiming) {
+        ResolveModelVariantFallbacks(variants, reader->Resolver(), *decided);
+        (void)ApplyModelVariantFallbacks(*renderRequests, variants, *decided);
         Services::PlacementPresentationContext context{version, resourceIdentity, WorldPathingHelperResourceReader(reader)};
         auto prepared = PrepareWorldPathingHelperDelta(*renderRequests, presentations, context, reader, previousHelpers,
             *previousRegistry, *candidate, identities);
@@ -355,7 +403,7 @@ void WorldModule::QueuePlacementInstances() {
         return request < renderIds->size() && worldSelection_.Flags((*renderIds)[request]).visible
             && (!helper || !showPathingHelpers_ || showPathingHelpers_->isChecked());
     };
-    change.completed = [this, candidate, renderIds, renderRequests, unresolved = stagedUnresolved_, generation, mapKey, preparedHelpers]
+    change.completed = [this, candidate, renderIds, renderRequests, unresolved = stagedUnresolved_, generation, mapKey, preparedHelpers, decided]
         (bool accepted, const Status& status) {
         if (!page_ || generation_ != generation || MapKey() != mapKey) return;
         if (!accepted) {
@@ -367,7 +415,7 @@ void WorldModule::QueuePlacementInstances() {
             UpdateOverlay(); // 保留正式新行的明确占位，不把失败当作模型已经显示。
             return; // 相同失败不无限重试，不以重建掩盖驻留事务的出口。
         }
-        instanceRegistry_ = candidate; scene_ = animation_->Picking();
+        instanceRegistry_ = AdoptModelVariants(candidate, *decided); scene_ = animation_->Picking();
         // completed回调只在同次Draw/Present票据通过后到达，不能以CPU目标移除占位。
         placementCompletedScene_ = animation_->Scene(); placementCompletedFrame_ = animation_->Frame();
         requests_ = *renderRequests; placementIds_ = *renderIds; unresolvedPlacements_ = unresolved;

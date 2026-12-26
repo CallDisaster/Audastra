@@ -829,6 +829,10 @@ private:
     std::shared_ptr<const WorldPathingHelperPrepared> pathingHelperPresentation_; // accepted来源/占地原因保活，未验项不丢。
     std::vector<std::uint8_t> pathingHelperRequests_; // 与accepted requests平行，服务实际确认的辅助分类。
     std::vector<WorldPlacementPresentationCandidate> stagedPresentations_, clipboardPresentations_;
+    std::vector<WorldModelVariant> stagedVariants_; // stagedRequests_ 里还没判定过的模型文件，随增量一起判定
+    // 增量里判定过的模型文件：记下来；登记表和待提交的请求也换成实际用的那个，下一次增量才对得上。返回换过的 shown。
+    [[nodiscard]] std::shared_ptr<const Services::WorldInstanceRegistry> AdoptModelVariants(
+        std::shared_ptr<const Services::WorldInstanceRegistry> shown, const ModelVariantFallbacks& decided);
     QPushButton* showPathingHelpers_ = nullptr;
     std::uint64_t buildingSplatGeneration_ = 0; // 独立fallback registry代次，不能冒称主模型身份。
     std::shared_ptr<const Services::WorldInstanceRegistry> instanceRegistry_, stagedInstanceRegistry_;

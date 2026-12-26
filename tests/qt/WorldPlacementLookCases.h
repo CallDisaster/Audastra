@@ -1,5 +1,5 @@
 #pragma once
-// 放好的装饰物和可破坏物换一种变化。
+// 装饰物和可破坏物的变化：放好的可以换，模型没有带编号的文件时照样显示。
 // 由 WorldModuleTests.cpp 在类声明之后、WorldTerrainModelReloadCases.h 之后包含。
 
 namespace {
@@ -32,17 +32,61 @@ std::vector<MapArchiveMember> RockModels() {
 }
 struct LookScene : PlacementEditScene {
     using Shape = std::array<float, 9>; // 变换里的朝向和大小
+    WorldPlacementPreview* preview = nullptr;
 
+    [[nodiscard]] bool Start(const QString& name) {
+        return Open(name, InstallRockCatalog, RockModels()) && Settle();
+    }
     [[nodiscard]] bool Settle() {
         page->resize(1280, 800); page->show();
         if (!QTest::qWaitFor([&] { return player->Ready() && module->Viewport()->HasAnimationScene(); }, 10000)) return false;
         player->SetPlaying(false);
         return QTest::qWaitFor([&] { return !player->Busy() && !player->InstancesBusy(); }, 10000);
     }
+    // 照作者的走法：资源栏里换到那一类，点一下
+    [[nodiscard]] bool Choose(const char* kind, const char* id) {
+        auto* assets = page->findChild<QDockWidget*>("worldAssetDock");
+        auto* kinds = page->findChild<QComboBox*>("worldAssetKind");
+        auto* rows = page->findChild<QListWidget*>("worldAssetRows");
+        if (!assets || !kinds || !rows) return false;
+        assets->show(); assets->raise();
+        kinds->setCurrentIndex(kinds->findData(QString::fromLatin1(kind)));
+        QListWidgetItem* wanted = nullptr;
+        if (!QTest::qWaitFor([&] {
+            for (int row = 0; row < rows->count() && !wanted; ++row)
+                if (rows->item(row)->data(Qt::UserRole).toString() == QLatin1String(id)) wanted = rows->item(row);
+            return wanted != nullptr;
+        })) return false;
+        rows->scrollToItem(wanted);
+        QTest::mouseClick(rows->viewport(), Qt::LeftButton, Qt::NoModifier, rows->visualItemRect(wanted).center());
+        preview = module->findChild<WorldPlacementPreview*>();
+        return module->Viewport()->Placing() && preview;
+    }
+    // 等光标上的模型换成这个文件。这里没有真的鼠标：画完一帧，视口会说一次“鼠标不在上面”，所以每次都重报一遍位置。
+    [[nodiscard]] bool GhostShows(const QString& file) {
+        return QTest::qWaitFor([&] { module->Viewport()->PlacementHovered(0, 0, 0, false); return GhostFile() == file; }, 10000);
+    }
+    // 该有的模型没出来时说明是怎么回事：现在是哪个文件，提示栏里写着什么
+    [[nodiscard]] QByteArray GhostState() {
+        module->Viewport()->PlacementHovered(0, 0, 0, false);
+        return (GhostFile() + QLatin1Char('|') + page->findChild<QWidget*>("worldToolHint")->property("text").toString()).toUtf8();
+    }
+    // 光标上的模型用的是哪个文件；还没显示出来时为空
+    [[nodiscard]] QString GhostFile() const {
+        return preview->ModelSubmitted() && preview->CurrentScene()
+            ? QString::fromStdString(preview->CurrentScene()->specs.front().model.modelPath) : QString();
+    }
     [[nodiscard]] static Shape ShapeOf(const std::array<float, 12>& transform) {
         return {transform[0], transform[1], transform[2], transform[4], transform[5], transform[6], transform[8], transform[9], transform[10]};
     }
     [[nodiscard]] std::vector<MapData::DoodadPlacement> Doodads() const { return project.mapEdits_->Snapshot().Doodads()->doodads; }
+    // 点一下地面；没有新增摆放时为空
+    [[nodiscard]] std::optional<MapData::DoodadPlacement> Click(double x, double y) {
+        const auto before = Doodads().size();
+        module->Viewport()->PlaceRequested(x, y, false);
+        const auto after = Doodads();
+        return after.size() == before + 1 ? std::optional(after.back()) : std::nullopt;
+    }
     // 世界里落在这个位置的那一个：模型文件和变换
     struct Shown { QString file; Shape shape; };
     [[nodiscard]] std::optional<Shown> At(const std::array<float, 3>& position) const {
@@ -60,6 +104,37 @@ struct LookScene : PlacementEditScene {
     [[nodiscard]] static QString Rock(int number) { return QStringLiteral("Rocks\\Rock%1.mdx").arg(number); }
 };
 } // namespace
+
+// 模型没有带编号的文件：光标上、刚放下的、别人放的、后来换的变化，用的都是不带编号的那一个。
+void WorldModuleTests::NewTypesWithoutNumberedFilesShowTheirModel() {
+    const auto plain = QStringLiteral("Rocks\\Plain.mdx");
+    LookScene scene; QVERIFY(scene.Start(QStringLiteral("plain-model.w3x")));
+    // 别人先放了一个：这时谁也没判定过
+    MapData::DoodadPlacement tree; tree.rawcode = "D002"; tree.scale = {1, 1, 1}; tree.position = {-96, -32, 0}; tree.variation = 2;
+    const auto added = MapData::AddDoodadPlacement(*scene.project.mapEdits_, tree); QVERIFY(scene.Push(added.Succeeded()));
+    QTRY_VERIFY_WITH_TIMEOUT(scene.UpToDate(), 10000);
+    QCOMPARE(scene.FileAt(tree.position), plain);
+    QVERIFY(scene.Choose("doodad", "D002"));
+    for (int i = 0; i < 4; ++i) {
+        QVERIFY2(scene.GhostShows(plain), scene.GhostState().constData());
+        const auto placed = scene.Click(-64 + 32 * i, 32); QVERIFY(placed);
+        QTRY_VERIFY_WITH_TIMEOUT(scene.UpToDate(), 10000);
+        QCOMPARE(scene.FileAt(placed->position), plain);
+    }
+    // 换一种变化还是它，不用整页重读；撤销、重做也一样
+    const auto submits = scene.state.rosterSubmits;
+    MapData::PlacementMove move{*added.value, tree.position, std::nullopt}; move.variation = 1;
+    QVERIFY(scene.Push(MapData::MovePlacements(*scene.project.mapEdits_, std::span(&move, 1)).Succeeded()));
+    QTRY_VERIFY_WITH_TIMEOUT(scene.UpToDate(), 10000); QCOMPARE(scene.FileAt(tree.position), plain);
+    scene.project.mapDataUndoStack_->undo();
+    QTRY_VERIFY_WITH_TIMEOUT(scene.UpToDate(), 10000); QCOMPARE(scene.FileAt(tree.position), plain);
+    scene.project.mapDataUndoStack_->redo();
+    QTRY_VERIFY_WITH_TIMEOUT(scene.UpToDate(), 10000); QCOMPARE(scene.FileAt(tree.position), plain);
+    QVERIFY(scene.state.rosterSubmits - submits <= 3);
+    QCOMPARE(scene.Complaints(), QStringList{});
+    for (int row = 0; row < scene.project.diagnosticsModel_->rowCount(); ++row)
+        QVERIFY(!scene.project.diagnosticsModel_->index(row, 3).data().toString().contains(QStringLiteral("Plain")));
+}
 
 // 选中已经放好的，在属性里换变化：地图和画面都跟着换，一次撤销就回来。只有一种样子的、和单位一起选中的没有这一项。
 void WorldModuleTests::VariationsOfPlacedDoodadsCanBeChanged() {

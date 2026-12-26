@@ -12,9 +12,11 @@
 
 #include <QStringList>
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <variant>
@@ -60,6 +62,14 @@ struct WorldUnresolvedPlacement {
     std::vector<Services::PlacementFieldOrigin> origins;
 };
 
+// 要看文件在不在才能定下来的模型：variant 是先找的文件，它不存在时用 base。
+// 有几种变化的装饰物/可破坏物：地图自带的模型常照抄原版的变化数，却没有带编号的文件。
+// 带冰封王座版本标记的单位：没有 _V1 文件时用原来的模型（Render/UnitModelFile.h）。
+struct WorldModelVariant {
+    static constexpr std::uint32_t kNoRequest = UINT32_MAX; // 只为提前判定而列（同一类型的其余几种变化）
+    std::uint32_t request = 0;
+    std::string variant, base;
+};
 // 地图摆放（war3map.doo / war3mapUnits.doo）到模型请求的只读适配。GUI 线程调用：
 // 读取物编父链与原版目录后只输出自有数据，后台线程再按路径读取、解析模型。
 struct WorldPlacementCapture {
@@ -71,23 +81,27 @@ struct WorldPlacementCapture {
     std::size_t flightHeightPreviewUnits = 0; // 显示近似；原始doo坐标不变。
     QStringList unresolvedCodes;  // 去重后的前若干个 rawcode
     std::vector<WorldUnresolvedPlacement> unresolvedRows; // 完整逐项，不随摘要截断。
-    // 多变体装饰物/可破坏物：变体文件不存在时改用无编号模型（地图自带模型常照抄原版的变体数）。
-    // 带冰封王座版本标记的单位：没有 _V1 文件时用原来的模型（Render/UnitModelFile.h）。
-    struct VariantFallback { std::uint32_t request = 0; std::string variant, base; };
-    std::vector<VariantFallback> variantFallbacks;
+    std::vector<WorldModelVariant> variantFallbacks;
 };
 // document 为当前地图文档（含未保存的摆放编辑）；物编字段取自 project。
 // file非空时只捕获该成员，计数也只覆盖该成员。复用另一个成员的宿主仍须通过
 // 同来源/物编修订与WorldInstanceRegistry::Prepare的完整成员SHA、谱系检查。
 // 单位和物品按当前显示的地形落地（见 WorldPlacementDisplayPosition）；默认空值退回摆放文件里存的 Z。
-// 变体模型路径 → 判定结果：无编号模型路径，或空串表示保留变体路径。
-// 只在“变体文件确实不存在、无编号文件存在”时改用；其他读取错误保持原路径与原错误。
+// 先找的模型路径 → 判定结果：改用的模型路径，或空串表示就用先找的那个。
+// 只在“先找的文件确实不存在、另一个存在”时改用；其他读取错误保持原路径与原错误。
 using ModelVariantFallbacks = std::map<std::string, std::string, std::less<>>;
-// 后台线程按实际来源判定本次捕获里的全部变体，结果并入 known。
-void ResolveModelVariantFallbacks(const WorldPlacementCapture& capture, const Resources::ResourceResolver& resolver,
+// 后台线程按实际来源逐个判定，结果并入 known。
+void ResolveModelVariantFallbacks(std::span<const WorldModelVariant> variants, const Resources::ResourceResolver& resolver,
     ModelVariantFallbacks& known);
-// 按已判定的表替换请求路径（主线程增量捕获复用后台判定）。返回替换数。
-std::size_t ApplyModelVariantFallbacks(WorldPlacementCapture& capture, const ModelVariantFallbacks& fallbacks);
+// 按已判定的表替换请求路径（主线程增量捕获复用后台判定）。返回替换数；undecided 非空时收下表里还没有的。
+std::size_t ApplyModelVariantFallbacks(std::span<Render::ModelInstanceRequest> requests, std::span<const WorldModelVariant> variants,
+    const ModelVariantFallbacks& fallbacks, std::vector<WorldModelVariant>* undecided = nullptr);
+inline void ResolveModelVariantFallbacks(const WorldPlacementCapture& capture, const Resources::ResourceResolver& resolver,
+    ModelVariantFallbacks& known) { ResolveModelVariantFallbacks(capture.variantFallbacks, resolver, known); }
+inline std::size_t ApplyModelVariantFallbacks(WorldPlacementCapture& capture, const ModelVariantFallbacks& fallbacks,
+    std::vector<WorldModelVariant>* undecided = nullptr) {
+    return ApplyModelVariantFallbacks(capture.requests, capture.variantFallbacks, fallbacks, undecided);
+}
 [[nodiscard]] WorldPlacementCapture CaptureWorldPlacements(const QtProject::EditorProject& project, const MapDocument& document,
     std::optional<MapData::PlacementFile> file = std::nullopt, const WorldPlacementGround& ground = {});
 // 独立于模型可用性的有效建筑贴画输入。继承规则仍由ObjectNames解析；目录字段
@@ -116,11 +130,13 @@ struct WorldBuildingSplatCapture {
     const MapDocument& document, std::span<const MapData::PlacementId> rows, bool retainUnresolved = false,
     const WorldPlacementGround& ground = {});
 // 与正式摆放读取同一物编父链；仅生成模型请求，不创建地图行。
+// variants 非空时收下要看文件在不在的模型：这一个（request 为 0），以及同一类型的其余几种变化。
 [[nodiscard]] std::optional<Render::ModelInstanceRequest> CapturePlacementPreview(
     const QtProject::EditorProject& project, ObjectData::ObjectType type,
     const MapData::PlacementTransform& placement, std::int32_t owner,
-    WorldPlacementPresentationCandidate* presentation = nullptr, const WorldPlacementGround& ground = {});
-// 装饰物/可破坏物类型的变体数（物编 numVar，同一父链）；类型不存在时为 1，最多 64。
+    WorldPlacementPresentationCandidate* presentation = nullptr, const WorldPlacementGround& ground = {},
+    std::vector<WorldModelVariant>* variants = nullptr);
+// 装饰物/可破坏物类型有几种变化（物编 numVar，同一父链）；类型不存在时为 1，最多 64。
 [[nodiscard]] std::uint32_t PlacementVariationCount(const QtProject::EditorProject& project, ObjectData::ObjectType type,
     const std::string& rawcode);
 // 已有/新放置/拖动预览共享：rawPosition属于地图事务，返回值只用于渲染。

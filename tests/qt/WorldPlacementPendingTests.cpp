@@ -53,6 +53,15 @@ void VariantFallbackOnlyForActuallyMissingFiles() {
     Require(ApplyModelVariantFallbacks(again, decided) == 1 && again.requests[0].modelPath == "grass.mdx", "table reuse");
     decided.insert_or_assign("grass2.mdx", std::string{});
     Require(ApplyModelVariantFallbacks(again, decided) == 1 && again.requests[0].modelPath == "grass2.mdx", "table reverts");
+    // 新放下的类型还没判定过：原样留着，列出来交给后台；判定过的、存在的都不再列。
+    std::vector<WorldModelVariant> undecided;
+    capture.requests.push_back({}); capture.requests.back().modelPath = "fern3.mdx";
+    capture.variantFallbacks.push_back({4, "fern3.mdx", "fern.mdx"});
+    Require(ApplyModelVariantFallbacks(capture, decided, &undecided) == 1 && undecided.size() == 1 && undecided.front().request == 4
+        && undecided.front().variant == "fern3.mdx" && capture.requests[4].modelPath == "fern3.mdx", "only what nobody looked up is left over");
+    decided.emplace("fern3.mdx", "fern.mdx"); undecided.clear();
+    Require(ApplyModelVariantFallbacks(capture, decided, &undecided) == 1 && undecided.empty()
+        && capture.requests[4].modelPath == "fern.mdx", "nothing is left over once it is decided");
 }
 void CreationRemapsAndUndoDoesNotLeaveAGhost() {
     const std::vector<MapArchiveMember> members{{"war3mapUnits.doo", MapDataFixtures::EmptyUnitsV8Sub11()},

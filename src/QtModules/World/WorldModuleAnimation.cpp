@@ -1756,7 +1756,7 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
             pathingHelperPresentation_ = std::make_shared<const WorldPathingHelperPrepared>(std::move(*work->helpers));
             SyncEditorHelperArt();
         }
-        stagedPresentations_ = placed->presentations;
+        stagedPresentations_ = placed->presentations; stagedVariants_.clear();
         instanceRegistry_ = work->registry; stagedInstanceRegistry_ = std::move(registry);
         stagedRequests_ = requests_; stagedPlacementIds_ = placementIds_; stagedUnresolved_ = unresolvedPlacements_;
         instanceRevisionGate_ = revisionGate; allowedInstanceEditRevision_ = *revisionGate;

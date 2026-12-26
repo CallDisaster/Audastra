@@ -341,6 +341,10 @@ std::int32_t WAR3_RENDER_CALL LayerTarget(War3RendererHandle h, War3RenderModelL
     const auto& s = *static_cast<BackendState*>(h);
     *out = {sizeof(*out), s.layerId ? 1u : 0u, s.layerParent, s.layersRevision}; return 0;
 }
+void DropLayer(BackendState& s) {
+    s.layerModels.reset(); s.layerPose.reset(); s.layerParticles.reset(); s.layerParticleTextures.clear();
+    s.layerId = s.layerRevision = 0; ++s.layersRevision;
+}
 std::int32_t WAR3_RENDER_CALL LayerSubmit(War3RendererHandle h, const War3RenderModelSceneLayerV2* in) {
     auto& s = *static_cast<BackendState*>(h);
     if (!in) return 1;
@@ -396,8 +400,7 @@ std::int32_t WAR3_RENDER_CALL LayerRemove(War3RendererHandle h, std::uint64_t id
     std::uint64_t parent, std::uint64_t expected) {
     auto& s = *static_cast<BackendState*>(h);
     if (id != s.layerId || parent != s.layerParent || expected != s.layerRevision) return 1;
-    s.layerModels.reset(); s.layerPose.reset(); s.layerParticles.reset(); s.layerParticleTextures.clear();
-    s.layerId = s.layerRevision = 0; ++s.layersRevision; ++s.layerRemoves; return 0;
+    DropLayer(s); ++s.layerRemoves; return 0;
 }
 std::int32_t WAR3_RENDER_CALL LayerCapture(War3RendererHandle, std::uint64_t, void*, std::uint64_t,
     War3RenderLayeredCapturedFrameV2*) { return 1; }
@@ -466,7 +469,8 @@ std::int32_t WAR3_RENDER_CALL SubmitRoster(War3RendererHandle handle,
     if (input->flags == WAR3_RENDER_ROSTER_APPEND_ASSETS) { ++state.rosterAssetIdentity; ++state.rosterAssetAppends; }
     const auto& pose = *input->candidatePose;
     state.skinScene = pose.sceneVersion; state.skinContent = pose.contentVersion;
-    ++state.matrixUploads; ++state.sceneEpoch; ++state.layersRevision;
+    ++state.matrixUploads; ++state.sceneEpoch;
+    DropLayer(state); ++state.layerParent; // 和生产插件一样：主场景换过一版，附加层作废，要对着新的父身份重新提交
     ++editor.target.modelEpoch;
     editor.target.sceneVersion = pose.sceneVersion; editor.target.contentVersion = pose.contentVersion;
     editor.target.instanceCount = pose.instanceCount;
@@ -855,6 +859,7 @@ private slots:
     void TerrainModelReloadKeepsCommittedEdits();
     void PlacementEditsBeforeTheFirstShowAreDrawnOnOpen();
     void ResourceProblemsFollowPlacementEdits();
+    void NewTypesWithoutNumberedFilesShowTheirModel();
     void VariationsOfPlacedDoodadsCanBeChanged();
     void HiddenRestartKeepsTheBackendLoaded();
     void UndoOfAnEditOlderThanTheSceneIsQuiet();
@@ -1295,7 +1300,8 @@ void WorldModuleTests::PlacementParticleClock() {
     });
     Render::ModelInstanceRequest request; request.modelPath = "Synthetic\\Arcane.mdx";
     auto transform = Render::ModelInstanceTransform(request);
-    preview.Show({request}, *sources.value, 12, [] { return true; }, {transform});
+    const WorldPlacementCapture content{{request}};
+    preview.Show(content, *sources.value, 12, [] { return true; }, {transform});
     QTRY_VERIFY2(preview.ModelSubmitted() && preview.CurrentFrame(), qPrintable(previewMessage));
     QTRY_VERIFY(preview.PreloadedAssets(*sources.value));
     const auto resourceSnapshot = preview.PreloadedAssets(*sources.value);
@@ -1357,7 +1363,7 @@ void WorldModuleTests::PlacementParticleClock() {
     const auto resident = preview.CurrentFrame(); QVERIFY(resident && resident->particleCheckpoint);
     transform = resident->states[0].transform;
     const auto submitsBeforeRestore = state.layerSubmits;
-    preview.Show({request}, *sources.value, 12, [] { return true; }, {transform});
+    preview.Show(content, *sources.value, 12, [] { return true; }, {transform});
     // 热选相同落点直接提交完整旧帧，不等待worker，也不改检查点/版本来伪造一个新姿势。
     QVERIFY(preview.ModelSubmitted());
     QCOMPARE(preview.CurrentFrame(), resident);
@@ -1369,7 +1375,7 @@ void WorldModuleTests::PlacementParticleClock() {
     preview.CancelRequest(); QTRY_VERIFY(!preview.Busy());
     camera["yaw"] = camera["yaw"].toDouble() + 0.3;
     QVERIFY(viewport.RestoreCamera(camera));
-    preview.Show({request}, *sources.value, 12, [] { return true; }, {transform});
+    preview.Show(content, *sources.value, 12, [] { return true; }, {transform});
     QVERIFY(!preview.ModelSubmitted()); // 镜头不同：旧朝向的粒子几何不能通过热缓存快路径。
     QTRY_VERIFY(preview.ModelSubmitted());
     preview.CancelRequest(); QTRY_VERIFY(!preview.Busy());
@@ -2650,7 +2656,7 @@ void WorldModuleTests::ShoreWaveLayerFollowsTheMainScene() {
 
     // 主场景整个换掉：旧层已随它消失，按新的主场景重新挂上。
     layer.SetShore(shore); QTRY_COMPARE(state.layerSubmits, 2); QVERIFY(layer.Submitted());
-    ++state.layerParent; state.layerId = state.layerRevision = 0; ++state.layersRevision;
+    DropLayer(state); ++state.layerParent;
     QVERIFY(showMain(92));
     QTRY_COMPARE(state.layerSubmits, 3); QVERIFY(layer.Submitted());
 
@@ -3391,7 +3397,7 @@ void WorldModuleTests::SelectionLayerWaitsForRosterTerminal() {
     const auto oldParent = state.layerParent;
     presenter.SetSubmissionDeferred(true); selected.position[0] = 70; presenter.Show({selected}, nullptr, {}, ids);
     // 成功roster已在同一完成帧清掉旧parent的层；宿主此时才RebindParent。
-    ++state.layerParent; state.layerId = state.layerRevision = 0; ++state.layersRevision;
+    DropLayer(state); ++state.layerParent;
     const auto completedLayers = state.layersRevision;
     presenter.RebindParent(); QCOMPARE(state.layersRevision, completedLayers);
     presenter.SetSubmissionDeferred(false);

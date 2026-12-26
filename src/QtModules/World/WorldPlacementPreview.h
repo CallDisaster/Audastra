@@ -16,10 +16,10 @@ class WorldPlacementPreview final : public QObject {
 public:
     explicit WorldPlacementPreview(WorldViewport& viewport, QObject* parent);
     ~WorldPlacementPreview() override;
-    void Show(std::vector<Render::ModelInstanceRequest> requests, WorldTerrainSources sources,
+    // content 里用到请求、辅助物候选和还没判定过的模型文件；后者由后台先判定，结果经 VariantsDecided 交回。
+    void Show(WorldPlacementCapture content, WorldTerrainSources sources,
         std::uint64_t revision, std::function<bool()> current,
         std::vector<std::array<float, 12>> initialTransforms = {},
-        std::vector<WorldPlacementPresentationCandidate> presentations = {},
         Services::WorldSelectionVersion presentationVersion = {}, std::string helperResourceIdentity = {});
     void SetTransforms(std::vector<std::array<float, 12>> transforms);
     // 与世界roster排队信号同步连接；锁定期间不得改变主layersRevision。
@@ -43,19 +43,20 @@ public:
 signals:
     void Message(const QString& text);
     void Prepared();
+    void VariantsDecided(const ModelVariantFallbacks& decided);
 private:
     struct Pending {
-        std::vector<Render::ModelInstanceRequest> requests;
+        WorldPlacementCapture content;
         WorldTerrainSources sources;
         std::uint64_t revision = 0;
-        std::vector<WorldPlacementPresentationCandidate> presentations;
         Services::WorldSelectionVersion presentationVersion;
-        std::string helperResourceIdentity;
+        std::string helperResourceIdentity, presentationIdentity;
     };
     struct Work;
     void BeginNext();
     void RemoveLayer();
     bool PresentCachedTransforms();
+    void PresentOrPrepare();
     bool eventFilter(QObject* watched, QEvent* event) override;
     void UpdatePlaybackClock();
     void PausePlaybackClock();
@@ -63,6 +64,14 @@ private:
     QPointer<WorldViewport> viewport_;
     QPointer<QThread> worker_;
     std::optional<Pending> pending_;
+    // 后台正在准备的内容；又要同一份时等它就行，不从头再来。
+    struct Building {
+        std::vector<Render::ModelInstanceRequest> requests;
+        WorldTerrainSources sources;
+        std::string presentationIdentity;
+        std::uint64_t serial = 0;
+    };
+    std::optional<Building> building_;
     std::function<bool()> current_;
     std::vector<std::array<float, 12>> transforms_;
     std::shared_ptr<Render::ModelAnimationService> service_;

@@ -649,7 +649,9 @@ void WorldModule::PlaceAt(double x, double y, bool snap) {
     auto placement = std::move(*prepared.value);
     // 只读取刚创建记录的同一物编父链，不为即时占位解析整个doo。
     const auto& transform = std::visit([](const auto& value) -> const MapData::PlacementTransform& { return value; }, placement);
-    auto model = CapturePlacementPreview(project_, placing_->first, transform, owner, nullptr, PlacementGround());
+    std::vector<WorldModelVariant> variants;
+    auto model = CapturePlacementPreview(project_, placing_->first, transform, owner, nullptr, PlacementGround(), &variants);
+    if (model) (void)ApplyModelVariantFallbacks(std::span(&*model, 1), variants, modelVariants_);
     Render::ModelInstanceRequest request;
     if (model) { request = std::move(*model); request.previewGhost = false; }
     else { request.position = transform.position; request.angle = transform.rotation; request.scale = transform.scale; }
@@ -682,7 +684,8 @@ void WorldModule::CopySelection() {
         }
     }
     clipboard_ = selectedPlacements_;
-    const auto captured = CapturePlacementRows(project_, document, clipboard_, true, PlacementGround());
+    auto captured = CapturePlacementRows(project_, document, clipboard_, true, PlacementGround());
+    if (captured.Succeeded()) (void)ApplyModelVariantFallbacks(*captured.value, modelVariants_); // 画面里已经判定过
     if (!captured.Succeeded() || captured.value->ids != clipboard_) {
         clipboard_.clear(); clipboardRequests_.clear(); clipboardPresentations_.clear();
         project_.AddDiagnostics(captured.diagnostics);
@@ -742,9 +745,12 @@ void WorldModule::StartPlacementPreview() {
             if (selectionStatus_) selectionStatus_->setText(text);
             UpdateOverlay();
         });
+        connect(placementPreview_, &WorldPlacementPreview::VariantsDecided, this, [this](const ModelVariantFallbacks& decided) {
+            for (const auto& [variant, target] : decided) modelVariants_.insert_or_assign(variant, target);
+            StartPlacementPreview(); // 请求换成实际用的文件；预览已经备好，只补上正式资产的预读
+        });
     }
-    previewRequests_.clear();
-    std::vector<WorldPlacementPresentationCandidate> presentations;
+    WorldPlacementCapture content;
     if (placing_) {
         const auto owner = owner_ ? owner_->currentData().toInt() : 0;
         const auto placement = MakeNewPlacement(placing_->first, placing_->second, owner, {0, 0, 0});
@@ -754,10 +760,12 @@ void WorldModule::StartPlacementPreview() {
             transform.rotation = pose.facingRadians; transform.scale = {pose.scale, pose.scale, pose.scale};
         }
         WorldPlacementPresentationCandidate presentation;
+        std::vector<WorldModelVariant> variants;
         // 跟随光标的预览只平移，不逐帧重算坡面；落点由 PreviewTransforms 按地形取高度，落下后按实际位置倾斜。
-        if (auto request = CapturePlacementPreview(project_, placing_->first, transform, owner, &presentation, {})) {
-            previewRequests_.push_back(std::move(*request));
-            if (presentation.fields) presentations.push_back(std::move(presentation));
+        if (auto request = CapturePlacementPreview(project_, placing_->first, transform, owner, &presentation, {}, &variants)) {
+            content.requests.push_back(std::move(*request));
+            (void)ApplyModelVariantFallbacks(content.requests, variants, modelVariants_, &content.variantFallbacks);
+            if (presentation.fields) content.presentations.push_back(std::move(presentation));
         }
     } else {
         // Copy时查询的指定行请求由剪贴板拥有，不重新捕获整张地图。
@@ -766,12 +774,13 @@ void WorldModule::StartPlacementPreview() {
                 [i](const auto& candidate) { return candidate.requestIndex == i; });
             if (clipboardRequests_[i].modelPath.empty() && found == clipboardPresentations_.end()) continue;
             if (found != clipboardPresentations_.end()) {
-                auto candidate = *found; candidate.requestIndex = static_cast<std::uint32_t>(previewRequests_.size());
-                candidate.owner.reset(); presentations.push_back(std::move(candidate)); // 类型预览，不冒称原行新身份。
+                auto candidate = *found; candidate.requestIndex = static_cast<std::uint32_t>(content.requests.size());
+                candidate.owner.reset(); content.presentations.push_back(std::move(candidate)); // 类型预览，不冒称原行新身份。
             }
-            previewRequests_.push_back(clipboardRequests_[i]);
+            content.requests.push_back(clipboardRequests_[i]);
         }
     }
+    previewRequests_ = content.requests;
     if (previewRequests_.empty()) {
         if (animation_) animation_->CancelAssetPrefetch();
         placementPreview_->Clear();
@@ -795,14 +804,16 @@ void WorldModule::StartPlacementPreview() {
         if (animation_) animation_->CancelAssetPrefetch();
         project_.AddDiagnostics(helperIdentity.diagnostics); placementPreview_->Clear(); return;
     }
-    if (animation_ && placing_ && previewRequests_.size() == 1 && !previewRequests_.front().modelPath.empty()) {
+    // 用哪个模型文件还没判定时先不预读；刚落下的那个还在换上时也等它换完，那时才知道该接在哪份目录后面。
+    const bool decided = std::ranges::none_of(content.variantFallbacks, [](const auto& item) { return item.request == 0; });
+    if (animation_ && placing_ && previewRequests_.size() == 1 && !previewRequests_.front().modelPath.empty() && decided) {
         const auto selectedType = placing_;
         const auto editSession = project_.mapEdits_ ? project_.mapEdits_->SessionIdentity() : 0;
         // 类型捕获的请求带预览标记。仅将这份未编译的物编请求切为正式材质策略，
         // 再由正式catalog独立准备；绝不将ghost几何、编译身份或运行状态用于正式实例。
         auto formalRequest = previewRequests_.front();
         formalRequest.previewGhost = false;
-        animation_->PrefetchPlacementAsset(formalRequest, *sources.value,
+        if (!animation_->InstancesBusy()) animation_->PrefetchPlacementAsset(formalRequest, *sources.value,
             [this, generation, catalogRevision, sessionGeneration, mapKey, selectedType, editSession] {
                 return page_ && placing_ == selectedType && generation_ == generation && MapKey() == mapKey
                     && selectionCatalogRevision_ == catalogRevision && project_.editRevision_.Generation() == sessionGeneration
@@ -812,10 +823,10 @@ void WorldModule::StartPlacementPreview() {
     const auto oldGround = pasting_ && terrain_
         ? Render::SampleTerrainHeight(*terrain_, clipboardAnchor_[0], clipboardAnchor_[1]) : std::optional<float>{};
     auto transforms = PreviewTransforms(previewRequests_, previewHover_, pasting_, clipboardAnchor_, oldGround, PlacementGround());
-    placementPreview_->Show(previewRequests_, *sources.value, revision, [this, generation, catalogRevision, sessionGeneration, mapKey] {
+    placementPreview_->Show(std::move(content), *sources.value, revision, [this, generation, catalogRevision, sessionGeneration, mapKey] {
         return page_ && (placing_ || pasting_) && generation_ == generation && MapKey() == mapKey
             && selectionCatalogRevision_ == catalogRevision && project_.editRevision_.Generation() == sessionGeneration;
-    }, std::move(transforms), std::move(presentations), presentationVersion, *helperIdentity.value);
+    }, std::move(transforms), presentationVersion, *helperIdentity.value);
     UpdateOverlay();
 }
 
