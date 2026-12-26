@@ -757,6 +757,7 @@ private slots:
     void RecoveryPointGoesAwayOnceSaved();
     void RecoveryWrittenWhileSwitchingIsRemoved();
     void RestoredRecoveryPointStaysUntilSaved();
+    void ProjectsAreNotSavedOverRecoveryPoints();
     void RecoveryWorkerSurvivesWindowDestruction();
     void RecoveryQuitWaitsForWorkerAndPublishesCompletePoint();
     void RecoveryExitCancellationKeepsPreviousPoint();
@@ -7969,6 +7970,62 @@ void NativeWorkbenchTests::RestoredRecoveryPointStaysUntilSaved() {
     QVERIFY(window.OpenEditorProjectPath(point)); QCOMPARE(asked, 2); QCOMPARE(Health(*project.objectDocuments_[0]).value_or(-1), 300);
     QVERIFY(std::filesystem::exists(point) && project.restoredRecoveryPath_ == point);
     QVERIFY2(save("back.w3x"), qPrintable(LastMapSaveDiagnostics(*project.diagnosticsModel_))); QVERIFY(!std::filesystem::exists(point));
+}
+
+// 恢复点存好就删、放满三十天也删：工程不能存到它的文件上，请作者换个位置。
+void NativeWorkbenchTests::ProjectsAreNotSavedOverRecoveryPoints() {
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    const auto source = NativePath(fixture.filePath("source.w3x")), mine = NativePath(fixture.filePath("mine.forge"));
+    const auto folder = War3Map::QtProject::RecoveryFolder(); QVERIFY(QDir().mkpath(folder));
+    const auto shown = folder + QStringLiteral("/source.recovery-1-00ab.forge"), unused = folder + QStringLiteral("/source.recovery-1-00ac.forge"); // 没有 1 号进程
+    const auto point = NativePath(shown);
+    const auto clear = [&] { QFile::remove(shown); QFile::remove(unused); };
+    clear(); const auto clean = qScopeGuard(clear);
+    const std::vector<War3Map::MapArchiveMember> members{{"war3map.w3u", MinimalUnitData(100)}};
+    QVERIFY(War3Map::WriteVerifiedArchive(source, members).Succeeded());
+    {
+        MainWindow writer(MainWindow::StartupMode::HeadlessProbe); QVERIFY(writer.OpenMapArchivePath(source));
+        QVERIFY(ChangeHealth(writer, 200)); QVERIFY(writer.SaveEditorProjectToPath(point, true));
+    }
+    const auto bytes = ReadFile(point);
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe); QVERIFY(window.OpenEditorProjectPath(point));
+    auto& project = *window.project_; QVERIFY(project.restoredRecoveryPath_ == point && project.projectFilePath_.empty());
+    // 换一种写法也是它；还没有、名字像恢复点的，以后一样会被清掉
+    for (const auto& target : {shown, shown.toUpper(), folder + QStringLiteral("/../recovery/source.recovery-1-00ab.forge"), unused}) {
+        window.statusBar()->clearMessage();
+        QVERIFY2(!window.SaveEditorProjectToPath(NativePath(target)), qPrintable(target));
+        QVERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("请换一个文件名或位置")));
+    }
+    QCOMPARE(ReadFile(point), bytes); QVERIFY(!QFile::exists(unused) && project.HasUnsavedMapChanges() && project.projectFilePath_.empty());
+    // “保存工程”里选了它：说清楚，再问一次
+    QStringList picks{shown, fixture.filePath("mine.forge")}; int warned = 0;
+    QPointer<QFileDialog> picked; // “确定”排着队的时候计时器还会响，同一个对话框只答一次
+    QTimer answers; answers.setInterval(5);
+    connect(&answers, &QTimer::timeout, &window, [&] {
+        auto* widget = QApplication::activeModalWidget();
+        if (auto* box = qobject_cast<QMessageBox*>(widget)) {
+            if (box->text().contains(QStringLiteral("恢复点用的文件"))) ++warned;
+            for (auto* button : box->buttons())
+                if (box->standardButton(button) == QMessageBox::Yes || box->standardButton(button) == QMessageBox::Ok) { button->click(); return; }
+            box->reject();
+        } else if (auto* dialog = qobject_cast<QFileDialog*>(widget); dialog && dialog != picked) {
+            auto* name = dialog->findChild<QLineEdit*>(QStringLiteral("fileNameEdit"));
+            if (!name || picks.isEmpty()) { dialog->reject(); return; }
+            name->setText(picks.takeFirst()); picked = dialog;
+            QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection); // 文件已经有了会再问一句，要在这个计时器外面问
+        }
+    });
+    answers.start();
+    window.SaveEditorProject();
+    QVERIFY(picks.isEmpty()); QCOMPARE(warned, 1); QVERIFY(project.projectFilePath_ == mine && std::filesystem::exists(mine));
+    QVERIFY(!std::filesystem::exists(point) && project.restoredRecoveryPath_.empty()); // 真的存好了，恢复点才用不着
+    // 以前的版本存进去的工程：打开以后再存，另外问一个位置，原来那份不动
+    std::filesystem::copy_file(mine, point);
+    QVERIFY(window.OpenEditorProjectPath(point)); QVERIFY(project.projectFilePath_ == point && project.restoredRecoveryPath_.empty());
+    QCOMPARE(Health(*project.objectDocuments_[0]).value_or(-1), 200);
+    const auto kept = ReadFile(point); QVERIFY(ChangeHealth(window, 300));
+    picks = {fixture.filePath("other.forge")}; window.SaveEditorProject();
+    QVERIFY(picks.isEmpty() && project.projectFilePath_ == NativePath(fixture.filePath("other.forge"))); QCOMPARE(ReadFile(point), kept);
 }
 
 void NativeWorkbenchTests::RecoveryWorkerSurvivesWindowDestruction() {

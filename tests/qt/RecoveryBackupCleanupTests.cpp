@@ -1,16 +1,22 @@
 #include "RecoveryBackupCleanup.h"
 #include "RecoveryPoints.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/MapArchiveSession.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QProcess>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest>
 
 #include <Windows.h>
+
+#include <span>
+#include <string_view>
 
 namespace {
 std::filesystem::path Path(const QString& value) { return value.toStdWString(); }
@@ -34,6 +40,8 @@ private slots:
     void PointsAreNamedAfterTheMap();
     void OffersWhatAnAbnormalExitLeft();
     void OnlyOwnOldPointsAreCleared();
+    void ProjectsSavedAsPointsAreKept();
+    void PointFilesAreKnownHoweverTheyAreWritten();
 };
 
 void RecoveryBackupCleanupTests::ConfirmedOldCopyIsDeletedWhileCurrentStays() {
@@ -149,6 +157,47 @@ void RecoveryBackupCleanupTests::OnlyOwnOldPointsAreCleared() {
     auto left = kept + QStringList{recent, offered}; left.sort();
     auto found = QDir(directory.path()).entryList(QDir::Files | QDir::Hidden); found.sort(); QCOMPARE(found, left);
     QCOMPARE(RemoveOldRecoveryPoints(QString(), {}, now), 0); QCOMPARE(RemoveOldRecoveryPoints(directory.filePath("none"), {}, now), 0);
+}
+
+// 0.8.2 及以前能把工程存到恢复点那个文件上：那是作者的东西，放多久都不清。
+void RecoveryBackupCleanupTests::ProjectsSavedAsPointsAreKept() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const auto make = [&](const QString& name, std::string_view manifest) {
+        const auto bytes = std::as_bytes(std::span(manifest));
+        const std::vector<War3Map::MapArchiveMember> members{{"project.json", {bytes.begin(), bytes.end()}}};
+        QFile file(directory.filePath(name));
+        return War3Map::WriteVerifiedArchive(Path(file.fileName()), members).Succeeded() && file.open(QIODevice::ReadWrite)
+            && file.setFileTime(QDateTime::currentDateTime().addDays(-40), QFileDevice::FileModificationTime);
+    };
+    const auto point = QStringLiteral("a.recovery-%1-").arg(kGone);
+    QVERIFY(make("8604a91a-cc68-42e7-9e76-cd5d1a28ebdc.forge", R"({"format":"forge-project","recovery":false})"));
+    QVERIFY(make(point + "0001.forge", R"({"format":"forge-project","recovery":true})"));
+    QVERIFY(make(point + "0002.forge", R"({"format":"forge-project"})")); // 没写明的按名字算
+    QCOMPARE(War3Map::QtProject::RemoveOldRecoveryPoints(directory.path(), {}, QDateTime::currentDateTime()), 2);
+    QCOMPARE(QDir(directory.path()).entryList(QDir::Files | QDir::Hidden), QStringList{"8604a91a-cc68-42e7-9e76-cd5d1a28ebdc.forge"});
+}
+
+void RecoveryBackupCleanupTests::PointFilesAreKnownHoweverTheyAreWritten() {
+    using namespace War3Map::QtProject;
+    const auto known = [](const QString& file) { return IsRecoveryPointFile(Path(file)); };
+    const auto name = QStringLiteral("样例.recovery-%1-00aa.forge").arg(kGone), uuid = QStringLiteral("8604a91a-cc68-42e7-9e76-cd5d1a28ebdc.forge");
+    QVERIFY(QDir().mkpath(RecoveryFolder()));
+    for (const auto& folder : {RecoveryFolder(), FormerRecoveryFolder()}) {
+        QVERIFY(known(folder + '/' + name) && known(folder + '/' + uuid) && known(QDir::toNativeSeparators(folder + '/' + name)));
+        QVERIFY(!known(folder + "/mine.forge") && !known(folder + "/more/" + name)); // 作者起的名字、别的文件夹里的不算
+    }
+    QVERIFY(known(RecoveryFolder().toUpper() + '/' + name) && known(RecoveryFolder() + "/../recovery/" + name));
+    // 从链接过来的文件夹存进去，落到的还是那个文件夹
+    QTemporaryDir directory; QVERIFY(directory.isValid() && !known(directory.filePath(name)));
+    const auto link = directory.filePath("link");
+    QProcess junction; junction.start("cmd", {"/c", "mklink", "/J", QDir::toNativeSeparators(link), QDir::toNativeSeparators(RecoveryFolder())});
+    QVERIFY(junction.waitForFinished() && junction.exitCode() == 0);
+    const auto unlink = qScopeGuard([&] { QDir().rmdir(link); });
+    QVERIFY(known(link + '/' + name));
+    // 大小写写得不一样的，是已经在的那一个
+    const auto existing = RecoveryFolder() + '/' + name; QVERIFY(Write(existing, "x"));
+    const auto remove = qScopeGuard([&] { QFile::remove(existing); });
+    QVERIFY(known(existing.toUpper()) && IsLeftRecoveryPoint(existing.toUpper()) && IsLeftRecoveryPoint(link + '/' + name));
 }
 
 QTEST_GUILESS_MAIN(RecoveryBackupCleanupTests)

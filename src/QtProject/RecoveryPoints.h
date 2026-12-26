@@ -17,12 +17,14 @@ namespace War3Map::QtProject {
 [[nodiscard]] QString RecoveryPointTitle(const QString& point);
 // 存好就删，所以还在的就是没存的。0.8.2 及以前写的存好也不删，在不在都说明不了什么。
 [[nodiscard]] bool HoldsUnsavedEdits(const QString& point);
+// 恢复点用的文件：在恢复文件夹里，名字也像恢复点。它们存好图就删、放满三十天也删，作者的工程不能存成这样。
+[[nodiscard]] bool IsRecoveryPointFile(const std::filesystem::path& file);
 // 是编辑器写在恢复文件夹里的，而且写它的窗口已经不在了。作者另外复制出去的不算。
 [[nodiscard]] bool IsLeftRecoveryPoint(const QString& point);
 // 启动时提示哪一个：最近写的那个；它已经不在、写它的窗口还开着、或者作者说过不用了，就在 folder 里找异常退出留下的最新一个。
 [[nodiscard]] QString RecoveryPointToOffer(const QString& folder, const QString& latest, const QStringList& forgotten);
 
-// 一直没人恢复的，放满三十天清掉。只删认得的文件名，keep（正提示着的、正用着的）留着。返回删了几个。
+// 一直没人恢复的，放满三十天清掉。只删认得的文件名，keep（正提示着的、正用着的）和作者自己存进来的工程留着。返回删了几个。
 int RemoveOldRecoveryPoints(const QString& folder, const QStringList& keep, const QDateTime& now);
 
 } // namespace War3Map::QtProject

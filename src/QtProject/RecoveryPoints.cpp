@@ -1,11 +1,14 @@
 #include "RecoveryPoints.h"
 #include "../QtCommon/MapLibrary.h"
+#include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/Services/MapTestCopyRegistry.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QStandardPaths>
@@ -24,8 +27,28 @@ QRegularExpressionMatch MatchPoint(const QString& name) {
     return point.match(name);
 }
 
+QString Text(const std::filesystem::path& path) { return QString::fromStdWString(path.wstring()); }
+
 bool SamePath(const QString& left, const QString& right) {
     return QDir::cleanPath(left).compare(QDir::cleanPath(right), Qt::CaseInsensitive) == 0;
+}
+
+// 大小写、短文件名、链接过来的文件夹：写法不同，也可能是同一个文件。
+std::filesystem::path Actual(const std::filesystem::path& file) {
+    std::error_code error;
+    auto actual = std::filesystem::weakly_canonical(file, error);
+    return error ? file : actual;
+}
+
+// 以前的版本能把工程存到恢复点那个文件上。清单里写着不是恢复点的，是作者的东西；读不出清单的是没写完的恢复点。
+bool HoldsAuthorProject(const QString& file) {
+    const auto archive = Mpq::MpqArchive::OpenReadOnly(file.toStdWString());
+    if (!archive.Succeeded() || !archive.value) return false;
+    const auto json = archive.value->ReadFileBounded("project.json", 64u * 1024 * 1024);
+    if (!json.Succeeded() || !json.value) return false;
+    const auto recovery = QJsonDocument::fromJson(QByteArray(reinterpret_cast<const char*>(json.value->data()),
+        static_cast<qsizetype>(json.value->size()))).object().value(QStringLiteral("recovery"));
+    return recovery.isBool() && !recovery.toBool();
 }
 
 // 进程号会被后来的程序重新用上：比文件还晚启动的不是写它的那个。
@@ -62,10 +85,19 @@ QString RecoveryPointTitle(const QString& point) {
 
 bool HoldsUnsavedEdits(const QString& point) { return !MatchPoint(QFileInfo(point).fileName()).captured(2).isEmpty(); }
 
+bool IsRecoveryPointFile(const std::filesystem::path& file) {
+    const auto actual = Actual(file);
+    const auto in = [&actual](const QString& folder) {
+        std::error_code missing;
+        return SamePath(Text(actual.parent_path()), folder)
+            || std::filesystem::equivalent(actual.parent_path(), std::filesystem::path(folder.toStdWString()), missing);
+    };
+    return MatchPoint(Text(actual.filename())).hasMatch() && (in(RecoveryFolder()) || in(FormerRecoveryFolder()));
+}
+
 bool IsLeftRecoveryPoint(const QString& point) {
-    const QFileInfo file(point);
-    return MatchPoint(file.fileName()).hasMatch() && !WriterRunning(file)
-        && (SamePath(file.absolutePath(), RecoveryFolder()) || SamePath(file.absolutePath(), FormerRecoveryFolder()));
+    const auto actual = Actual(point.toStdWString());
+    return IsRecoveryPointFile(actual) && !WriterRunning(QFileInfo(Text(actual)));
 }
 
 QString RecoveryPointToOffer(const QString& folder, const QString& latest, const QStringList& forgotten) {
@@ -87,7 +119,7 @@ int RemoveOldRecoveryPoints(const QString& folder, const QStringList& keep, cons
     for (const auto& file : QDir(folder).entryInfoList(QDir::Files | QDir::Hidden | QDir::NoSymLinks))
         if (ours.match(file.fileName()).hasMatch() && file.lastModified() < now.addDays(-kKeepDays) && !WriterRunning(file)
             && std::none_of(keep.begin(), keep.end(), [&](const QString& path) { return SamePath(file.filePath(), path); })
-            && QFile::remove(file.filePath())) ++removed;
+            && !HoldsAuthorProject(file.filePath()) && QFile::remove(file.filePath())) ++removed;
     return removed;
 }
 

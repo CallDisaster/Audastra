@@ -47,6 +47,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMessageBox>
 #include <QSettings>
 #include <QPointer>
 #include <QScopeGuard>
@@ -75,6 +76,17 @@ namespace {
 QString ProjectText(std::string_view value) { return QString::fromUtf8(value.data(), static_cast<qsizetype>(value.size())); }
 QString Path(const std::filesystem::path& path) { return QString::fromStdWString(path.wstring()); }
 
+// 这次编辑的恢复点，或者位置和名字都像恢复点的文件：存好就删，放满三十天也删，工程不能存在那里。
+bool UsedForRecovery(const War3Map::QtProject::EditorProject& project, const std::filesystem::path& file) {
+    const auto same = [&file](const std::filesystem::path& point) {
+        std::error_code missing;
+        return !point.empty() && (point == file || std::filesystem::equivalent(point, file, missing));
+    };
+    return same(project.recoveryPath_) || same(project.restoredRecoveryPath_) || War3Map::QtProject::IsRecoveryPointFile(file);
+}
+QString UsedForRecoveryText(const std::filesystem::path& file) {
+    return MainWindow::tr("“%1”是恢复点用的文件，存好以后会自动删掉，工程不能存在这里。请换一个文件名或位置。").arg(Path(file.filename()));
+}
 }
 
 std::string MainWindow::ProjectFingerprint() const {
@@ -84,6 +96,16 @@ std::string MainWindow::ProjectFingerprint() const {
 bool MainWindow::SaveEditorProjectToPath(const std::filesystem::path& target, bool recovery) {
     if (!CheckPendingTerrainCommit(tr("保存工程"))) return false;
     if (target.empty() || project_->projectRoot_.empty()) return false;
+    // 只写进问题列表看起来像存好了：列表打开，状态栏也说一句。
+    const auto failed = [this](const QString& reason) {
+        if (auto* dock = findChild<QDockWidget*>("diagnosticsDock")) dock->show();
+        statusBar()->showMessage(tr("工程没有保存：%1").arg(reason), 15000);
+        return false;
+    };
+    if (!recovery && UsedForRecovery(*project_, target)) {
+        AddDiagnostic(tr("错误"), tr("工程"), QStringLiteral("PROJECT_PATH_USED_FOR_RECOVERY"), UsedForRecoveryText(target));
+        return failed(UsedForRecoveryText(target));
+    }
     if (settingsModule_->HasPendingDraft() && !settingsModule_->ApplyDraft()) return false;
     if (soundsModule_->HasPendingDraft() && !soundsModule_->ApplyPendingDraft()) return false;
     if (!triggersModule_->CommitPendingEdits()) return false;
@@ -98,7 +120,11 @@ bool MainWindow::SaveEditorProjectToPath(const std::filesystem::path& target, bo
     }
     // 工程层负责内容与基线，界面只提交草稿和显示结果。
     UpdateEditDirtyFlags();
-    if (!written.Succeeded()) return false;
+    if (!written.Succeeded()) {
+        const auto error = std::find_if(written.diagnostics.begin(), written.diagnostics.end(),
+            [](const auto& diagnostic) { return diagnostic.severity == DiagnosticSeverity::Error; });
+        return failed(error == written.diagnostics.end() ? tr("请查看问题列表。") : ProjectText(error->message));
+    }
     if (!recovery && EditsSaved()) DropRecoveryPoints();
     if (written.value->backupPath) AddDiagnostic(tr("信息"), tr("工程"), tr("PROJECT_BACKUP_SAVED"),
         tr("上一版工程：%1").arg(Path(*written.value->backupPath)));
@@ -237,7 +263,8 @@ bool MainWindow::OpenEditorProjectPath(const std::filesystem::path& path) {
 
 void MainWindow::SaveEditorProject() {
     if (!CheckPendingTerrainCommit(tr("保存工程"))) return;
-    if (!project_->projectFilePath_.empty()) {
+    // 以前的版本能把工程存到恢复点那个文件上：那里不能再存，另外问一个位置
+    if (!project_->projectFilePath_.empty() && !UsedForRecovery(*project_, project_->projectFilePath_)) {
         (void)SaveEditorProjectToPath(project_->projectFilePath_);
         return;
     }
@@ -248,8 +275,13 @@ void MainWindow::SaveEditorProjectAs() {
     if (!CheckPendingTerrainCommit(tr("另存工程"))) return;
     const auto suggested = QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).filePath(
         "Audastra-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz") + ".forge");
-    const auto path = QFileDialog::getSaveFileName(this, tr("另存编辑工程"), suggested, tr("Audastra 工程 (*.forge)"));
-    if (!path.isEmpty()) SaveEditorProjectToPath(std::filesystem::path(path.toStdWString()));
+    for (;;) {
+        const auto path = QFileDialog::getSaveFileName(this, tr("另存编辑工程"), suggested, tr("Audastra 工程 (*.forge)"));
+        if (path.isEmpty()) return;
+        const std::filesystem::path target(path.toStdWString());
+        if (!UsedForRecovery(*project_, target)) { (void)SaveEditorProjectToPath(target); return; }
+        QMessageBox::warning(this, tr("另存编辑工程"), UsedForRecoveryText(target));
+    }
 }
 void MainWindow::OpenEditorProject() {
     const auto path = QFileDialog::getOpenFileName(this, tr("打开编辑工程"), {}, tr("Audastra 工程 (*.forge)"));
