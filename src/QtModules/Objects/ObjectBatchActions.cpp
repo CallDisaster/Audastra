@@ -57,7 +57,7 @@ std::vector<BatchField> CommonFields(LniObjectDocument& document,
                 ObjectModelsDetail::IsMultilineTextField(definition, model.EditorValueAt(row)) ||
                 !(model.flags(model.index(row, 3)) & Qt::ItemIsEditable)) continue;
             BatchField field{modification->key,
-                ObjectFieldCategory(definition) + QStringLiteral(" / ") + ObjectFieldLabel(definition, rawLabels),
+                ObjectModelsDetail::FieldTitle(ObjectFieldCategory(definition), ObjectFieldLabel(definition, rawLabels), modification->key),
                 U8(ValueToDisplayString(modification->value)), definition->valueType, {}};
             for (const auto& choice : definition->choices)
                 field.choices.emplace_back(U8(choice.displayName), U8(choice.value));
@@ -190,6 +190,7 @@ void ObjectModule::BatchEditObjects() {
         item->setData(Qt::UserRole, U8(record.key.rawcode));
         item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
         item->setCheckState(preselected.contains(U8(record.key.rawcode)) ? Qt::Checked : Qt::Unchecked);
+        if (item->checkState() == Qt::Checked && !objects->currentItem()) objects->setCurrentItem(item); // 打开时滚到第一个勾着的
     }
     layout->addWidget(objects, 1);
     auto* form = new QFormLayout;

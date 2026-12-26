@@ -147,11 +147,14 @@ private:
         QString reason;
         bool appearance = false; // 当前值来自外观文件
         bool stored = false;     // 普通物编里有这个字段的记录
+        bool unset = false;      // 原版和地图里都没有写值，列出来给作者填
     };
     [[nodiscard]] const War3Map::ObjectData::ObjectRecord* CurrentObject() const;
     // 字段写入的唯一出口：写普通物编；原来显示的是外观文件的值时，同时记下作者改过它。
     [[nodiscard]] bool StoreValue(War3Map::ObjectData::LniObjectDocument& next, const FieldRow& field, War3Map::ObjectData::Value value) const;
     void RebuildRows();
+    // 补上原版没有写值的字段；地图里改过、原版没有写的，恢复时回到没有填的样子。
+    void AppendUnsetRows(const War3Map::ObjectData::StandardObjectEntry& base);
     void CommitSnapshot(War3Map::ObjectData::LniObjectDocument next, const QString& label);
     [[nodiscard]] const FieldRow* RowAt(int row) const;
     [[nodiscard]] std::vector<std::size_t> LevelFamily(const FieldRow& field) const;

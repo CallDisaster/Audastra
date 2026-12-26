@@ -11,6 +11,7 @@ add_library(War3MapObjectData STATIC
     ObjectBatchEdit.cpp
     LevelAutofill.cpp
     LevelCount.cpp
+    UnsetFields.cpp
     ObjectTypes.cpp
     ObjectCategoryArt.cpp
     ObjectFieldSchema.cpp

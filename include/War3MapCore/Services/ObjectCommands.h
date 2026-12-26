@@ -80,6 +80,10 @@ struct ObjectCommandPlan {
     const ObjectData::LniObjectDocument& before, const ObjectData::LniObjectDocument& after);
 [[nodiscard]] Result<std::vector<ObjectFieldRow>> ReadObjectFields(
     const ObjectCommandContext& context, const std::string& id);
+// 这个对象用得上、可是原版和地图里都没有写值的字段（valueSource 为 "unset"），接在 ReadObjectFields 的结果后面用。
+// 单独一个入口：一个单位就有几十个，大多数用处只要有值的。
+[[nodiscard]] std::vector<ObjectFieldRow> UnsetObjectFields(const ObjectCommandContext& context, const std::string& id,
+    std::span<const ObjectFieldRow> fields);
 // 一个按钮位置现在的 X 和 Y。rows 是同一个对象的全部字段。
 [[nodiscard]] ObjectData::ButtonPosition ReadButton(std::span<const ObjectFieldRow> rows, ObjectData::ButtonKind kind);
 // 地图里游戏一要显示就会崩溃的按钮位置，按 id 排好；原版物体的都在格子里，不用查。

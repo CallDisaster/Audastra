@@ -1,9 +1,9 @@
 #include "War3MapCore/Services/ObjectCommands.h"
 #include "War3MapCore/ObjectData/LevelCount.h"
 #include "War3MapCore/ObjectData/SkinFieldOverlay.h"
+#include "War3MapCore/ObjectData/UnsetFields.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -55,27 +55,6 @@ std::vector<std::string> Components(std::string_view input) {
     result.push_back(std::move(token));
     return result;
 }
-template<class T> std::optional<T> Number(std::string_view text) {
-    T value{};
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) return {};
-    if constexpr (std::is_floating_point_v<T>) if (!std::isfinite(value)) return {};
-    return value;
-}
-std::optional<Value> SourceValue(const ObjectFieldDefinition& field, std::string_view text) {
-    if (!field.nativeValueType) return {};
-    switch (*field.nativeValueType) {
-    case NativeValueType::Int32:
-        if (const auto value = Number<std::int32_t>(text)) return Value{*value};
-        return {};
-    case NativeValueType::Real:
-    case NativeValueType::Unreal:
-        if (const auto value = Number<float>(text)) return Value{*value};
-        return {};
-    case NativeValueType::String: return Value{std::string(text)};
-    }
-    return {};
-}
 struct Chain {
     std::vector<const ObjectRecord*> records; // 当前对象到远父
     const StandardObjectEntry* base = nullptr;
@@ -103,6 +82,12 @@ Result<Chain> Inheritance(const ObjectCommandContext& context, const std::string
         return Result<Chain>::Success(std::move(result));
     }
     return Fail<Chain>("OBJECT_PARENT_BUDGET", "对象父链超过 128 层，未修改。");
+}
+void SortByAddress(std::vector<ObjectFieldRow>& rows) {
+    std::sort(rows.begin(), rows.end(), [](const ObjectFieldRow& a, const ObjectFieldRow& b) {
+        return std::tie(a.key.fieldId, a.key.level, a.key.dataIndex, a.key.variation) <
+            std::tie(b.key.fieldId, b.key.level, b.key.dataIndex, b.key.variation);
+    });
 }
 ObjectFieldMatch MatchModification(const ObjectCommandContext& context, const Chain& chain,
     const ModificationKey& key) {
@@ -376,7 +361,7 @@ Result<std::vector<ObjectFieldRow>> ReadObjectFields(const ObjectCommandContext&
                 text.clear();
                 for (const auto& component : components) { if (!text.empty()) text += ','; text += component; }
             }
-            auto value = SourceValue(*field.definition, text);
+            auto value = ParseSourceValue(*field.definition, text);
             if (!value) continue;
             const auto existing = find(field.modification);
             if (existing != rows.end()) {
@@ -427,15 +412,30 @@ Result<std::vector<ObjectFieldRow>> ReadObjectFields(const ObjectCommandContext&
             existing->appearance = true;
         }
     }
-    std::sort(rows.begin(), rows.end(), [](const ObjectFieldRow& a, const ObjectFieldRow& b) {
-        return std::tuple{a.key.fieldId, a.key.level, a.key.dataIndex, a.key.variation} <
-            std::tuple{b.key.fieldId, b.key.level, b.key.dataIndex, b.key.variation};
-    });
+    SortByAddress(rows);
     if (!chain.value->base->nativeOverridesSupported) for (auto& row : rows) {
         row.editable = false;
         row.reason = "基础对象使用地图或战役 SLK/profile；当前只支持读取，尚未支持此来源的原生覆盖写回。";
     }
     return Result<std::vector<ObjectFieldRow>>::Success(std::move(rows));
+}
+
+std::vector<ObjectFieldRow> UnsetObjectFields(const ObjectCommandContext& context, const std::string& id,
+    std::span<const ObjectFieldRow> fields) {
+    std::vector<ObjectFieldRow> unset;
+    const auto chain = Inheritance(context, id);
+    if (!chain.Succeeded()) return unset;
+    const auto& base = *chain.value->base;
+    const bool editable = base.nativeOverridesSupported && (!context.document || context.document->IsStructurallySafe());
+    std::vector<LevelFieldValue> known;
+    known.reserve(fields.size());
+    for (const auto& row : fields) if (row.definition && row.value) known.push_back({row.key, row.definition, *row.value});
+    for (auto& field : FindUnsetFields(*context.schema, id, base, known)) {
+        auto sourceKey = SourceKeyOf(*field.definition, field.key.level.value_or(0));
+        unset.push_back({std::move(field.key), std::move(sourceKey), field.definition, field.value, field.value, false, editable, "unset", {}});
+    }
+    SortByAddress(unset);
+    return unset;
 }
 
 ButtonPosition ReadButton(std::span<const ObjectFieldRow> rows, ButtonKind kind) {

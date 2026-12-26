@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cctype>
+#include <cmath>
 #include <limits>
 #include <map>
 #include <set>
@@ -161,7 +162,7 @@ std::optional<NativeValueType> StorageType(const ObjectFieldDefinition& field) {
     }
     // 这些是原版 metadata 的字符串/资源/对象引用编码类型，并非字段 ID 白名单。
     static const std::set<std::string> strings{"string", "char", "icon", "model", "texture", "pathingtexture", "doodadcategory",
-        "shadowtexture", "shadowimage", "soundlabel", "unitsound", "ubersplat", "lightningeffect", "orderstring",
+        "destructablecategory", "shadowtexture", "shadowimage", "soundlabel", "unitsound", "ubersplat", "lightningeffect", "orderstring",
         "abilcode", "unitcode", "upgradecode", "upgradeeffect"};
     if (strings.contains(type) || type.ends_with("list") || type.starts_with("pathinglist")) return NativeValueType::String;
     return std::nullopt;
@@ -225,6 +226,33 @@ std::vector<ObjectFieldSchemaSource> ObjectFieldSchema::DefaultSources() {
         {ObjectType::Ability, "Units/AbilityMetaData.slk"}, {ObjectType::Buff, "Units/AbilityBuffMetaData.slk"},
         {ObjectType::Upgrade, "Units/UpgradeMetaData.slk"}, {ObjectType::Doodad, "Doodads/DoodadMetaData.slk"},
         {ObjectType::Destructable, "Units/DestructableMetaData.slk"}};
+}
+
+std::vector<std::string> ObjectFieldSchema::InputFiles() {
+    const ObjectFieldSchemaOptions options;
+    auto files = options.stringFiles;
+    files.insert(files.end(), {options.worldEditDataFile, options.unitEditorDataFile, options.upgradeEffectFile});
+    for (const auto& source : DefaultSources()) files.push_back(source.metadataFile);
+    return files;
+}
+
+std::string SourceKeyOf(const ObjectFieldDefinition& field, std::uint32_t level) { return Address(field, level).sourceKey; }
+
+std::optional<Value> ParseSourceValue(const ObjectFieldDefinition& field, std::string_view text) {
+    if (!field.nativeValueType) return {};
+    const auto number = [text]<class T>(T value) -> std::optional<Value> {
+        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+        if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) return {};
+        if constexpr (std::is_floating_point_v<T>) if (!std::isfinite(value)) return {};
+        return Value{value};
+    };
+    switch (*field.nativeValueType) {
+    case NativeValueType::Int32: return number(std::int32_t{});
+    case NativeValueType::Real:
+    case NativeValueType::Unreal: return number(float{});
+    case NativeValueType::String: return Value{std::string(text)};
+    }
+    return {};
 }
 
 Result<ObjectFieldSchema> ObjectFieldSchema::Load(const Game::GameDataSource& source, const ObjectFieldSchemaOptions& options) {
@@ -320,6 +348,11 @@ Result<ObjectFieldSchema> ObjectFieldSchema::Load(const FileReader& reader, cons
         }
     }
     if (schema.definitions_.empty()) return Result<ObjectFieldSchema>::Failure("Object.Schema", "schema-empty", "未读取到物体字段定义。");
+    if (seenTypes[static_cast<unsigned>(ObjectType::Upgrade)])
+        if (const auto bytes = read(options.upgradeEffectFile, false))
+            if (const auto effects = Slk(Text(*bytes)); effects.Succeeded())
+                for (const auto& [id, effect] : *effects.value)
+                    schema.upgradeEffects_.emplace(Get(effect, "effectid"), War3Map::Text::LowerAscii(Get(effect, "datatype")));
     auto result = Result<ObjectFieldSchema>::Success(std::move(schema));
     result.diagnostics = std::move(diagnostics);
     return result;
@@ -351,6 +384,9 @@ ObjectFieldContext FieldContextOf(const ObjectKey& object, const StandardObjectE
 const ObjectFieldDefinition* ObjectFieldSchema::FindNative(ObjectType type, std::string_view fieldId) const {
     const auto found = nativeIndex_.find(Index(type, fieldId));
     return found == nativeIndex_.end() ? nullptr : &definitions_[found->second];
+}
+bool ObjectFieldSchema::UpgradeEffectUses(std::string_view effect, std::string_view item) const {
+    return upgradeEffects_.contains(std::pair{std::string(effect), War3Map::Text::LowerAscii(item)});
 }
 bool ObjectFieldSchema::AppliesTo(const ObjectFieldDefinition& field, const ObjectFieldContext& context) const {
     auto matches = [&](const auto& ids) { return std::find(ids.begin(), ids.end(), context.rawcode) != ids.end()

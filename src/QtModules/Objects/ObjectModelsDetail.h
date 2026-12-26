@@ -51,10 +51,22 @@ inline QString IndexText(const ModificationKey& key) {
     if (key.dataIndex && *key.dataIndex > 0) {
         parts.append(QObject::tr("数据 %1").arg(*key.dataIndex));
     }
-    if (key.variation) {
+    if (key.variation && *key.variation > 0) {
         parts.append(QObject::tr("变化 %1").arg(*key.variation));
     }
     return parts.isEmpty() ? QStringLiteral("—") : parts.join(QStringLiteral(" · "));
+}
+
+// 接在字段名后面，写明是第几级、第几种变化。数据字段各有各的名字，不用再写序号。
+inline QString LevelSuffix(const ModificationKey& key) {
+    if (key.level && *key.level > 0) return QObject::tr(" · 等级 %1").arg(*key.level);
+    if (key.variation && *key.variation > 0) return QObject::tr(" · 变化 %1").arg(*key.variation);
+    return {};
+}
+
+// 字段在表里的叫法：地图物体、原版物体和批量修改用同一种。
+inline QString FieldTitle(const QString& category, const QString& label, const ModificationKey& key) {
+    return category + QStringLiteral(" — ") + label + LevelSuffix(key);
 }
 
 inline std::optional<Value> ConvertEditedValue(const Value& current, const QVariant& input) {

@@ -2,8 +2,11 @@
 #include "ObjectModelsDetail.h"
 #include "Icons/SvgIcons.h"
 #include "War3MapCore/ObjectData/LevelCount.h"
+#include "War3MapCore/ObjectData/UnsetFields.h"
 
 #include <exception>
+#include <numeric>
+#include <tuple>
 #include <utility>
 
 using namespace War3Map::ObjectData;
@@ -211,6 +214,7 @@ void ObjectFieldModel::RebuildRows() {
             existing->editable = existing->editable && skin.editable;
             if (!skin.editable && existing->reason.isEmpty()) existing->reason = skin.reason;
         }
+        if (base && schema_) AppendUnsetRows(*base);
         if (base && !base->nativeOverridesSupported) {
             for (auto& row : rows_) {
                 row.editable = false;
@@ -239,11 +243,23 @@ void ObjectFieldModel::RebuildRows() {
         }
         // 显示顺序与修改先后无关：已修改和默认字段一起按分类、名称排序，按钮位置 X/Y 这类成对字段始终相邻。
         // 只排列显示行；地图文件里的修改次序不变（写回按字段地址定位）。
-        std::stable_sort(rows_.begin(), rows_.end(), [](const FieldRow& left, const FieldRow& right) {
-            const QString a = ObjectFieldCategory(left.definition) + ObjectFieldLabel(left.definition) + IndexText(left.canonicalKey);
-            const QString b = ObjectFieldCategory(right.definition) + ObjectFieldLabel(right.definition) + IndexText(right.canonicalKey);
-            return a < b;
+        std::vector<QString> titles;
+        titles.reserve(rows_.size());
+        for (const auto& row : rows_) titles.push_back(ObjectFieldCategory(row.definition) + ObjectFieldLabel(row.definition));
+        // 叫法一样的按字段、等级排；没有字段资料的认不出是什么，照地图里的次序。
+        const auto place = [this](std::size_t row) {
+            const auto& key = rows_[row].canonicalKey;
+            return std::tuple(rows_[row].definition ? std::string_view(key.fieldId) : std::string_view{}, key.level, key.dataIndex, key.variation);
+        };
+        std::vector<std::size_t> order(rows_.size());
+        std::iota(order.begin(), order.end(), std::size_t{0});
+        std::stable_sort(order.begin(), order.end(), [&](std::size_t left, std::size_t right) {
+            return titles[left] != titles[right] ? titles[left] < titles[right] : place(left) < place(right);
         });
+        std::vector<FieldRow> sorted;
+        sorted.reserve(rows_.size());
+        for (const auto position : order) sorted.push_back(std::move(rows_[position]));
+        rows_ = std::move(sorted);
         // 技能只显示不超过“等级”的各级；调低后高等级的修改仍留在地图里，调回时恢复。
         for (const auto& row : rows_)
             if (row.definition && IsLevelCountField(*row.definition)) { levelCount_ = LevelCountValue(row.effective.value); break; }
@@ -262,6 +278,31 @@ void ObjectFieldModel::RebuildRows() {
         }
     }
     endResetModel();
+}
+
+void ObjectFieldModel::AppendUnsetRows(const StandardObjectEntry& base) {
+    const QString source = tr("基础对象 %1（没有填）").arg(ToQString(base.key.rawcode));
+    std::vector<LevelFieldValue> known;
+    known.reserve(rows_.size());
+    for (auto& row : rows_) {
+        if (!row.definition) continue;
+        known.push_back({row.canonicalKey, row.definition, row.effective.value});
+        if (row.baseline || !row.editable) continue;
+        row.baseline = UnsetValue(base, *row.definition, row.canonicalKey.level.value_or(0));
+        row.baselineSource = source;
+    }
+    for (auto& field : FindUnsetFields(*schema_, object_->rawcode, base, known)) {
+        FieldRow row;
+        row.canonicalKey = row.effective.key = std::move(field.key);
+        row.effective.sourceKey = SourceKeyOf(*field.definition, row.canonicalKey.level.value_or(0));
+        row.effective.value = std::move(field.value);
+        row.definition = field.definition;
+        row.baseline = row.effective.value;
+        row.valueSource = row.baselineSource = source;
+        row.editable = document_->IsStructurallySafe();
+        row.unset = true;
+        rows_.push_back(std::move(row));
+    }
 }
 
 const ObjectFieldModel::FieldRow* ObjectFieldModel::RowAt(int row) const {
@@ -375,8 +416,8 @@ QVariant ObjectFieldModel::data(const QModelIndex& index, int role) const {
     if (role != Qt::DisplayRole && role != Qt::EditRole) return {};
     switch (index.column()) {
     case 0:
-        return showRawFields_ ? raw : ObjectFieldCategory(field->definition) + QStringLiteral(" — ") + label
-            + (IndexText(field->canonicalKey) == QStringLiteral("—") ? QString{} : QStringLiteral(" · ") + IndexText(field->canonicalKey));
+        return showRawFields_ ? raw + LevelSuffix(field->canonicalKey)
+            : FieldTitle(ObjectFieldCategory(field->definition), label, field->canonicalKey);
     case 1: return IndexText(field->canonicalKey);
     case 2: {
         const auto value = field->baseline ? ToQString(ValueToDisplayString(*field->baseline)) : ToQString(field->effective.originalValueToken);
@@ -597,15 +638,15 @@ QString ObjectFieldModel::WriteValue(int row, const QVariant& input, FieldRange 
     const QString failed = tr("字段未写入；当前值或字段结构无法安全编辑。");
     LniObjectDocument next = *document_;
     if (!StoreValue(next, *field, *converted)) return failed;
-    // 提高技能等级数：新等级沿用上一级的值一起写入，同一步撤销（游戏不会替缺数据的等级补值）。
+    // 提高技能等级数：新等级沿用上一级的值一起写入，同一步撤销。
     if (field->definition && IsLevelCountField(*field->definition)) {
         const auto before = LevelCountValue(field->effective.value);
         const auto after = LevelCountValue(*converted);
         if (before && after && *after > *before) {
             std::vector<LevelFieldValue> known;
-            for (const auto& row : rows_)
-                if (row.definition && IsPerLevelField(*row.definition, row.canonicalKey))
-                    known.push_back({row.canonicalKey, row.definition, row.effective.value});
+            for (const auto& other : rows_)
+                if (other.definition && !other.unset && IsPerLevelField(*other.definition, other.canonicalKey))
+                    known.push_back({other.canonicalKey, other.definition, other.effective.value});
             for (const auto& fill : FillAddedLevels(known, *before, *after))
                 if (!next.SetModification(*object_, fill.key, fill.value).Succeeded()) return failed;
         }

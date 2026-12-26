@@ -61,9 +61,7 @@ Result<ObjectCommandSources> CaptureObjectCommandSources(const ObjectCatalogSour
     const auto inputNames = ObjectCommandSourceNames();
     if (!inputNames.Succeeded()) return {{}, inputNames.diagnostics};
     auto names = *inputNames.value;
-    auto metadata = ObjectFieldSchema::DefaultSources();
-    std::vector<std::string> gameOnly{"UI/WorldEditStrings.txt", "UI/WorldEditGameStrings.txt", "UI/WorldEditData.txt", "UI/UnitEditorData.txt"};
-    for (const auto& source : metadata) gameOnly.push_back(source.metadataFile);
+    const auto gameOnly = ObjectFieldSchema::InputFiles();
     auto configured = input; configured.gameOnlyNames = gameOnly;
     auto captured = CaptureObjectCatalogSources(configured, names);
     if (!captured.Succeeded()) return {{}, captured.diagnostics};
@@ -88,8 +86,7 @@ Result<ObjectCommandSources> CaptureObjectCommandSources(const ObjectCatalogSour
 
 Result<std::vector<std::string>> ObjectCommandSourceNames() {
     auto names = ObjectData::EffectiveObjectCatalog::InputNames(); if (!names.Succeeded()) return names;
-    for (const auto& metadata : ObjectData::ObjectFieldSchema::DefaultSources()) names.value->push_back(metadata.metadataFile);
-    for (const auto& name : {"UI/WorldEditStrings.txt", "UI/WorldEditGameStrings.txt", "UI/WorldEditData.txt", "UI/UnitEditorData.txt"}) names.value->emplace_back(name);
+    for (auto& name : ObjectData::ObjectFieldSchema::InputFiles()) names.value->push_back(std::move(name));
     for (unsigned i = 0; i < 7; ++i) names.value->emplace_back(ObjectData::NativeFileName(static_cast<ObjectData::ObjectType>(i)));
     std::map<std::string, std::string> unique;
     for (const auto& name : *names.value) {

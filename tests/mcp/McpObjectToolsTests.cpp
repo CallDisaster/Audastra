@@ -147,6 +147,29 @@ void CompactTextTools() {
     Require(Code(f.Invoke("objects_apply_text", request)) == "OBJECT_TEXT_INVALID", "syntax error code");
     Require(f.commits == 1 && f.objects.documents[0]->DocumentFingerprint() == fingerprint, "rejected text changes nothing");
 }
+// 没有写值的字段默认不列；要了、或者点了名才有，读到的地址直接能写。
+void FieldsWithoutAValue() {
+    Fixture f;
+    auto request = f.Request(ObjectType::Unit); request.insert("id", "u001");
+    const auto read = [&](const char* field) {
+        for (const auto& row : f.Invoke("objects_get", request).value("fields").toArray())
+            if (row.toObject().value("field") == field) return row.toObject();
+        return QJsonObject{};
+    };
+    Require(read("ubpy").isEmpty() && !read("uhpm").isEmpty(), "only fields with a value by default");
+    request.insert("include_unset", true);
+    Require(!read("ubpx").isEmpty() && !read("uhpm").isEmpty(), "everything the object can use");
+    Require(f.Invoke("objects_text", request).value("text").toString().contains("(ubpy) = 0"), "the text form too");
+    request.insert("include_unset", "yes");
+    Require(!f.Invoke("objects_get", request).value("ok").toBool(), "the switch is a boolean");
+    request.remove("include_unset"); request.insert("fields", QJsonArray{"ubpy"});
+    const auto row = read("ubpy");
+    Require(row.value("value_source") == "unset" && row.value("value").toInt(-1) == 0 && row.value("editable").toBool(), "a field asked for by name");
+    Require(f.Invoke("objects_text", request).value("text").toString().contains("(ubpy) = 0"), "a named field is answered in the text form");
+    request = f.Request(ObjectType::Unit, true); request.insert("id", "u001");
+    request.insert("changes", QJsonArray{QJsonObject{{"field", row.value("field")}, {"value", 2}}});
+    Require(f.Invoke("objects_set_fields", request).value("ok").toBool() && f.commits == 1, "its address can be written");
+}
 // 范围以外的数值要明确说明才写；填负数会出问题的字段事先写着后果，写完再提醒一次。
 void NumbersBeyondTheRange() {
     Fixture f;
@@ -297,7 +320,7 @@ void QueriedScalarAddressesRemainWritable() {
 }
 }
 int main() {
-    try { SevenKindsAndSharedSchemas(); SetOptionsRevisionAndAtomicity(); CompactTextTools(); NumbersBeyondTheRange(); ButtonsAreHiddenByBothFields(); TextKeepsItsColourCodes(); PolicyAndDeletionCoverage(); QueriedScalarAddressesRemainWritable();
+    try { SevenKindsAndSharedSchemas(); SetOptionsRevisionAndAtomicity(); CompactTextTools(); FieldsWithoutAValue(); NumbersBeyondTheRange(); ButtonsAreHiddenByBothFields(); TextKeepsItsColourCodes(); PolicyAndDeletionCoverage(); QueriedScalarAddressesRemainWritable();
         std::cout << "McpObjectTools tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "McpObjectTools test failure: " << error.what() << '\n'; return 1; }
 }

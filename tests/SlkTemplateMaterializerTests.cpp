@@ -48,7 +48,7 @@ std::string Table(const std::vector<Row>& rows) {
 ObjectFieldSchema Schema(std::string_view abilityScope = {}, std::size_t extraRepeatFields = 0) {
     std::map<std::string, std::string> files;
     ObjectFieldSchemaOptions options;
-    options.stringFiles.clear(); options.worldEditDataFile.clear(); options.unitEditorDataFile.clear();
+    options.stringFiles.clear(); options.worldEditDataFile.clear(); options.unitEditorDataFile.clear(); options.upgradeEffectFile.clear();
     for (std::size_t i = 0; i < 7; ++i) {
         std::vector<Row> rows{
             {{"ID", "Name"}, {"field", "Name"}, {"slk", "Profile"}, {"type", "string"}, {"index", "0"}},

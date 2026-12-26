@@ -67,6 +67,7 @@ void Synthetic() {
     files["doodad.slk"] = Table({
         {{"ID", "dvr1"}, {"field", "vertR"}, {"slk", "DoodadData"}, {"type", "int"}, {"repeat", "10"}},
         {{"ID", "dcat"}, {"field", "category"}, {"slk", "DoodadData"}, {"type", "doodadCategory"}, {"repeat", "0"}, {"index", "0"}}});
+    files["destructable.slk"] = Table({{{"ID", "bcat"}, {"field", "category"}, {"slk", "DestructableData"}, {"type", "destructableCategory"}, {"index", "0"}}});
     files["strings.txt"] = "\xEF\xBB\xBF[WorldEditStrings]\nWESTRING_TEST_HP=&测试生命上限 (&H)\nWESTRING_TEST_STATS=测试状态（&S）\nWESTRING_TEST_RACE=&测试&&种族\n";
     files["world.txt"] = "[ObjectEditorCategories]\nstats=WESTRING_TEST_STATS\n";
     files["editor.txt"] = "[unitRace]\n00=synthetic,WESTRING_TEST_RACE\n00_Alt=synth,test\nNumValues=1\n";
@@ -76,7 +77,8 @@ void Synthetic() {
             : Result<std::vector<std::byte>>::Success(Bytes(found->second));
     };
     ObjectFieldSchemaOptions options;
-    options.sources = {{ObjectType::Unit, "unit.slk"}, {ObjectType::Item, "unit.slk"}, {ObjectType::Ability, "ability.slk"}, {ObjectType::Upgrade, "upgrade.slk"}, {ObjectType::Doodad, "doodad.slk"}};
+    options.sources = {{ObjectType::Unit, "unit.slk"}, {ObjectType::Item, "unit.slk"}, {ObjectType::Ability, "ability.slk"}, {ObjectType::Upgrade, "upgrade.slk"}, {ObjectType::Doodad, "doodad.slk"},
+        {ObjectType::Destructable, "destructable.slk"}};
     options.stringFiles = {"strings.txt"}; options.worldEditDataFile = "world.txt"; options.unitEditorDataFile = "editor.txt";
     auto parsed = ObjectFieldSchema::Load(reader, options);
     Check(parsed.Succeeded(), "synthetic schema load");
@@ -111,6 +113,9 @@ void Synthetic() {
     const auto categoryNative = schema.MatchNativeField(ObjectType::Doodad, doodadCategory.modification);
     Check(categoryNative.safeToEdit && categoryNative.definition == doodadCategory.definition && categoryNative.sourceKey == "category",
         "category scalar source/native address remains identical");
+    const auto treeCategory = schema.MatchSourceField(ObjectType::Destructable, "category");
+    Check(treeCategory.definition && treeCategory.modification.fieldId == "bcat" && treeCategory.safeToEdit
+        && treeCategory.definition->nativeValueType == NativeValueType::String, "destructable category is a string as well");
     const auto list = schema.FindNative(ObjectType::Unit, "uabi");
     Check(list && list->isList && list->referenceTypes == std::vector{ObjectType::Ability}, "ability list reference metadata");
     const auto race = schema.FindNative(ObjectType::Unit, "urac");

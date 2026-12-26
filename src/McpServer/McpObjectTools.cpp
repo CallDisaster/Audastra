@@ -161,6 +161,17 @@ bool FieldSelected(const QJsonArray& filter, const ObjectFieldRow& row) {
             field.toString().compare(QString::fromStdString(row.sourceKey), Qt::CaseInsensitive) == 0;
     });
 }
+// 选中的字段。没有写值的字段默认不列，一个单位就有几十个；点了名、或者说了要列时接在后面。
+std::vector<ObjectFieldRow> SelectFields(const ObjectCommandContext& context, const std::string& id,
+    const std::vector<ObjectFieldRow>& fields, const QJsonArray& filter, bool includeUnset) {
+    std::vector<ObjectFieldRow> selected;
+    const auto take = [&](const std::vector<ObjectFieldRow>& rows) {
+        for (const auto& row : rows) if (FieldSelected(filter, row)) selected.push_back(row);
+    };
+    take(fields);
+    if (includeUnset || !filter.isEmpty()) take(UnsetObjectFields(context, id, fields));
+    return selected;
+}
 QJsonObject AuditJson(const ObjectDeletionAssessment& assessment) {
     QJsonArray reasons, definite, possible, coverage;
     for (const auto& row : assessment.reasons) {
@@ -311,6 +322,9 @@ std::vector<ToolDefinition> ObjectToolDefinitions() {
         list, {"kind"}, ToolPermission::Query);
     auto get = properties; get.insert("id", Id());
     get.insert("fields", QJsonObject{{"type", "array"}, {"maxItems", 128}, {"items", String()}});
+    const auto unset = QJsonObject{{"type", "boolean"}, {"default", false},
+        {"description", "原版和地图里都没有写值的字段也列出来，像步兵的投射物图像；objects_get 里它们的 value_source 是 unset。fields 点了名的不用带"}};
+    get.insert("include_unset", unset);
     add("objects_get", "读取对象当前值、继承默认值、中文字段名、原始键、类型和覆盖状态。fields可筛选原生四字节键或LNI键，字段结果有界分页。"
         "值是字符串表引用（TRIGSTR_）时，display_value 是原文，颜色代码和换行都照原样。",
         get, {"kind", "id"}, ToolPermission::Query);
@@ -336,7 +350,8 @@ std::vector<ToolDefinition> ObjectToolDefinitions() {
     auto text = properties; text.remove("page"); text.remove("expected_revision"); text.remove("project_identity");
     text.insert("id", Id()); text.insert("all", QJsonObject{{"type", "boolean"}, {"default", false}});
     text.insert("fields", QJsonObject{{"type", "array"}, {"maxItems", 128}, {"items", String()}});
-    add("objects_text", "把对象字段读成紧凑文本，一行一个：显示名 (字段[:等级[:变体]]) = 值  // 引用对象名。默认只列已覆盖的字段，all=true 列全部；fields 可筛选。改几行后交给 objects_apply_text。",
+    text.insert("include_unset", unset);
+    add("objects_text", "把对象字段读成紧凑文本，一行一个：显示名 (字段[:等级[:变体]]) = 值  // 引用对象名。默认只列已覆盖的字段，all=true 列全部有值的；fields 点了名的都列。改几行后交给 objects_apply_text。",
         text, {"kind", "id"}, ToolPermission::Query);
     auto applyText = properties; applyText.remove("page"); applyText.insert("id", Id());
     applyText.insert("text", QJsonObject{{"type", "string"}, {"minLength", 1}, {"maxLength", 262144}});
@@ -418,8 +433,8 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
         const auto filter = arguments.value("fields").toArray();
         if (const auto invalid = FieldFilterError(filter)) return *invalid;
         QJsonArray items; qint64 total = 0;
-        for (const auto& row : *fields.value) {
-            if (!FieldSelected(filter, row)) continue;
+        for (const auto& row : SelectFields(*context.value, arguments.value("id").toString().toStdString(), *fields.value, filter,
+                arguments.value("include_unset").toBool())) {
             if (total >= page.value->offset && items.size() < page.value->limit) {
                 auto item = FieldJson(row);
                 if (row.value) {
@@ -446,8 +461,7 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
         if (!fields.Succeeded()) return Failure(fields);
         const auto filter = arguments.value("fields").toArray();
         if (const auto invalid = FieldFilterError(filter)) return *invalid;
-        std::vector<ObjectFieldRow> rows;
-        for (const auto& row : *fields.value) if (FieldSelected(filter, row)) rows.push_back(row);
+        const auto rows = SelectFields(*context.value, id, *fields.value, filter, arguments.value("include_unset").toBool());
         // 行尾注释：引用字段写出对象名；字符串表引用写出原文（带颜色代码和换行，可以直接拿来改）。
         std::map<ObjectType, std::map<std::string, std::string>> objectNames;
         const auto names = FormattedStrings(*context.value);
@@ -474,7 +488,8 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
             const auto resolved = ResolveName(names, raw);
             return resolved.state == NameResolutionState::Resolved && resolved.displayName != raw ? QuotedFieldText(resolved.displayName) : std::string{};
         };
-        ObjectFieldTextOptions options; options.all = arguments.value("all").toBool(false);
+        ObjectFieldTextOptions options;
+        options.all = arguments.value("all").toBool() || arguments.value("include_unset").toBool() || !filter.isEmpty();
         auto rendered = RenderObjectFieldText(rows, options, namer);
         if (!rendered.Succeeded()) return Failure(rendered);
         return finish({{"ok", true}, {"id", arguments.value("id")}, {"text", QString::fromStdString(*rendered.value)},

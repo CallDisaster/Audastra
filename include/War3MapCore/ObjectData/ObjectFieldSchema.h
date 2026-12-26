@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <array>
+#include <set>
 #include <unordered_map>
 
 namespace War3Map::Game {
@@ -92,8 +93,14 @@ struct ObjectFieldSchemaOptions {
     const Game::WorldEditStrings* strings = nullptr;
     std::string worldEditDataFile = "UI/WorldEditData.txt";
     std::string unitEditorDataFile = "UI/UnitEditorData.txt";
+    std::string upgradeEffectFile = "Units/UpgradeEffectMetaData.slk"; // 只在读科技的字段时用
     std::size_t maximumFileBytes = 32 * 1024 * 1024;
 };
+
+// 字段在原版数据里的键（小写），按等级重复的带着等级：cost4、dataa4、requires1。
+[[nodiscard]] std::string SourceKeyOf(const ObjectFieldDefinition& field, std::uint32_t level);
+// 原版数据表和说明文件里的文字按字段类型换成值；写的不是这种类型时为空。
+[[nodiscard]] std::optional<Value> ParseSourceValue(const ObjectFieldDefinition& field, std::string_view text);
 
 class ObjectFieldSchema {
 public:
@@ -103,10 +110,14 @@ public:
     [[nodiscard]] static Result<ObjectFieldSchema> Load(
         const FileReader& reader, const ObjectFieldSchemaOptions& options = {});
     [[nodiscard]] static std::vector<ObjectFieldSchemaSource> DefaultSources();
+    // 按默认来源读取时用到的全部游戏文件；要先把来源固定下来再读的地方照这个准备。
+    [[nodiscard]] static std::vector<std::string> InputFiles();
     [[nodiscard]] std::span<const ObjectFieldDefinition> Definitions() const noexcept { return definitions_; }
     [[nodiscard]] bool MetadataComplete(ObjectType type) const noexcept { return metadataComplete_[static_cast<unsigned>(type)]; }
     [[nodiscard]] const ObjectFieldDefinition* FindNative(ObjectType type, std::string_view fieldId) const;
     [[nodiscard]] bool AppliesTo(const ObjectFieldDefinition& definition, const ObjectFieldContext& context) const;
+    // 科技的这种效果用不用这一项（Base 基础值、Mod 增量、Code 代码）。游戏的效果表里没有它时都不用。
+    [[nodiscard]] bool UpgradeEffectUses(std::string_view effect, std::string_view item) const;
 
     // 保留歧义：没有唯一、可确定地址的匹配时 definition=nullptr 或 safeToEdit=false。
     // sourceIndex 用于 Buttonpos 等分量以及 profile 的等级序列；调用方负责 CSV 保真写回。
@@ -119,6 +130,7 @@ private:
     std::vector<ObjectFieldDefinition> definitions_;
     std::unordered_map<std::string, std::size_t> nativeIndex_;
     std::array<bool, 7> metadataComplete_{};
+    std::set<std::pair<std::string, std::string>> upgradeEffects_; // 效果编号 + 用到的项（小写）
 };
 
 } // namespace War3Map::ObjectData

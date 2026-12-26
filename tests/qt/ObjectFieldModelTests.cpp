@@ -148,6 +148,7 @@ private slots:
     void FieldValuesCopyAndPasteBetweenSameTypes();
     void PairedFieldsStayAdjacentRegardlessOfEditOrder();
     void LevelCountHidesAndCarriesLevels();
+    void FieldsTheOriginalLeavesOutCanBeFilledIn();
     void AppearanceFileValuesAreShownEditedAndRestored();
 };
 
@@ -750,6 +751,12 @@ void ObjectFieldModelTests::LevelAndDataAddressesRemainDistinct() {
     QVERIFY(Serialize(*document).find("Hbz1[2,1] = 125.25") != std::string::npos);
     QCOMPARE(model.index(FindRow(model, "atp1", 1), 3).data().toString(), QStringLiteral("第一等级,含逗号"));
     QCOMPARE(model.index(FindRow(model, "atp1", 2), 3).data().toString(), QStringLiteral("第二等级"));
+    // 名称后面写着是第几级；显示原始字段时也写，不然几行一模一样。
+    const auto name = [&] { return model.index(FindRow(model, "Hbz1", 2), 0).data().toString(); };
+    QVERIFY2(name().endsWith(QStringLiteral(" · 等级 2")), qPrintable(name()));
+    model.SetShowRawFields(true);
+    QCOMPARE(name(), QStringLiteral("Hbz1 · 等级 2"));
+    model.SetShowRawFields(false);
     QVERIFY(model.ResetField(FindRow(model, "Hbz1", 1)));
     QVERIFY(Serialize(*document).find("ZZZZ[2,9]=\"keep\"") != std::string::npos);
     undo.undo();
@@ -1113,6 +1120,49 @@ void ObjectFieldModelTests::LevelCountHidesAndCarriesLevels() {
     undo.undo();
     QVERIFY(FindRow(model, "Hbz1", 2) >= 0);
     QCOMPARE(Serialize(*document), original);
+    undo.clear();
+}
+
+// 原版没有写值的字段也在表里，数字是 0，文字是空的；填了才写进地图。
+void ObjectFieldModelTests::FieldsTheOriginalLeavesOutCanBeFilledIn() {
+    Fixture fixture;
+    QVERIFY(fixture.valid);
+    auto document = Parse(ObjectType::Ability, "[A000]\n_parent=\"AHbz\"\nalev=12\n");
+    QVERIFY(document);
+    const ObjectKey object{ObjectType::Ability, "A000"};
+    ObjectFieldModel model;
+    QUndoStack undo;
+    model.SetUndoStack(&undo);
+    model.SetContext(&fixture.catalog, &fixture.schema);
+    model.SetDocument(document.get(), &object);
+    const auto original = Serialize(*document);
+    const auto text = [&](const std::string& id, std::optional<std::uint32_t> level = {}) {
+        return model.index(FindRow(model, id, level), 3).data().toString();
+    };
+    QCOMPARE(text("abpx"), QStringLiteral("0"));
+    QCOMPARE(text("abpy"), QStringLiteral("0"));
+    QVERIFY(!model.CanReset(FindRow(model, "abpy")));
+    QCOMPARE(text("acdn", 2), QStringLiteral("6"));
+    QCOMPARE(text("acdn", 12), QStringLiteral("0"));
+    QCOMPARE(text("atp1", 12), QString{});
+    // 等级按数字排，第 10 级接在第 9 级后面。
+    for (std::uint32_t level = 2; level <= 12; ++level) QCOMPARE(FindRow(model, "acdn", level), FindRow(model, "acdn", 1) + static_cast<int>(level) - 1);
+
+    QVERIFY(model.setData(model.index(FindRow(model, "abpy"), 3), QStringLiteral("1"), Qt::EditRole));
+    QCOMPARE(text("abpy"), QStringLiteral("1"));
+    QCOMPARE(document->FindObject(object)->modifications.size(), std::size_t{2});
+    QVERIFY(model.ResetField(FindRow(model, "abpy")));
+    QCOMPARE(text("abpy"), QStringLiteral("0"));
+    QCOMPARE(document->FindObject(object)->modifications.size(), std::size_t{1});
+    undo.undo();
+    undo.undo();
+    QCOMPARE(Serialize(*document), original);
+
+    // 提高等级数时，新等级沿用有值的那一级；没有填的还是不写。
+    QVERIFY(model.setData(model.index(FindRow(model, "alev"), 3), 13, Qt::EditRole));
+    QCOMPARE(text("acdn", 13), QStringLiteral("6"));
+    QCOMPARE(text("acdn", 12), QStringLiteral("0"));
+    QCOMPARE(document->FindObject(object)->modifications.size(), std::size_t{5});
     undo.clear();
 }
 

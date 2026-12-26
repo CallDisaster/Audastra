@@ -31,7 +31,7 @@ description: 通过 Audastra/War3MapEditor64 的 MCP 查询、编辑并保存 Wa
 | 工具 | 用途与边界 |
 |---|---|
 | `objects_list` | 读取标准、地图覆盖和自定义对象，返回名称、来源、父对象、稳定 id、当前身份及修订；`scope` 为 `standard/custom/all`，`page` 为 `{offset,limit}`，limit 上限 128 |
-| `objects_get` | 读取真实字段键、中文显示名、类型、当前值、继承默认值和覆盖状态；可用 `fields` 筛选，字段结果同样分页 |
+| `objects_get` | 读取真实字段键、中文显示名、类型、当前值、继承默认值和覆盖状态；可用 `fields` 筛选，字段结果同样分页。原版和地图里都没有写值的字段（如步兵的投射物图像）默认不列，点名 `fields` 或带 `include_unset=true` 才有，照样能写 |
 | `objects_field_options` | 查询字段的真实枚举或存在的引用对象；适用对象受限时提供 `id`，有序列表选项仅表示单个条目 |
 | `objects_set_fields` | 将 `changes[{field,level?,variation?,value}]` 作为一批发布到共享事务/撤销栈；布尔用 true/false，列表用有序字符串数组，不能传逗号文字；原生重复字段等级从 1 开始，适用类别由元数据决定 |
 | `objects_create` | 复制 `base_id` 的已有标准或自定义对象；`new_id` 可省略并由命令层分配，名称通过真实名称字段修改；不自动保存 |

@@ -995,6 +995,7 @@
 | `expected_revision` | string | 否 |  |
 | `fields` | array（string） | 否 |  |
 | `id` | string | 是 |  |
+| `include_unset` | boolean | 否 | 原版和地图里都没有写值的字段也列出来，像步兵的投射物图像；objects_get 里它们的 value_source 是 unset。fields 点了名的不用带 |
 | `kind` | string：`"unit"`、`"item"`、`"ability"`、`"buff"`、`"destructable"`、`"doodad"`、`"upgrade"` | 是 |  |
 | `page` | object | 否 |  |
 | `page.limit` | integer | 否 |  |
@@ -1033,13 +1034,14 @@
 
 #### `objects_text`（map.read）
 
-把对象字段读成紧凑文本，一行一个：显示名 (字段[:等级[:变体]]) = 值  // 引用对象名。默认只列已覆盖的字段，all=true 列全部；fields 可筛选。改几行后交给 objects_apply_text。
+把对象字段读成紧凑文本，一行一个：显示名 (字段[:等级[:变体]]) = 值  // 引用对象名。默认只列已覆盖的字段，all=true 列全部有值的；fields 点了名的都列。改几行后交给 objects_apply_text。
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `all` | boolean | 否 |  |
 | `fields` | array（string） | 否 |  |
 | `id` | string | 是 |  |
+| `include_unset` | boolean | 否 | 原版和地图里都没有写值的字段也列出来，像步兵的投射物图像；objects_get 里它们的 value_source 是 unset。fields 点了名的不用带 |
 | `kind` | string：`"unit"`、`"item"`、`"ability"`、`"buff"`、`"destructable"`、`"doodad"`、`"upgrade"` | 是 |  |
 
 #### `project_search`（map.read）

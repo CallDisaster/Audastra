@@ -227,6 +227,26 @@ void ButtonPositionsAreJudgedInPairs() {
     Require(position.x == 0 && position.y == -11 && position.Where() == ButtonPosition::Place::Hidden, "the other pair is left alone");
 }
 // 字段表的上下限平时照常检查；作者明确要范围以外的值时放开到正负 10 亿，填负数会出问题的字段说明后果。
+// 原版和地图里都没有写值的字段：另外要才给，要到了就能写，写过的不再算。
+void FieldsWithoutAValue() {
+    ObjectCommandsFixture fixture;
+    auto context = fixture.Context(ObjectType::Unit);
+    const auto fields = ReadObjectFields(context, "u001");
+    Require(fields.Succeeded() && std::none_of(fields.value->begin(), fields.value->end(), [](const auto& row) { return row.sourceKey == "buttonpos"; }),
+        "reading an object lists what has a value");
+    const auto unset = UnsetObjectFields(context, "u001", *fields.value);
+    Require(unset.size() == 2 && unset[0].key.fieldId == "ubpx" && unset[1].key.fieldId == "ubpy", "both halves of the button position are left out");
+    Require(unset[1].editable && !unset[1].overridden && unset[1].valueSource == "unset" && unset[1].sourceKey == "buttonpos"
+        && unset[1].value == Value{std::int32_t{0}}, "the game takes zero for them");
+    const std::vector change{ObjectFieldChange{"ubpy", {}, {}, std::int32_t{1}}};
+    const auto written = PlanObjectFieldChanges(context, "u001", change);
+    Require(written.Succeeded(), "a field without a value can be written");
+    context.document = context.documents[static_cast<std::size_t>(ObjectType::Unit)] = &written.value->after;
+    const auto after = ReadObjectFields(context, "u001");
+    const auto rest = UnsetObjectFields(context, "u001", *after.value);
+    Require(rest.size() == 1 && rest[0].key.fieldId == "ubpx", "a written field has a value");
+    Require(UnsetObjectFields(context, "none", {}).empty(), "nothing for an object that does not exist");
+}
 void ValuesBeyondTheListedRange() {
     ObjectCommandsFixture fixture;
     const auto unit = fixture.Context(ObjectType::Unit), ability = fixture.Context(ObjectType::Ability);
@@ -358,7 +378,7 @@ void CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly() {
 }
 }
 int main() {
-    try { AllKindsReadCreateAndRoundtrip(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
+    try { AllKindsReadCreateAndRoundtrip(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); FieldsWithoutAValue(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
         std::cout << "ObjectCommands tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "ObjectCommands test failure: " << error.what() << '\n'; return 1; }
 }
