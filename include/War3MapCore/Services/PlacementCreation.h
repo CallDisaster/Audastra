@@ -25,9 +25,25 @@ struct PlacementTypePose {
     float facingRadians = 4.71238898f;
     bool fixedFacing = false;
     float scale = 1;
+    float scaleMinimum = 1, scaleMaximum = 1; // 物编允许的缩放范围
+    bool randomScale = false;                 // 物编的“可以放置随机比例”，且范围不是一个数
+    std::uint32_t variations = 1;             // 装饰物和可破坏物有几种变化
+    [[nodiscard]] bool operator==(const PlacementTypePose&) const = default;
 };
 [[nodiscard]] PlacementTypePose ReadPlacementTypePose(std::span<const ObjectFieldRow> fields);
 [[nodiscard]] PlacementTypePose ReadPlacementTypePose(const ObjectCommandContext& context, const std::string& rawcode);
+
+// 新放一个装饰物或可破坏物时的样子。随机的取法和原版编辑器一样：朝向取整度数，大小在物编允许的范围里取、三轴相同。
+struct PlacementLook {
+    std::uint32_t variation = 0; // 第几种变化，从 0 数起
+    float facingRadians = 4.71238898f;
+    float scale = 1;
+    [[nodiscard]] bool operator==(const PlacementLook&) const = default;
+};
+struct RandomPlacementParts { bool variation = true, facing = true, scale = true; };
+// 不随机的部分：变化用给的那一种（超出时取最后一种），朝向和大小按物编。固定朝向、不许随机大小的类型始终按物编。
+[[nodiscard]] PlacementLook ChoosePlacementLook(const PlacementTypePose& pose, const RandomPlacementParts& random,
+    std::uint32_t variation, std::uint64_t seed);
 
 struct PlacementCreateRequest {
     ObjectData::ObjectType type = ObjectData::ObjectType::Unit;

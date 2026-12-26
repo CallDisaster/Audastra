@@ -5,6 +5,7 @@
 #include "WorldTerrainAssets.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "WorldAnimationPlayer.h"
+#include "WorldPlacementLookPanel.h"
 #include "WorldPlacementPreview.h"
 #include "WorldPlacementModels.h"
 #include "WorldInstanceTiming.h"
@@ -585,6 +586,8 @@ void WorldModule::ChoosePlacement(const QtApp::ObjectViewEntry& entry) {
     pasting_ = false;
     placing_ = std::make_pair(*type, entry.id.toStdString());
     placingName_ = entry.name.isEmpty() ? entry.id : entry.name;
+    if (look_) look_->Start();
+    SyncPlacePage();
     ActivatePlacementTool();
     if (const auto& hover = viewport_->HoverCoordinate())
         previewHover_ = {static_cast<float>(hover->position[0]), static_cast<float>(hover->position[1]),
@@ -599,8 +602,9 @@ void WorldModule::StopPlacing() {
     const bool hadPreview = placing_.has_value() || pasting_;
     if (animation_) animation_->CancelAssetPrefetch();
     pasting_ = false;
-    placing_.reset(); placingName_.clear();
+    placing_.reset(); placingName_.clear(); previewType_.reset();
     previewHover_.reset(); previewRequests_.clear();
+    SyncPlacePage();
     if (viewport_) viewport_->SetPlacing(false);
     if (placeToggle_) {
         const QSignalBlocker blocker(placeToggle_);
@@ -644,6 +648,12 @@ void WorldModule::PlaceAt(double x, double y, bool snap) {
     Services::PlacementCreateRequest creation;
     creation.type = placing_->first; creation.rawcode = placing_->second; creation.point = {x, y};
     if (creation.type == ObjectData::ObjectType::Unit) creation.owner = owner;
+    if (PlacingLooks()) { // 放下去的就是光标上的那个样子
+        look_->SetType(Services::ReadPlacementTypePose(*object.value, creation.rawcode));
+        const auto& look = look_->Look();
+        creation.variation = static_cast<std::int32_t>(look.variation); creation.facingRadians = look.facingRadians;
+        creation.scale = {look.scale, look.scale, look.scale};
+    }
     auto prepared = Services::PreparePlacementCreation(creation, *object.value, *ground.value);
     if (!prepared.Succeeded()) { report(prepared.diagnostics); return; }
     auto placement = std::move(*prepared.value);
@@ -669,6 +679,7 @@ void WorldModule::PlaceAt(double x, double y, bool snap) {
     (void)project_.ObserveMapDataEdit("新增摆放");
     QtProject::PushMapDataEdit(project_, tr("摆放 %1").arg(placingName_), "新增摆放");
     if (!project_.mapDataUndoStack_) RefreshPlacements();
+    if (PlacingLooks()) { look_->Next(); StartPlacementPreview(); }
 }
 
 void WorldModule::CopySelection() {
@@ -724,6 +735,7 @@ void WorldModule::StartPaste() {
         }
     }
     placing_.reset(); placingName_.clear(); pasting_ = true;
+    SyncPlacePage();
     ClearSelection();
     ActivatePlacementTool();
     if (const auto& hover = viewport_->HoverCoordinate())
@@ -758,6 +770,12 @@ void WorldModule::StartPlacementPreview() {
         if (const auto object = QtProject::MakeObjectContextProvider(project_)(placing_->first); object.Succeeded()) {
             const auto pose = Services::ReadPlacementTypePose(*object.value, placing_->second); // 和落下后的姿势一致。
             transform.rotation = pose.facingRadians; transform.scale = {pose.scale, pose.scale, pose.scale};
+            if (PlacingLooks()) {
+                look_->SetType(pose);
+                const auto& look = look_->Look();
+                transform.variation = static_cast<std::int32_t>(look.variation);
+                transform.rotation = look.facingRadians; transform.scale = {look.scale, look.scale, look.scale};
+            }
         }
         WorldPlacementPresentationCandidate presentation;
         std::vector<WorldModelVariant> variants;
@@ -781,6 +799,8 @@ void WorldModule::StartPlacementPreview() {
         }
     }
     previewRequests_ = content.requests;
+    const bool sameType = placing_ && previewType_ == placing_;
+    previewType_ = placing_;
     if (previewRequests_.empty()) {
         if (animation_) animation_->CancelAssetPrefetch();
         placementPreview_->Clear();
@@ -826,7 +846,7 @@ void WorldModule::StartPlacementPreview() {
     placementPreview_->Show(std::move(content), *sources.value, revision, [this, generation, catalogRevision, sessionGeneration, mapKey] {
         return page_ && (placing_ || pasting_) && generation_ == generation && MapKey() == mapKey
             && selectionCatalogRevision_ == catalogRevision && project_.editRevision_.Generation() == sessionGeneration;
-    }, std::move(transforms), presentationVersion, *helperIdentity.value);
+    }, std::move(transforms), presentationVersion, *helperIdentity.value, sameType);
     UpdateOverlay();
 }
 

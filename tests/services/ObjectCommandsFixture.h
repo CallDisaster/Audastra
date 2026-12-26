@@ -53,7 +53,8 @@ struct ObjectCommandsFixture {
     std::array<std::unique_ptr<ObjectData::LniObjectDocument>, 7> documents;
 
     // modelFields：为装饰物与单位追加模型字段（dfil/umdl，原值 Base\Model.mdl），供摆放导入等测试新建类型后写模型。
-    // poseFields：可破坏物 b001 写固定朝向 90° 和只有 0.9 一档的缩放（和原版的门一样）。
+    // poseFields：可破坏物 b001 写固定朝向 90° 和只有 0.9 一档的缩放（和原版的门一样）；
+    // 装饰物 D001 朝向不限，大小可以在 0.8 到 1.2 之间随机（和原版的石头一样）。
     explicit ObjectCommandsFixture(bool modelFields = false, bool poseFields = false) {
         using namespace ObjectData;
         std::map<std::string, std::string> files;
@@ -110,12 +111,16 @@ struct ObjectCommandsFixture {
                 metadata.push_back({{"ID", kind.type == ObjectType::Doodad ? "dfil" : "umdl"}, {"field", "file"},
                     {"slk", "Profile"}, {"index", "0"}, {"type", "string"}, {"displayName", "模型"}});
             }
-            if (poseFields && kind.type == ObjectType::Destructable) {
-                for (const auto& [id, field, value] : {std::array{"bfxr", "fixedRot", "90"}, std::array{"bmis", "minScale", "0.9"},
-                        std::array{"bmas", "maxScale", "0.9"}}) {
+            if (poseFields && (kind.type == ObjectType::Destructable || kind.type == ObjectType::Doodad)) {
+                const bool gate = kind.type == ObjectType::Destructable;
+                const std::string first = gate ? "b" : "d", table = gate ? "DestructableData" : "DoodadData";
+                for (const auto& [id, field, value] : {std::array{"fxr", "fixedRot", gate ? "90" : "-1"},
+                        std::array{"mis", "minScale", gate ? "0.9" : "0.8"}, std::array{"mas", "maxScale", gate ? "0.9" : "1.2"}}) {
                     data.front()[field] = value;
-                    metadata.push_back({{"ID", id}, {"field", field}, {"slk", "DestructableData"}, {"type", "unreal"}, {"minVal", "-1"}, {"maxVal", "360"}});
+                    metadata.push_back({{"ID", first + id}, {"field", field}, {"slk", table}, {"type", "unreal"}, {"minVal", "-1"}, {"maxVal", "360"}});
                 }
+                data.front()["canPlaceRandScale"] = gate ? "0" : "1";
+                metadata.push_back({{"ID", first + "cpr"}, {"field", "canPlaceRandScale"}, {"slk", table}, {"type", "bool"}});
             }
             files[prefix + ".slk"] = ObjectTable(data);
             files[prefix + ".meta"] = ObjectTable(metadata);

@@ -624,7 +624,7 @@ target_compile_definitions(war3-map-world-module-tests PRIVATE NOMINMAX UNICODE 
 target_compile_options(war3-map-world-module-tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME qt-world-module COMMAND war3-map-world-module-tests
     -o -,txt -o "${CMAKE_CURRENT_BINARY_DIR}/world-module-$<CONFIG>.txt,txt")
-set_tests_properties(qt-world-module PROPERTIES TIMEOUT 60
+set_tests_properties(qt-world-module PROPERTIES TIMEOUT 150
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_PLUGIN_PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>/../plugins")
 
 qt_add_executable(war3-map-world-viewport-tests WorldViewportTests.cpp)

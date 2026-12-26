@@ -1,5 +1,5 @@
 #pragma once
-// 装饰物和可破坏物的变化：放好的可以换，模型没有带编号的文件时照样显示。
+// 摆放装饰物和可破坏物：第几种变化、朝向、大小。光标上是什么样子，放下去就是什么样子。
 // 由 WorldModuleTests.cpp 在类声明之后、WorldTerrainModelReloadCases.h 之后包含。
 
 namespace {
@@ -33,12 +33,25 @@ std::vector<MapArchiveMember> RockModels() {
 struct LookScene : PlacementEditScene {
     using Shape = std::array<float, 9>; // 变换里的朝向和大小
     WorldPlacementPreview* preview = nullptr;
+    QComboBox* variation = nullptr;
+    QCheckBox* randomVariation = nullptr;
+    QCheckBox* randomFacing = nullptr;
+    QCheckBox* randomScale = nullptr;
+
+    LookScene() { ForgetSwitches(); }
+    ~LookScene() { ForgetSwitches(); }
+    static void ForgetSwitches() { QSettings().remove(QStringLiteral("world/place")); }
 
     [[nodiscard]] bool Start(const QString& name) {
         return Open(name, InstallRockCatalog, RockModels()) && Settle();
     }
     [[nodiscard]] bool Settle() {
         page->resize(1280, 800); page->show();
+        variation = page->findChild<QComboBox*>("worldPlaceVariation");
+        randomVariation = page->findChild<QCheckBox*>("worldPlaceRandomVariation");
+        randomFacing = page->findChild<QCheckBox*>("worldPlaceRandomFacing");
+        randomScale = page->findChild<QCheckBox*>("worldPlaceRandomScale");
+        if (!variation || !randomVariation || !randomFacing || !randomScale) return false;
         if (!QTest::qWaitFor([&] { return player->Ready() && module->Viewport()->HasAnimationScene(); }, 10000)) return false;
         player->SetPlaying(false);
         return QTest::qWaitFor([&] { return !player->Busy() && !player->InstancesBusy(); }, 10000);
@@ -66,19 +79,23 @@ struct LookScene : PlacementEditScene {
     [[nodiscard]] bool GhostShows(const QString& file) {
         return QTest::qWaitFor([&] { module->Viewport()->PlacementHovered(0, 0, 0, false); return GhostFile() == file; }, 10000);
     }
-    // 该有的模型没出来时说明是怎么回事：现在是哪个文件，提示栏里写着什么
-    [[nodiscard]] QByteArray GhostState() {
-        module->Viewport()->PlacementHovered(0, 0, 0, false);
-        return (GhostFile() + QLatin1Char('|') + page->findChild<QWidget*>("worldToolHint")->property("text").toString()).toUtf8();
-    }
     // 光标上的模型用的是哪个文件；还没显示出来时为空
     [[nodiscard]] QString GhostFile() const {
         return preview->ModelSubmitted() && preview->CurrentScene()
             ? QString::fromStdString(preview->CurrentScene()->specs.front().model.modelPath) : QString();
     }
+    // 该有的模型没出来时说明是怎么回事：现在是哪个文件，提示栏里写着什么
+    [[nodiscard]] QByteArray GhostState() {
+        module->Viewport()->PlacementHovered(0, 0, 0, false);
+        return (GhostFile() + QLatin1Char('|') + page->findChild<QWidget*>("worldToolHint")->property("text").toString()).toUtf8();
+    }
     [[nodiscard]] static Shape ShapeOf(const std::array<float, 12>& transform) {
         return {transform[0], transform[1], transform[2], transform[4], transform[5], transform[6], transform[8], transform[9], transform[10]};
     }
+    [[nodiscard]] static bool Same(const Shape& a, const Shape& b) {
+        return std::equal(a.begin(), a.end(), b.begin(), [](float x, float y) { return std::abs(x - y) < 1e-4f; });
+    }
+    [[nodiscard]] Shape GhostShape() const { return ShapeOf(preview->CurrentFrame()->states.front().transform); }
     [[nodiscard]] std::vector<MapData::DoodadPlacement> Doodads() const { return project.mapEdits_->Snapshot().Doodads()->doodads; }
     // 点一下地面；没有新增摆放时为空
     [[nodiscard]] std::optional<MapData::DoodadPlacement> Click(double x, double y) {
@@ -101,9 +118,81 @@ struct LookScene : PlacementEditScene {
         const auto shown = At(position);
         return shown ? shown->file : QString();
     }
+    void Pick(int index) const { variation->setCurrentIndex(index); emit variation->activated(index); }
     [[nodiscard]] static QString Rock(int number) { return QStringLiteral("Rocks\\Rock%1.mdx").arg(number); }
 };
 } // namespace
+
+// 每放一个换一个样子：放下去的和光标上刚才显示的一样；换样子时画面里一直有一个，不撤下来再放上去。
+void WorldModuleTests::PlacedDoodadsLookLikeTheirGhost() {
+    LookScene scene; QVERIFY(scene.Start(QStringLiteral("placing-looks.w3x")));
+    QVERIFY(scene.Choose("doodad", "D001"));
+    std::set<std::int32_t> variations; std::set<float> facings, scales;
+    for (int i = 0; i < 12; ++i) {
+        const int shown = scene.variation->currentIndex();
+        QVERIFY2(scene.GhostShows(LookScene::Rock(shown)), scene.GhostState().constData());
+        const auto ghost = scene.GhostShape();
+        const int removes = scene.state.layerRemoves;
+        const auto placed = scene.Click(-96 + 16 * i, 32); QVERIFY(placed);
+        QCOMPARE(placed->variation, shown);
+        QTRY_VERIFY_WITH_TIMEOUT(scene.UpToDate(), 10000);
+        const auto world = scene.At(placed->position); QVERIFY(world);
+        QCOMPARE(world->file, LookScene::Rock(shown));
+        QVERIFY(LookScene::Same(world->shape, ghost));
+        QTRY_VERIFY(!scene.preview->Busy());
+        QCOMPARE(scene.state.layerRemoves, removes); QVERIFY(scene.state.layerId != 0);
+        // 和原版编辑器一样：朝向是整度数，大小在物编写的范围里，三个方向一样大
+        const double degrees = placed->rotation * 180 / std::numbers::pi;
+        QVERIFY(std::abs(degrees - std::round(degrees)) < 1e-3 && placed->rotation >= 0 && placed->rotation < 2 * std::numbers::pi);
+        QVERIFY(placed->scale[0] >= 0.5f && placed->scale[0] <= 1.5f && placed->scale[0] == placed->scale[1] && placed->scale[0] == placed->scale[2]);
+        variations.insert(placed->variation); facings.insert(placed->rotation); scales.insert(placed->scale[0]);
+    }
+    QVERIFY(variations.size() > 1 && facings.size() > 1 && scales.size() > 1);
+    QCOMPARE(scene.project.mapDataUndoStack_->count(), 12);
+    QCOMPARE(scene.Complaints(), QStringList{});
+}
+
+// 三个随机开关各管各的，关掉就按默认的来，下次打开还记得；挑好的那一种只管下一个；定死的项目点不了，并说明原因。
+void WorldModuleTests::PlacingOptionsFollowTheType() {
+    LookScene scene; QVERIFY(scene.Start(QStringLiteral("placing-options.w3x")));
+    auto* look = scene.page->findChild<QWidget*>("worldPlaceLook"); auto* owner = scene.page->findChild<QComboBox*>("worldPlaceOwner");
+    QVERIFY(look && owner);
+    QVERIFY(scene.Choose("doodad", "D001"));
+    QTRY_COMPARE(scene.variation->count(), 3);
+    QVERIFY(!look->isHidden() && !owner->isVisibleTo(scene.page));
+    for (auto* option : {scene.randomVariation, scene.randomFacing, scene.randomScale}) QVERIFY(option->isEnabled() && option->isChecked());
+    // 挑一种：下一个就是它，再往后又随机
+    scene.Pick(1);
+    auto placed = scene.Click(-96, 32); QVERIFY(placed); QCOMPARE(placed->variation, 1);
+    bool other = false;
+    for (int i = 1; i < 30 && !other; ++i) { placed = scene.Click(-96 + 6 * i, 32); QVERIFY(placed); other = placed->variation != 1; }
+    QVERIFY(other);
+    // 全关掉：一直是眼前这一种，朝向 270°，原来的大小
+    scene.Pick(2);
+    for (auto* option : {scene.randomVariation, scene.randomFacing, scene.randomScale}) option->click();
+    for (int i = 0; i < 4; ++i) {
+        placed = scene.Click(-96 + 6 * i, -32); QVERIFY(placed);
+        QCOMPARE(placed->variation, 2); QCOMPARE(placed->rotation, 4.71238898f); QCOMPARE(placed->scale, (std::array{1.0f, 1.0f, 1.0f}));
+    }
+    scene.Pick(0); placed = scene.Click(0, -32); QVERIFY(placed); QCOMPARE(placed->variation, 0);
+    placed = scene.Click(8, -32); QVERIFY(placed); QCOMPARE(placed->variation, 0);
+    for (const char* key : {"world/place/randomVariation", "world/place/randomFacing", "world/place/randomScale"})
+        QCOMPARE(QSettings().value(QLatin1String(key)).toBool(), false);
+    // 大门：只有一种，朝向和大小都由物编定死
+    QVERIFY(scene.Choose("destructable", "b001"));
+    QTRY_COMPARE(scene.variation->count(), 1);
+    for (QWidget* field : {static_cast<QWidget*>(scene.variation), static_cast<QWidget*>(scene.randomVariation),
+             static_cast<QWidget*>(scene.randomFacing), static_cast<QWidget*>(scene.randomScale)})
+        QVERIFY(!field->isEnabled() && !field->toolTip().isEmpty());
+    placed = scene.Click(16, -32); QVERIFY(placed);
+    QCOMPARE(placed->variation, 0); QVERIFY(std::abs(placed->rotation - std::numbers::pi_v<float> / 2) < 1e-6f); QCOMPARE(placed->scale[0], 0.9f);
+    // 单位没有这些，要选的是所属玩家
+    QVERIFY(scene.Choose("unit", "hsan"));
+    QVERIFY(look->isHidden() && owner->isVisibleTo(scene.page));
+    const auto doodads = scene.Doodads().size(), units = scene.project.mapEdits_->Snapshot().Units()->units.size();
+    scene.module->Viewport()->PlaceRequested(24, -32, false);
+    QCOMPARE(scene.project.mapEdits_->Snapshot().Units()->units.size(), units + 1); QCOMPARE(scene.Doodads().size(), doodads);
+}
 
 // 模型没有带编号的文件：光标上、刚放下的、别人放的、后来换的变化，用的都是不带编号的那一个。
 void WorldModuleTests::NewTypesWithoutNumberedFilesShowTheirModel() {

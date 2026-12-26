@@ -86,6 +86,7 @@ struct WorldTerrainSources;
 struct WorldDayNightModels;
 class WorldSurfaceMaterialPanel;
 class WorldAnimationPlayer;
+class WorldPlacementLookPanel;
 class WorldPlacementPreview;
 class WorldSelectionPresenter;
 class WorldBuildingSplatPresenter;
@@ -260,6 +261,7 @@ private:
     void StartNearbyModels(std::uint64_t generation, const WorldPlacementCapture& placed, const WorldTerrainSources& sources,
         const Render::AnimationView& view);
     void StartPlacementPreview();
+    [[nodiscard]] bool PlacingLooks() const; // 正在摆放的是装饰物或可破坏物：样子由 look_ 决定
     void StartStaticModels(std::uint64_t generation, QString animationReason = {});
     void ReportModelPreparationFailure(const QString& stage, const std::vector<Diagnostic>& diagnostics);
     void SetupAnimationControls();
@@ -369,6 +371,7 @@ private:
     [[nodiscard]] QWidget* BuildToolPanel();
     [[nodiscard]] QWidget* BuildSelectPage();
     [[nodiscard]] QWidget* BuildPlacePage();
+    void SyncPlacePage(); // 单位选所属玩家；装饰物和可破坏物选样子
     [[nodiscard]] QWidget* BuildTerrainPage();
     void BuildStatusBar(QVBoxLayout* layout);
     void ConnectEditing();
@@ -931,8 +934,10 @@ private:
     // 摆放面板
     QWidget* palette_ = nullptr;
     QtApp::ObjectCatalogWidget* catalog_ = nullptr;
+    QWidget* ownerField_ = nullptr;
     QComboBox* owner_ = nullptr;
-    std::optional<std::pair<ObjectData::ObjectType, std::string>> placing_;
+    WorldPlacementLookPanel* look_ = nullptr;
+    std::optional<std::pair<ObjectData::ObjectType, std::string>> placing_, previewType_; // previewType_：光标上的预览是哪个类型
     bool pasting_ = false;
     std::vector<MapData::PlacementId> clipboard_;
     std::vector<Render::ModelInstanceRequest> clipboardRequests_; // Copy时只查询这些行，Paste直接平移自有值。

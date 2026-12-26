@@ -1,4 +1,5 @@
 #include "War3MapCore/Services/PlacementCreation.h"
+#include "War3MapCore/Services/DoodadScatter.h"
 #include "War3MapCore/MapData/GeneratedObjectSymbol.h"
 #include "War3MapCore/Script/MapScript.h"
 
@@ -69,13 +70,32 @@ PlacementTypePose ReadPlacementTypePose(std::span<const ObjectFieldRow> fields) 
     }
     const auto low = number("bmis", "dmis"), high = number("bmas", "dmas");
     if (low && high && *low > 0 && *low <= *high)
-        if (const auto scale = static_cast<float>(std::clamp(1.0, *low, *high)); MapData::ValidPlacementScale(scale)) pose.scale = scale;
+        if (const auto scale = static_cast<float>(std::clamp(1.0, *low, *high)); MapData::ValidPlacementScale(scale)) {
+            pose.scale = scale;
+            pose.scaleMinimum = static_cast<float>(*low); pose.scaleMaximum = static_cast<float>(*high);
+            pose.randomScale = pose.scaleMinimum < pose.scaleMaximum && MapData::ValidPlacementScale(pose.scaleMaximum)
+                && number("bcpr", "dcpr").value_or(0) != 0;
+        }
+    pose.variations = static_cast<std::uint32_t>(std::clamp(number("bvar", "dvar").value_or(1), 1.0, 64.0));
     return pose;
 }
 
 PlacementTypePose ReadPlacementTypePose(const ObjectCommandContext& context, const std::string& rawcode) {
     const auto fields = TypeFields(context, rawcode);
     return fields.Succeeded() ? ReadPlacementTypePose(*fields.value) : PlacementTypePose{};
+}
+
+PlacementLook ChoosePlacementLook(const PlacementTypePose& pose, const RandomPlacementParts& random, std::uint32_t variation,
+    std::uint64_t seed) {
+    ScatterRandom source(seed); // 每一项都取一个数：开关其中一项不影响另外两项
+    const auto kind = source.Uniform(), degrees = source.Uniform(), size = source.Uniform();
+    PlacementLook look;
+    look.variation = std::min(random.variation ? static_cast<std::uint32_t>(kind * pose.variations) : variation, pose.variations - 1);
+    look.facingRadians = random.facing && !pose.fixedFacing
+        ? static_cast<float>(std::floor(degrees * 360.0) * std::numbers::pi / 180) : pose.facingRadians;
+    look.scale = random.scale && pose.randomScale
+        ? std::lerp(pose.scaleMinimum, pose.scaleMaximum, static_cast<float>(size)) : pose.scale;
+    return look;
 }
 
 NewPlacementRecord MakeDefaultPlacement(ObjectType type, const std::string& rawcode,

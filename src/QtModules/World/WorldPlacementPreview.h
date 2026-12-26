@@ -17,10 +17,11 @@ public:
     explicit WorldPlacementPreview(WorldViewport& viewport, QObject* parent);
     ~WorldPlacementPreview() override;
     // content 里用到请求、辅助物候选和还没判定过的模型文件；后者由后台先判定，结果经 VariantsDecided 交回。
+    // sameType：只是同一类型换了样子。新模型备好之前，原来那个留在画面里跟着光标走，不闪一下。
     void Show(WorldPlacementCapture content, WorldTerrainSources sources,
         std::uint64_t revision, std::function<bool()> current,
         std::vector<std::array<float, 12>> initialTransforms = {},
-        Services::WorldSelectionVersion presentationVersion = {}, std::string helperResourceIdentity = {});
+        Services::WorldSelectionVersion presentationVersion = {}, std::string helperResourceIdentity = {}, bool sameType = false);
     void SetTransforms(std::vector<std::array<float, 12>> transforms);
     // 与世界roster排队信号同步连接；锁定期间不得改变主layersRevision。
     void SetSubmissionDeferred(bool deferred);
@@ -29,7 +30,7 @@ public:
     void CancelRequest(); // 取消交互/在途接收；保留可验证的 CPU 驻留内容供再次选择。
     void Clear();
     [[nodiscard]] bool ModelSubmitted() const noexcept {
-        return submitted_ && !transforms_.empty() && acceptedTransformSerial_ == transformSerial_;
+        return submitted_ && !transforms_.empty() && (retained_ || acceptedTransformSerial_ == transformSerial_);
     }
     // 当前CPU已接受的层，仅供诊断；实际可见证据仍须从viewport完成帧查询。
     [[nodiscard]] std::shared_ptr<const Render::AnimationFrame> CurrentFrame() const noexcept { return frame_; }
@@ -84,6 +85,7 @@ private:
     std::shared_ptr<const WorldPathingHelperCache> helperCache_;
     std::optional<WorldPathingHelperPrepared> residentHelpers_;
     bool submitted_ = false, needsSubmit_ = false, submissionDeferred_ = false, removePending_ = false;
+    bool retained_ = false; // 画面里的还是上一个样子（service_/frame_ 也是），新的正在准备
     bool cameraDependent_ = false;
     bool playbackFaulted_ = false;
     QTimer playbackTimer_;

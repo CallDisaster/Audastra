@@ -12,13 +12,17 @@ namespace {
 bool SameRequests(const std::vector<Render::ModelInstanceRequest>& a,
     const std::vector<Render::ModelInstanceRequest>& b) {
     return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const auto& x, const auto& y) {
-        // 落点由完整 transforms 提供；类型/材质/动画属性改变不能借用上一类型的资产。
+        // 落点、朝向和大小由完整 transforms 提供；类型/材质/动画属性改变不能借用上一类型的资产。
         return x.modelPath == y.modelPath && x.replaceableTexture == y.replaceableTexture
-            && x.teamColor == y.teamColor && x.angle == y.angle && x.tilt == y.tilt && x.scale == y.scale
-            && x.tint == y.tint && x.previewGhost == y.previewGhost && x.animationProperties == y.animationProperties
+            && x.teamColor == y.teamColor && x.tint == y.tint && x.previewGhost == y.previewGhost && x.animationProperties == y.animationProperties
             && static_cast<bool>(x.ownedStaticAsset) == static_cast<bool>(y.ownedStaticAsset)
             && (!x.ownedStaticAsset || x.ownedStaticAsset->IdentitySha256() == y.ownedStaticAsset->IdentitySha256());
     });
+}
+// 原来那个样子挪到新的落点：朝向和大小照旧。
+std::array<float, 12> MovedTo(std::array<float, 12> shown, const std::array<float, 12>& wanted) {
+    for (const std::size_t component : {3, 7, 11}) shown[component] = wanted[component];
+    return shown;
 }
 }
 struct WorldPlacementPreview::Work {
@@ -47,7 +51,7 @@ WorldPlacementPreview::~WorldPlacementPreview() {
 }
 void WorldPlacementPreview::Clear() {
     PausePlaybackClock(); clockElapsedMs_ = preparedClockMs_ = requestedClockMs_ = 0;
-    playbackFaulted_ = false;
+    playbackFaulted_ = false; retained_ = false;
     ++serial_; pending_.reset(); current_ = {}; transforms_.clear();
     service_.reset(); frame_.reset(); source_.reset(); preloadedAssets_.reset();
     residentSources_.reset(); residentRequests_.clear(); needsSubmit_ = false;
@@ -70,7 +74,7 @@ void WorldPlacementPreview::Hide() {
     RemoveLayer();
 }
 void WorldPlacementPreview::CancelRequest() {
-    ++serial_; pending_.reset(); current_ = {};
+    ++serial_; pending_.reset(); current_ = {}; retained_ = false;
     Hide();
 }
 std::shared_ptr<const Render::AnimationAssetSnapshot> WorldPlacementPreview::PreloadedAssets(
@@ -79,11 +83,13 @@ std::shared_ptr<const Render::AnimationAssetSnapshot> WorldPlacementPreview::Pre
 }
 void WorldPlacementPreview::Show(WorldPlacementCapture content, WorldTerrainSources sources,
     std::uint64_t revision, std::function<bool()> current, std::vector<std::array<float, 12>> initialTransforms,
-    Services::WorldSelectionVersion presentationVersion, std::string helperResourceIdentity) {
+    Services::WorldSelectionVersion presentationVersion, std::string helperResourceIdentity, bool sameType) {
     if (!viewport_ || !viewport_->HasModelLayerSupport()) { Clear(); emit Message(tr("渲染插件不支持独立摆放预览层")); return; }
     if (content.requests.empty()) { Clear(); return; }
     std::string presentationIdentity;
     if (!content.presentations.empty()) {
+        // 预览只看类型的有效字段和资源来源：地图别处的修改、换了选中的东西都不用重新准备。
+        presentationVersion.document.revision = presentationVersion.editorRevision = 0;
         auto identity = WorldPathingHelperCandidateIdentity(content.presentations, presentationVersion, helperResourceIdentity);
         if (!identity.Succeeded()) { Clear(); emit Message(QString::fromUtf8(identity.diagnostics.front().message)); return; }
         presentationIdentity = std::move(*identity.value);
@@ -99,11 +105,22 @@ void WorldPlacementPreview::Show(WorldPlacementCapture content, WorldTerrainSour
     const bool sameSource = residentSources_ && SameWorldTerrainSources(*residentSources_, sources);
     const bool reuse = sameSource && service_ && frame_ && SameRequests(residentRequests_, content.requests)
         && residentPresentationIdentity_ == presentationIdentity;
+    // 同一类型换个样子：原来那个留到新的备好为止。带粒子的画面不能只平移，照旧先撤下。
+    const bool shown = sameType && sameSource && submitted_ && service_ && frame_ && !frame_->particleCheckpoint
+        && initialTransforms.size() == frame_->states.size();
+    const auto onlyMoved = [&] {
+        for (std::size_t i = 0; i < initialTransforms.size(); ++i)
+            if (MovedTo(frame_->states[i].transform, initialTransforms[i]) != initialTransforms[i]) return false;
+        return true;
+    };
+    retained_ = shown && !(reuse && onlyMoved());
     if (!reuse) {
         PausePlaybackClock(); clockElapsedMs_ = preparedClockMs_ = requestedClockMs_ = 0;
-        RemoveLayer();
-        service_.reset(); frame_.reset(); preloadedAssets_.reset(); residentRequests_.clear();
-        cameraDependent_ = false; preparedCamera_.reset(); preparedTransformSerial_ = 0;
+        if (!retained_) {
+            RemoveLayer();
+            service_.reset(); frame_.reset(); preloadedAssets_.reset(); residentRequests_.clear();
+            cameraDependent_ = false; preparedCamera_.reset(); preparedTransformSerial_ = 0;
+        }
         if (!sameSource) { source_.reset(); helperCache_.reset(); }
         pending_ = Pending{std::move(content), std::move(sources), revision, presentationVersion,
             std::move(helperResourceIdentity), std::move(presentationIdentity)};
@@ -115,7 +132,7 @@ void WorldPlacementPreview::Show(WorldPlacementCapture content, WorldTerrainSour
     ++transformSerial_; needsSubmit_ = true;
     if (transforms_.empty()) Hide();
     if (transforms_.empty()) emit Message(tr("已选择摆放类型，等待有效地形落点"));
-    else if (!reuse) emit Message(tr("正在准备摆放模型，落点标记不是物体占地"));
+    else if (!reuse && !retained_) emit Message(tr("正在准备摆放模型，落点标记不是物体占地"));
     if (reuse && source_) {
         const auto valid = source_->VerifyCurrentSource();
         if (!valid.Succeeded()) { Clear(); emit Message(QString::fromUtf8(valid.diagnostics.front().message)); return; }
@@ -124,7 +141,7 @@ void WorldPlacementPreview::Show(WorldPlacementCapture content, WorldTerrainSour
     PresentOrPrepare();
 }
 void WorldPlacementPreview::PresentOrPrepare() {
-    if (!PresentCachedTransforms() || cameraDependent_) BeginNext();
+    if (!PresentCachedTransforms() || cameraDependent_ || retained_) BeginNext();
 }
 void WorldPlacementPreview::SetTransforms(std::vector<std::array<float, 12>> transforms) {
     if (transforms.empty()) { Hide(); return; }
@@ -145,7 +162,7 @@ void WorldPlacementPreview::SetSubmissionDeferred(bool deferred) {
     if (!transforms_.empty()) PresentOrPrepare();
 }
 bool WorldPlacementPreview::PresentCachedTransforms() {
-    if (submissionDeferred_ || pending_ || !viewport_ || !viewport_->isVisible() || !current_ || !current_() || transforms_.empty()
+    if (submissionDeferred_ || (pending_ && !retained_) || !viewport_ || !viewport_->isVisible() || !current_ || !current_() || transforms_.empty()
         || !service_ || !frame_) return false;
     if (frame_->particleCheckpoint) {
         // 再次选同一类型或返回同一落点时，可原样挂回完整已接受帧。这里只接受完全相同
@@ -171,12 +188,18 @@ bool WorldPlacementPreview::PresentCachedTransforms() {
         if (changed) emit Prepared();
         return true;
     }
-    auto translated = TranslatePlacementPreviewFrame(*service_->Scene(), *frame_, transforms_, Render::NextAnimationSerial());
+    auto wanted = transforms_;
+    if (retained_) {
+        if (wanted.size() != frame_->states.size()) return false;
+        for (std::size_t i = 0; i < wanted.size(); ++i) wanted[i] = MovedTo(frame_->states[i].transform, wanted[i]);
+    }
+    auto translated = TranslatePlacementPreviewFrame(*service_->Scene(), *frame_, wanted, Render::NextAnimationSerial());
     if (!translated.Succeeded()) return false;
     const auto result = needsSubmit_ || !submitted_ ? viewport_->SetModelLayer(layerId_, service_->Scene(), *translated.value)
                                                   : viewport_->UpdateModelLayer(layerId_, *translated.value);
     if (!result.Succeeded()) return false;
-    frame_ = std::move(*translated.value); acceptedTransformSerial_ = transformSerial_;
+    frame_ = std::move(*translated.value);
+    if (!retained_) acceptedTransformSerial_ = transformSerial_;
     submitted_ = true; needsSubmit_ = false; removePending_ = false;
     emit Prepared();
     return true;
@@ -214,7 +237,7 @@ void WorldPlacementPreview::BeginNext() {
     const auto clockMs = PlaybackTimeMs();
     const bool updateTime = frame_ && clockMs > preparedClockMs_;
     if (!build && (!service_ || !frame_ || (!needsSubmit_ && transformSerial_ == acceptedTransformSerial_ && !updateCamera && !updateTime))) return;
-    if (!build && !needsSubmit_ && submitted_ && playbackClock_.isValid()
+    if (!build && !retained_ && !needsSubmit_ && submitted_ && playbackClock_.isValid()
         && clockMs - requestedClockMs_ < static_cast<std::uint64_t>(playbackTimer_.interval())) return;
     const auto count = build ? pending_->content.requests.size() : service_->Scene()->specs.size();
     if (!transforms_.empty() && transforms_.size() != count) { Hide(); emit Message(tr("摆放预览的落点变换与类型数量不符")); return; }
@@ -321,17 +344,18 @@ void WorldPlacementPreview::BeginNext() {
                 needsSubmit_ = false;
                 RemoveLayer();
                 service_.reset(); frame_.reset(); source_.reset(); preloadedAssets_.reset();
-                residentSources_.reset(); residentRequests_.clear();
+                residentSources_.reset(); residentRequests_.clear(); retained_ = false;
                 helperCache_.reset(); residentHelpers_.reset();
                 cameraDependent_ = false; preparedCamera_.reset(); preparedTransformSerial_ = 0;
                 if (!work->diagnostics.empty()) emit Message(QString::fromUtf8(work->diagnostics.front().code + "：" + work->diagnostics.front().message));
             } else {
-                service_ = work->service; source_ = work->source; frame_ = work->frame;
+                service_ = work->service; source_ = work->source; frame_ = work->frame; retained_ = false;
                 if (work->preloadedAssets) preloadedAssets_ = std::move(work->preloadedAssets);
                 preparedClockMs_ = clockMs;
                 if (build) {
                     residentSources_ = built->sources; residentRequests_ = std::move(work->requests);
                     residentPresentationIdentity_ = built->presentationIdentity;
+                    needsSubmit_ = true; // 画面里的可能还是上一个样子
                     // 等这次处理完再交出去：收到的一方会接着要同一份预览
                     if (!work->decided.empty()) QTimer::singleShot(0, this, [this, sources = built->sources, decided = std::move(work->decided)] {
                         if (residentSources_ && SameWorldTerrainSources(*residentSources_, sources)) emit VariantsDecided(decided);

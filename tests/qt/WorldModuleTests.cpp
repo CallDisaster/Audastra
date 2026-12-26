@@ -78,6 +78,7 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QPointer>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QStandardItemModel>
 #include <QSemaphore>
@@ -859,6 +860,8 @@ private slots:
     void TerrainModelReloadKeepsCommittedEdits();
     void PlacementEditsBeforeTheFirstShowAreDrawnOnOpen();
     void ResourceProblemsFollowPlacementEdits();
+    void PlacedDoodadsLookLikeTheirGhost();
+    void PlacingOptionsFollowTheType();
     void NewTypesWithoutNumberedFilesShowTheirModel();
     void VariationsOfPlacedDoodadsCanBeChanged();
     void HiddenRestartKeepsTheBackendLoaded();

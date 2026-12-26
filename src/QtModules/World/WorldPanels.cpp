@@ -3,6 +3,7 @@
 #include "WorldModule.h"
 #include "WorldMinimapPreview.h"
 #include "WorldPanelWidgets.h"
+#include "WorldPlacementLookPanel.h"
 #include "WorldViewport.h"
 #include "WorldScatterBrush.h"
 #include "WorldAnimationPlayer.h"
@@ -595,20 +596,36 @@ QWidget* WorldModule::BuildPlacePage() {
     palette_->setObjectName(QStringLiteral("worldPlacePalette"));
     auto* column = new QVBoxLayout(palette_);
     column->setContentsMargins(10, 10, 10, 10); column->setSpacing(8);
-    auto* ownerRow = new QHBoxLayout;
-    ownerRow->setSpacing(8);
-    auto* ownerLabel = new QLabel(tr("所属玩家"), palette_);
+    ownerField_ = new QWidget(palette_);
+    auto* ownerRow = new QHBoxLayout(ownerField_);
+    ownerRow->setContentsMargins(0, 0, 0, 0); ownerRow->setSpacing(8);
+    auto* ownerLabel = new QLabel(tr("所属玩家"), ownerField_);
     ownerLabel->setObjectName(QStringLiteral("worldFieldLabel"));
     ownerRow->addWidget(ownerLabel);
-    owner_ = new QComboBox(palette_);
+    owner_ = new QComboBox(ownerField_);
     owner_->setObjectName(QStringLiteral("worldPlaceOwner"));
     for (int player = 0; player < 12; ++player) owner_->addItem(tr("玩家 %1").arg(player + 1), player);
     owner_->addItem(tr("中立敌对"), 12); owner_->addItem(tr("中立受害"), 13);
     owner_->addItem(tr("中立特殊"), 14); owner_->addItem(tr("中立被动"), 15);
     ownerRow->addWidget(owner_, 1);
-    column->addLayout(ownerRow);
+    column->addWidget(ownerField_);
+    look_ = new WorldPlacementLookPanel(palette_);
+    connect(look_, &WorldPlacementLookPanel::Changed, this, &WorldModule::StartPlacementPreview);
+    column->addWidget(look_);
     column->addStretch(1);
+    SyncPlacePage();
     return palette_;
+}
+
+bool WorldModule::PlacingLooks() const {
+    return look_ && placing_
+        && (placing_->first == ObjectData::ObjectType::Doodad || placing_->first == ObjectData::ObjectType::Destructable);
+}
+
+void WorldModule::SyncPlacePage() {
+    if (!look_) return;
+    look_->setVisible(PlacingLooks());
+    ownerField_->setVisible(!placing_ || placing_->first == ObjectData::ObjectType::Unit);
 }
 
 // ── 状态栏 ──

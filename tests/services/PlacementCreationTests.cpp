@@ -5,6 +5,7 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <set>
 
 namespace {
 using namespace War3Map;
@@ -82,6 +83,35 @@ void PosesFollowTheObjectData() {
     Require(read.fixedFacing && read.facingRadians == 0 && read.scale == 1.5f, "zero degrees is a fixed facing");
     read = pose({{"bfxr", std::string("x")}, {"bmis", 2.0f}, {"bmas", 1.0f}});
     Require(!read.fixedFacing && read.scale == 1, "unusable values fall back to the default pose");
+}
+// 随机的样子照原版编辑器来：第几种变化、整度数的朝向、物编范围里的大小，三项各有开关。
+void LooksAreDrawnLikeTheWorldEditorDoes() {
+    Tests::ObjectCommandsFixture fixture(false, true);
+    const auto rock = ReadPlacementTypePose(fixture.Context(ObjectType::Doodad), "D001");
+    Require(rock.variations == 2 && !rock.fixedFacing && rock.randomScale && rock.scale == 1
+        && rock.scaleMinimum == 0.8f && rock.scaleMaximum == 1.2f, "what may vary comes from the object data");
+    std::set<std::uint32_t> variations; std::set<float> facings, scales;
+    for (std::uint64_t seed = 0; seed < 200; ++seed) {
+        const auto look = ChoosePlacementLook(rock, {true, true, true}, 0, seed);
+        const double degrees = look.facingRadians * 180 / 3.14159265358979;
+        Require(look.variation < 2 && look.facingRadians >= 0 && look.facingRadians < 6.28318530718f && std::abs(degrees - std::round(degrees)) < 1e-3
+            && look.scale >= 0.8f && look.scale <= 1.2f, "whole degrees, a size inside the allowed range");
+        // 关掉其中一项不影响另外两项，同一个种子总是同一个样子
+        const auto kept = ChoosePlacementLook(rock, {false, true, true}, 1, seed);
+        Require(kept.variation == 1 && kept.facingRadians == look.facingRadians && kept.scale == look.scale, "a chosen variation leaves the rest alone");
+        const auto still = ChoosePlacementLook(rock, {true, false, false}, 0, seed);
+        Require(still.variation == look.variation && still.facingRadians == rock.facingRadians && still.scale == 1, "facing and size switched off");
+        variations.insert(look.variation); facings.insert(look.facingRadians); scales.insert(look.scale);
+    }
+    Require(variations.size() == 2 && facings.size() > 100 && scales.size() > 100, "all of them really vary");
+    Require(ChoosePlacementLook(rock, {false, false, false}, 9, 1).variation == 1, "a variation the type does not have becomes its last one");
+    // 大门：朝向和大小都定死，开着随机也不变
+    const auto gate = ReadPlacementTypePose(fixture.Context(ObjectType::Destructable), "b001");
+    const auto look = ChoosePlacementLook(gate, {true, true, true}, 0, 7);
+    Require(gate.variations == 1 && look.variation == 0 && look.facingRadians == gate.facingRadians && look.scale == 0.9f, "fixed poses stay fixed");
+    // 不允许随机比例的类型：范围再大也按默认的大小
+    auto pinned = rock; pinned.randomScale = false;
+    Require(ChoosePlacementLook(pinned, {true, true, true}, 0, 3).scale == 1, "the size varies only where the object data allows it");
 }
 void RejectUnknownAndInvalidInputs() {
     Tests::ObjectCommandsFixture fixture; auto context = fixture.Context(ObjectType::Unit);
@@ -170,7 +200,8 @@ void TriggersKeepTheNumberTheyUse() {
 }
 }
 int main() {
-    try { FourKindsAndNativeFields(); PosesFollowTheObjectData(); RejectUnknownAndInvalidInputs(); TriggersKeepTheNumberTheyUse();
+    try { FourKindsAndNativeFields(); PosesFollowTheObjectData(); LooksAreDrawnLikeTheWorldEditorDoes();
+        RejectUnknownAndInvalidInputs(); TriggersKeepTheNumberTheyUse();
         std::cout << "PlacementCreation tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }
