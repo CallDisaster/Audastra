@@ -760,23 +760,56 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
     copy.value.reset();
     // 启动组件/Game.dll在预检与创建进程之间不可被替换或改写。
     struct Files { std::vector<HANDLE> handles; ~Files() { for (auto h : handles) CloseHandle(h); } } files;
+    std::string executableFailure;
     const auto verifyExecutable = [&](const std::filesystem::path& path, const std::string& expected) {
+        const auto name = IO::PathUtf8(path.filename());
         HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            const DWORD error = GetLastError();
+            executableFailure = error == ERROR_SHARING_VIOLATION
+                ? "测试启动文件 " + name + " 无法只读锁定（Win32=32，文件正被其他程序写入或删除占用），测试已停止。"
+                : "测试启动文件 " + name + " 无法只读打开（Win32=" + std::to_string(error) + "），测试已停止。";
+            return false;
+        }
         BY_HANDLE_FILE_INFORMATION info{};
-        if (file == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(file, &info)
-            || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) || info.nNumberOfLinks != 1) {
-            if (file != INVALID_HANDLE_VALUE) CloseHandle(file); return false;
+        if (!GetFileInformationByHandle(file, &info)) {
+            const DWORD error = GetLastError();
+            CloseHandle(file);
+            executableFailure = "测试启动文件 " + name + " 无法核对文件身份（Win32=" + std::to_string(error) + "），测试已停止。";
+            return false;
+        }
+        if (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
+            CloseHandle(file);
+            executableFailure = "测试启动文件 " + name + " 不是普通文件或含符号链接/重解析点，测试已停止。";
+            return false;
+        }
+        if (info.nNumberOfLinks != 1) {
+            CloseHandle(file);
+            executableFailure = info.nNumberOfLinks > 1
+                ? "测试启动文件 " + name + " 存在多个硬链接（链接数=" + std::to_string(info.nNumberOfLinks)
+                    + "，常见于版本切换器或对战平台目录；请改用独立复制的游戏目录），测试已停止。"
+                : "测试启动文件 " + name + " 的文件链接数异常（链接数=0），测试已停止。";
+            return false;
         }
         const auto sha = Sha256Handle(file);
-        if (!sha.Succeeded() || *sha.value != expected) { CloseHandle(file); return false; }
+        if (!sha.Succeeded()) {
+            CloseHandle(file);
+            executableFailure = "测试启动文件 " + name + " 校验读取失败，测试已停止。";
+            return false;
+        }
+        if (*sha.value != expected) {
+            CloseHandle(file);
+            executableFailure = "测试启动文件 " + name + " 在预检后发生变化，测试已停止。";
+            return false;
+        }
         files.handles.push_back(file); return true;
     };
     if (!verifyExecutable(plan.executable, plan.executableSha256)
         || (!plan.gameExecutableSha256.empty() && !verifyExecutable(plan.workingDirectory / L"war3.exe", plan.gameExecutableSha256))
         || (!plan.gameModuleSha256.empty() && !verifyExecutable(plan.workingDirectory / L"Game.dll", plan.gameModuleSha256))
         || (!plan.runtimeBootstrap.empty() && !verifyExecutable(plan.runtimeBootstrap, plan.runtimeBootstrapSha256)))
-        return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_EXECUTABLE_CHANGED", "测试启动文件在预检后发生变化，测试已停止。");
+        return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_EXECUTABLE_CHANGED", std::move(executableFailure));
     if (!plan.runtimeReceipt.empty()) {
         const auto parent = plan.runtimeReceipt.parent_path();
         if ((!CreateDirectoryW(parent.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) || !holdDirectory(parent))

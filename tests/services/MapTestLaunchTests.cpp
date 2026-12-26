@@ -438,9 +438,41 @@ int wmain(int argc, wchar_t** argv) {
             && std::wstring_view(own) == L"stale-editor-value", "host value overrides the inherited one only in the game tree");
         SetEnvironmentVariableW(L"WARVK_LIVELINK_PIPE", nullptr);
         Require(observed.value->lease->QueryRuntimeEvidence().Succeeded(), "own test evidence survives normal map cleanup");
+        // 硬链接（nNumberOfLinks > 1）：保持安全拒绝，但写明具体文件名与链接数。
+        const auto gameModule = plan.workingDirectory / "Game.dll";
+        const auto hardlink = temp.root / "Game-hardlink.dll";
+        Require(CreateHardLinkW(hardlink.c_str(), gameModule.c_str(), nullptr) != FALSE, "create hardlink on game module");
+        plan.gameMapCopy = task("owned-hardlinked-game-module");
+        const auto hardlinkResult = Script::detail::LaunchVerifiedMapTestPlan(plan);
+        Require(Code(hardlinkResult, "MAP_TEST_EXECUTABLE_CHANGED")
+            && hardlinkResult.diagnostics.back().message.find("Game.dll") != std::string::npos
+            && hardlinkResult.diagnostics.back().message.find("硬链接") != std::string::npos
+            && hardlinkResult.diagnostics.back().message.find("链接数=2") != std::string::npos,
+            "hardlinked executable reports exact file and link count");
+        Require(!std::filesystem::exists(plan.gameMapCopy), "hardlinked failure cleans unstarted short copy");
+        Require(DeleteFileW(hardlink.c_str()) != FALSE, "remove temporary hardlink");
+
+        // 其他程序持写入句柄占用（ERROR_SHARING_VIOLATION）：保持安全拒绝，但写明具体文件名与 Win32=32。
+        {
+            HANDLE writer = CreateFileW(gameModule.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            Require(writer != INVALID_HANDLE_VALUE, "open write handle on game module");
+            struct WriterGuard { HANDLE value; ~WriterGuard() { CloseHandle(value); } } writerGuard{writer};
+            plan.gameMapCopy = task("owned-locked-game-module");
+            const auto lockedResult = Script::detail::LaunchVerifiedMapTestPlan(plan);
+            Require(Code(lockedResult, "MAP_TEST_EXECUTABLE_CHANGED")
+                && lockedResult.diagnostics.back().message.find("Game.dll") != std::string::npos
+                && lockedResult.diagnostics.back().message.find("Win32=32") != std::string::npos,
+                "write-locked executable reports exact file and sharing violation");
+            Require(!std::filesystem::exists(plan.gameMapCopy), "locked failure cleans unstarted short copy");
+        }
+
         plan.gameMapCopy = task("owned-changed-bootstrap");
         { std::ofstream changed(plan.runtimeBootstrap, std::ios::binary | std::ios::trunc); changed << "changed bootstrap"; }
-        Require(Code(Script::detail::LaunchVerifiedMapTestPlan(plan), "MAP_TEST_EXECUTABLE_CHANGED"),
+        const auto changedResult = Script::detail::LaunchVerifiedMapTestPlan(plan);
+        Require(Code(changedResult, "MAP_TEST_EXECUTABLE_CHANGED")
+            && changedResult.diagnostics.back().message.find("bootstrap.dll") != std::string::npos
+            && changedResult.diagnostics.back().message.find("在预检后发生变化") != std::string::npos,
             "bootstrap replacement after preflight cannot create a launcher");
         Require(!std::filesystem::exists(plan.gameMapCopy), "failed component identity cleans only its unstarted short copy");
         std::cout << "Independent map test launch console Job scenarios passed; no YDWE, Warcraft, registry or GPU used\n"; return 0;
