@@ -13,7 +13,10 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QTimer>
 #include <QVBoxLayout>
+
+#include <memory>
 
 namespace War3Map::QtFeedback {
 
@@ -116,6 +119,13 @@ public:
                 auto* window = new FeedbackPreviewDialog(client, preview, endpoint, dialog);
                 window->setAttribute(Qt::WA_DeleteOnClose);
                 window->setWindowModality(Qt::WindowModal);
+                // 预览窗里真正发送成功后，关掉预览窗时一并收起填写表单，不再把“取消 / 生成预览”界面留在桌面上。
+                auto sent = std::make_shared<bool>(false);
+                QObject::connect(window, &FeedbackPreviewDialog::ReportSent, dialog, [sent] { *sent = true; });
+                QObject::connect(window, &QDialog::finished, dialog, [this, sent](int) {
+                    if (!*sent) return;
+                    QTimer::singleShot(0, dialog, &QDialog::accept);
+                });
                 window->show();
                 UpdateCreate();
             });

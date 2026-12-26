@@ -27,10 +27,14 @@
 #include <QSignalSpy>
 #include <QTableWidget>
 #include <QTabWidget>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTimer>
 #include <QTranslator>
 #include <QVBoxLayout>
 #include <QtTest>
+
+#include <memory>
 
 using namespace War3Map;
 using namespace War3Map::Feedback;
@@ -109,6 +113,7 @@ private slots:
     void ModifiedPreviewAndDestinationDisableSend();
     void ReadablePreviewPreservesEveryOriginalJsonToken();
     void ScreenshotDisplayFitsWithoutUpscalingAndUsesPhysicalPixels();
+    void SendingSuggestionClosesFormAfterPreviewCloses();
 };
 
 void FeedbackDialogTests::initTestCase() {
@@ -475,6 +480,95 @@ void FeedbackDialogTests::ScreenshotDisplayFitsWithoutUpscalingAndUsesPhysicalPi
     largeMode->setCurrentIndex(0);
     QTRY_VERIFY(largeLabel->width() <= 400 && largeLabel->height() <= 300);
     QVERIFY(!scroll->horizontalScrollBar()->isVisible() && !scroll->verticalScrollBar()->isVisible());
+}
+
+void FeedbackDialogTests::SendingSuggestionClosesFormAfterPreviewCloses() {
+    // 填写建议后生成预览：未发送直接关预览，表单保持打开便于继续修改；
+    // 真正发送成功后再关预览，底层带“取消 / 生成预览”的表单自动关闭（Accepted），不再滞留桌面。
+    Temp temp;
+    auto queue = Take(FeedbackQueue::Open(temp.Path() / L"queue", Context()), "send-close feedback queue");
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+    QList<QPointer<QTcpSocket>> sockets;
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
+        while (server.hasPendingConnections()) {
+            auto* socket = server.nextPendingConnection();
+            sockets.push_back(socket);
+            auto buffer = std::make_shared<QByteArray>();
+            auto replied = std::make_shared<bool>(false);
+            QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, buffer, replied] {
+                if (*replied) { socket->readAll(); return; }
+                buffer->append(socket->readAll());
+                const auto boundary = buffer->indexOf("\r\n\r\n");
+                if (boundary < 0) return;
+                qint64 length = -1;
+                for (const auto& line : buffer->left(boundary).split('\n')) {
+                    if (line.toLower().startsWith("content-length:")) {
+                        bool ok = false;
+                        const qint64 parsed = line.mid(15).trimmed().toLongLong(&ok);
+                        if (ok) length = parsed;
+                    }
+                }
+                if (length < 0 || buffer->size() - boundary - 4 < length) return;
+                *replied = true;
+                const QByteArray body("{\"id\":\"test-20261226\"}");
+                const QByteArray reply = QByteArray("HTTP/1.1 200 OK\r\nContent-Length: ")
+                    + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+                socket->write(reply);
+                socket->disconnectFromHost();
+            });
+            QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        }
+    });
+
+    FeedbackPreferences preferences;
+    preferences.consent = true;
+    const LoopbackFeedbackEndpoint endpoint{QUrl(QStringLiteral("http://127.0.0.1:%1/feedback").arg(server.serverPort())), 2000, 65536};
+    auto client = std::make_unique<FeedbackClient>(queue, endpoint, preferences);
+    QTRY_VERIFY_WITH_TIMEOUT(client->Snapshot().consent, 3000);
+    FeedbackFormContext context;
+    context.application = AgentDraft().application;
+    {
+        FeedbackDialog form(*client, context);
+        form.show();
+        auto* kind = form.findChild<QComboBox*>(QStringLiteral("feedbackKind"));
+        auto* description = form.findChild<QPlainTextEdit*>(QStringLiteral("feedbackDescription"));
+        auto* create = form.findChild<QPushButton*>(QStringLiteral("feedbackCreatePreview"));
+        QVERIFY(kind && description && create);
+        kind->setCurrentIndex(1); // 建议
+        description->setPlainText(QStringLiteral("原创建议：发送完成后自动收起填写表单。"));
+
+        // 1. 仅查看预览未发送就关闭：表单仍保持可见，不丢失文字。
+        QTest::mouseClick(create, Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(form.findChild<FeedbackPreviewDialog*>() != nullptr, 3000);
+        auto* firstPreview = form.findChild<FeedbackPreviewDialog*>();
+        firstPreview->close();
+        QTRY_VERIFY_WITH_TIMEOUT(form.findChild<FeedbackPreviewDialog*>() == nullptr, 3000);
+        QTest::qWait(20);
+        QVERIFY(form.isVisible());
+
+        // 2. 再次生成预览并确认发送：发送成功后关闭预览，表单自动关闭且结果为 Accepted。
+        QTest::mouseClick(create, Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(form.findChild<FeedbackPreviewDialog*>() != nullptr, 3000);
+        auto* preview = form.findChild<FeedbackPreviewDialog*>();
+        auto* confirm = preview->findChild<QCheckBox*>(QStringLiteral("feedbackConfirmPreview"));
+        auto* send = preview->findChild<QPushButton*>(QStringLiteral("feedbackPreviewSend"));
+        auto* previewButtons = preview->findChild<QDialogButtonBox*>();
+        auto* closeButton = previewButtons ? previewButtons->button(QDialogButtonBox::Close) : nullptr;
+        QVERIFY(confirm && send && closeButton);
+        confirm->setChecked(true);
+        QTRY_VERIFY_WITH_TIMEOUT(send->isEnabled(), 3000);
+        QSignalSpy sentSpy(preview, &FeedbackPreviewDialog::ReportSent);
+        QSignalSpy finishedSpy(&form, &QDialog::finished);
+        QTest::mouseClick(send, Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(sentSpy.count(), 1, 5000);
+        QTest::mouseClick(closeButton, Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 3000);
+        QCOMPARE(finishedSpy.front().front().toInt(), static_cast<int>(QDialog::Accepted));
+        QVERIFY(!form.isVisible());
+    }
+    for (const auto& socket : sockets) if (socket) socket->abort();
+    client.reset(); QTRY_COMPARE_WITH_TIMEOUT(queue.use_count(), long{1}, 3000);
 }
 
 QTEST_MAIN(FeedbackDialogTests)
