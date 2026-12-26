@@ -18,6 +18,8 @@ struct ResourceUsageInputs {
 // 地图里写着这个资源路径的地方：触发器按文档顺序，然后是变量、物体、声音、载入画面。
 // 只看得到写在明处的路径，拼出来的路径和读不出来的来源不在其中：没有找到不等于没人用。
 // 图里别的文件（模型里的贴图、脚本、界面描述）由 FindArchivePathMentions 查。
-[[nodiscard]] std::vector<Usage> FindResourceUsages(const ResourceUsageInputs& inputs, const ResourcePathMatcher& path);
+// variations 见 FindResourceVariations：带编号的模型，写着不带编号那个、而且有这么多种变化的装饰物和可破坏物也算用到。
+[[nodiscard]] std::vector<Usage> FindResourceUsages(const ResourceUsageInputs& inputs, const ResourcePathMatcher& path,
+    std::span<const ResourceVariation> variations = {});
 
 } // namespace War3Map::Services

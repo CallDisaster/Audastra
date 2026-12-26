@@ -22,15 +22,13 @@ bool IsTexture(const QString& key) {
 } // namespace
 
 AssetUsageSearch::AssetUsageSearch(const EditorProject& project, const QString& path)
-    : matcher_(path.toStdString()) {
+    : matcher_(path.toStdString()), companion_(Services::FindResourceCompanion(path.toStdString())),
+      variations_(Services::FindResourceVariations(path.toStdString())) {
     const auto objects = CaptureProjectObjectSources(project);
     const auto edited = project.mapEdits_ ? project.mapEdits_->SharedSnapshot() : nullptr;
     const Services::ResourceUsageInputs inputs{project.triggerDocument_.get(), objects, edited ? edited.get() : project.mapDocument_.get()};
-    usages_ = Services::FindResourceUsages(inputs, matcher_);
-    if (const auto companion = Services::FindResourceCompanion(path.toStdString())) {
-        companion_ = QString::fromStdString(companion->name);
-        companionUsages_ = Services::FindResourceUsages(inputs, companion->matcher);
-    }
+    usages_ = Services::FindResourceUsages(inputs, matcher_, variations_);
+    if (companion_) companionUsages_ = Services::FindResourceUsages(inputs, companion_->matcher);
     for (const auto& source : objects)
         if (source.state != Services::ProjectSearchState::Ready && source.state != Services::ProjectSearchState::Missing)
             unread_ << QString::fromStdString(std::string(ObjectData::NativeFileName(source.type)));
@@ -58,15 +56,20 @@ AssetUsageSearch::AssetUsageSearch(const EditorProject& project, const QString& 
         return false;
     }, unread_);
     files_.insert(files_.end(), std::make_move_iterator(assets.begin()), std::make_move_iterator(assets.end()));
+    for (const auto& entry : project.AssetEntries())
+        if (EditorProject::AssetKey(entry.path).endsWith(QLatin1String(".ai"))) skipped_ << entry.path;
     script_ = files_.size();
     if (!project.campaignScope_) for (const auto* name : {"war3map.j", "scripts\\war3map.j", "war3map.lua"}) member(name);
 }
 
 bool AssetUsageSearch::Step() {
-    if (next_ == script_ && std::any_of(usages_.begin(), usages_.end(), [](const auto& usage) {
+    const auto generated = [](const std::vector<Services::Usage>& usages) {
+        return std::any_of(usages.begin(), usages.end(), [](const auto& usage) {
             return usage.module == Services::UsageModule::Triggers || usage.module == Services::UsageModule::Variables
                 || usage.module == Services::UsageModule::Sounds;
-        })) next_ = files_.size();
+        });
+    };
+    if (next_ == script_ && (generated(usages_) || generated(companionUsages_))) next_ = files_.size();
     if (Finished()) return false;
     const auto at = next_++;
     const auto& file = files_[at];
@@ -76,16 +79,25 @@ bool AssetUsageSearch::Step() {
         return true;
     }
     const auto text = Services::ResourcePathMatcher::Normalize({reinterpret_cast<const char*>(bytes->data()), bytes->size()});
-    const auto count = matcher_.Count(text);
-    if (count == 0) return true;
+    Look(text, matcher_, file.path, usages_);
+    if (companion_) Look(text, companion_->matcher, file.path, companionUsages_);
+    // 图里自带物体表格时，装饰物的模型写在表格里。
+    if (file.path.endsWith(QLatin1String(".slk"), Qt::CaseInsensitive))
+        for (const auto& variation : variations_) Look(text, variation.matcher, file.path, usages_);
+    return true;
+}
+
+void AssetUsageSearch::Look(std::string_view text, const Services::ResourcePathMatcher& path, const QString& file,
+    std::vector<Services::Usage>& usages) {
+    const auto count = path.Count(text);
+    if (count == 0) return;
     Services::Usage usage;
     usage.module = Services::UsageModule::Files;
-    usage.ownerId = "file:" + file.path.toStdString();
-    usage.owner = file.path.toStdString();
+    usage.ownerId = "file:" + file.toStdString();
+    usage.owner = file.toStdString();
     usage.place = Services::UsagePlace::File;
     usage.detail = std::to_string(count);
-    usages_.push_back(std::move(usage));
-    return true;
+    usages.push_back(std::move(usage));
 }
 
 } // namespace War3Map::QtProject

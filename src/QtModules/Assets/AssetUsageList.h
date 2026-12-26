@@ -26,6 +26,7 @@ signals:
 private:
     void Advance();
     void ShowNew();
+    void ShowCompanion();
     void ShowProgress();
     [[nodiscard]] QTreeWidgetItem* Place(const Services::Usage& usage) const;
     [[nodiscard]] QTreeWidgetItem* Note(const QString& text) const;
@@ -34,6 +35,7 @@ private:
     QtProject::AssetUsageSearch search_;
     QTimer timer_;
     int shown_ = 0;                       // 已经列出来的，都排在最前面
+    QTreeWidgetItem* companion_ = nullptr; // 跟着另一个文件用的，列在它下面
     QTreeWidgetItem* progress_ = nullptr; // 最后一行：还在找，或者没有找到
 };
 

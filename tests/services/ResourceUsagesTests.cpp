@@ -28,7 +28,10 @@ void TestPathForms() {
     Expect(count("call AddSpecialEffect(\"war3mapImported\\\\Hero.mdl\", 0, 0)") == 1, "script spelling, .mdl for .mdx");
     Expect(count("WAR3MAPIMPORTED/hero.MDX and war3mapImported\\Hero.mdx") == 2, "case and slash direction do not matter");
     Expect(count("Other\\war3mapImported\\Hero.mdx") == 0, "a longer path is another file");
-    Expect(count("war3mapImported\\Hero.mdx2") == 0 && count("war3mapImported\\Hero") == 0, "the whole name has to be there");
+    Expect(count("war3mapImported\\Hero.mdx2") == 0 && count("war3mapImported\\Hero2") == 0 && count("war3mapImported\\Hero\\Skin.blp") == 0,
+        "the whole name has to be there");
+    Expect(count("K\"war3mapImported\\Hero\"") == 1 && ResourcePathMatcher("Hero.mdx").Count("hero = \"hero\"") == 0,
+        "tables leave the extension out, a bare word is not a path");
 
     const auto value = [](const ResourcePathMatcher& path, std::string_view text) { return path.IsValue(ResourcePathMatcher::Normalize(text)); };
     Expect(value(model, "war3mapImported\\Hero") && value(model, "war3mapImported/Hero.mdl"), "fields may leave the extension out");
@@ -47,10 +50,84 @@ void TestCompanions() {
     const auto value = [&](std::string_view text) { return icon->matcher.IsValue(ResourcePathMatcher::Normalize(text)); };
     Expect(value("ReplaceableTextures\\CommandButtons\\BTNHero.blp") && value("war3mapImported\\BTNHero"), "in whatever folder the icon lies");
     Expect(!value("ReplaceableTextures\\CommandButtons\\BTNHero2.blp"), "another icon");
+    const auto count = [&](std::string_view text) { return icon->matcher.Count(ResourcePathMatcher::Normalize(text)); };
+    Expect(count("call SetIcon(\"ReplaceableTextures\\\\CommandButtons\\\\BTNHero.blp\", 'A000')") == 1 && count("Art=war3mapImported/BTNHero") == 1,
+        "code writes the folder in front of the name");
+    Expect(count("CommandButtonsDisabled\\DISBTNHero.blp") == 0 && count("btnhero = 1") == 0, "the disabled icon itself, a variable");
     const auto portrait = FindResourceCompanion("Units\\Hero_Portrait.mdx");
     Expect(portrait && portrait->name == "Units\\Hero.mdx" && portrait->matcher.IsValue("units\\hero.mdl"), "portrait follows its model");
     Expect(!FindResourceCompanion("war3mapImported\\BTNHero.blp") && !FindResourceCompanion(kModel) && !FindResourceCompanion("_Portrait.mdx"),
         "everything else is found by its own path");
+}
+
+// 装饰物有几种变化时，物编里写的是不带编号的模型，读的是带编号的文件。
+void TestVariations() {
+    const auto splits = [](std::string_view path) {
+        std::string text;
+        for (const auto& variation : FindResourceVariations(path)) {
+            text += std::to_string(variation.number);
+            for (const auto* model : {"doodads\\tree", "doodads\\tree1", "doodads\\tree12"}) if (variation.matcher.IsValue(model)) text += std::string(":") + model + ' ';
+        }
+        return text;
+    };
+    Expect(splits("Doodads\\Tree2.mdx") == "2:doodads\\tree ", "one digit");
+    Expect(splits("Doodads\\Tree12.mdl") == "2:doodads\\tree1 12:doodads\\tree ", "digits may belong to either part");
+    Expect(splits("Doodads\\Tree01.mdx") == "1", "numbers have no leading zero");
+    Expect(splits("Doodads\\Tree.mdx").empty() && splits("Doodads\\Tree2.blp").empty() && splits("Doodads\\2.mdx").empty(), "nothing to split");
+
+    const auto object = [](ObjectData::ObjectType type, const char* id, const char* field, std::string value, const char* counted = nullptr, std::int32_t count = 0) {
+        ObjectData::ObjectRecord record;
+        record.key = {type, id};
+        ObjectData::ObjectModification model;
+        model.key.fieldId = field;
+        model.value = std::move(value);
+        record.modifications.push_back(model);
+        if (counted) {
+            ObjectData::ObjectModification variations;
+            variations.key.fieldId = counted;
+            variations.value = count;
+            record.modifications.push_back(variations);
+        }
+        return record;
+    };
+    const std::vector doodads{object(ObjectData::ObjectType::Doodad, "D000", "dfil", "Doodads\\Tree", "dvar", 3),
+        object(ObjectData::ObjectType::Doodad, "D001", "file", "Doodads\\Tree.mdl", "numVar", 1), // 只有一种变化，读的是不带编号的
+        object(ObjectData::ObjectType::Doodad, "D002", "dfil", "Doodads\\Tree.mdl")};             // 照基础物体，不知道是几种
+    const std::vector gates{object(ObjectData::ObjectType::Destructable, "B000", "bfil", "Doodads/Tree", "bvar", 10)};
+    const std::vector units{object(ObjectData::ObjectType::Unit, "h000", "umdl", "Doodads\\Tree.mdl")}; // 单位没有变化
+    std::vector<ProjectSearchObjectSource> objects(3);
+    objects[0].type = ObjectData::ObjectType::Doodad; objects[0].records = doodads;
+    objects[1].type = ObjectData::ObjectType::Destructable; objects[1].records = gates;
+    objects[2].type = ObjectData::ObjectType::Unit; objects[2].records = units;
+    const auto users = [&](std::string_view path) {
+        std::string text;
+        for (const auto& usage : FindResourceUsages({nullptr, objects, nullptr}, ResourcePathMatcher(path), FindResourceVariations(path)))
+            text += usage.owner + '/' + usage.detail + ' ';
+        return text;
+    };
+    Expect(users("Doodads\\Tree2.mdx") == "D000/dfil D002/dfil B000/bfil ", "third variation: " + users("Doodads\\Tree2.mdx"));
+    Expect(users("Doodads\\Tree3.mdx") == "D002/dfil B000/bfil ", "D000 has only three: " + users("Doodads\\Tree3.mdx"));
+    Expect(users("Doodads\\Tree12.mdx") == "D002/dfil ", "nobody counts that far: " + users("Doodads\\Tree12.mdx"));
+    Expect(users("Doodads\\Tree.mdx") == "D000/dfil D001/file D002/dfil B000/bfil h000/umdl ", "the model itself: " + users("Doodads\\Tree.mdx"));
+    Expect(users("Doodads\\Bush2.mdx").empty(), "another model");
+}
+
+// Lua 文件按模块名加载，不写扩展名，文件夹之间写点。
+void TestLuaModules() {
+    const auto count = [](std::string_view path, std::string_view text) {
+        return ResourcePathMatcher(path).Count(ResourcePathMatcher::Normalize(text));
+    };
+    constexpr std::string_view kLog = "scripts\\util\\Log.lua";
+    for (const std::string_view text : {"local log = require \"scripts.util.log\"", "require('scripts/util/log')", "require ( 'util.log' )",
+             "pcall(require, \"log\")", "local names = {\"util.log\", \"util.math\"}", "dofile(\"scripts\\\\util\\\\log.lua\")",
+             "call Cheat(\"exec-lua: \\\"scripts.util.log\\\"\")", "call Cheat(\"exec-lua:scripts.util.log\")", "exec-lua: \"util.log\"", "exec-lua:util.log"})
+        Expect(count(kLog, text) == 1, "loads the module once: " + std::string(text));
+    for (const std::string_view text : {"print(\"log\")", "prerequire \"log\"", "require \"blog\"", "require \"other.log\"", "require \"util\"",
+             "require \"util.log.lua\"", "require(log)", "call Cheat(\"exec-lua: \\\"main\\\"\")", "-- util.log"})
+        Expect(count(kLog, text) == 0, "does not load the module: " + std::string(text));
+    Expect(count("scripts\\ac\\init.lua", "require 'ac' require 'ac.init'") == 2, "a folder loads its init.lua");
+    Expect(count("main.lua", "call Cheat(\"exec-lua: \\\"main\\\"\") -- main") == 1, "the entry module");
+    Expect(count("war3mapImported\\util.mdx", "require 'util'") == 0, "only Lua files are modules");
 }
 
 std::uint32_t AddArgument(Trigger::TriggerDocument& document, std::string value) {
@@ -184,6 +261,8 @@ int main() {
     try {
         TestPathForms();
         TestCompanions();
+        TestVariations();
+        TestLuaModules();
         TestPlaces();
         std::cout << "ResourceUsages tests passed\n";
         return 0;

@@ -769,6 +769,26 @@ void AssetsModuleTests::PropertiesListEveryPlaceThatUsesTheFile() {
 
     QCOMPARE(LookAtUsages(module, QStringLiteral("Units\\Foo.mdx")),
         (QStringList{QStringLiteral("用到它的地方（0）"), QStringLiteral("没有找到用到它的地方|")}));
+    // 直接放进导入列表：这里的触发器是拼出来的，取不了整图的修订，正式的导入会被拒绝。
+    const auto bringIn = [&](const QString& path, const QByteArray& bytes) {
+        QtProject::PendingImport entry;
+        entry.diskPath = WriteFile(dir, path.section(QLatin1Char('\\'), -1), bytes);
+        entry.archivePath = path;
+        entry.size = bytes.size();
+        project.pendingImports_.push_back(std::move(entry));
+    };
+    // .ai 文件不看：没有找到时写明，找到了就不提。
+    bringIn(QStringLiteral("scripts\\boot.ai"), "x");
+    QCOMPARE(LookAtUsages(module, QStringLiteral("Units\\Foo.mdx"), [](QDialog&, QTreeWidget& list) {
+        QCOMPARE(list.topLevelItem(0)->toolTip(0), QStringLiteral("scripts\\boot.ai"));
+    }), (QStringList{QStringLiteral("用到它的地方（0）"), QStringLiteral("没有找到用到它的地方；有 1 个文件没有查|")}));
+    QCOMPARE(LookAtUsages(module, QStringLiteral("war3mapImported\\BTNHero.blp")), icon);
+    // 装饰物写着 Rock.mdl，有两种变化，读的是 Rock0.mdx 和 Rock1.mdx。
+    constexpr std::string_view rocks = "[D000]\n_parent=\"ARrk\"\nfile=\"Doodads\\\\Rock.mdl\"\nnumVar=2\n";
+    auto doodads = ObjectData::LniObjectCodec(ObjectData::ObjectType::Doodad).Parse(std::as_bytes(std::span(rocks.data(), rocks.size())));
+    project.objectDocuments_[static_cast<int>(ObjectData::ObjectType::Doodad)].reset(dynamic_cast<ObjectData::LniObjectDocument*>(doodads.document.release()));
+    bringIn(QStringLiteral("Doodads\\Rock1.mdx"), "MDLX");
+    QCOMPARE(LookAtUsages(module, QStringLiteral("Doodads\\Rock1.mdx")), (QStringList{QStringLiteral("用到它的地方（1）"), QStringLiteral("装饰物 D000|字段 file")}));
     // 用到按钮图标的地方，也就是用到它的暂停图标的地方。
     project.objectDocuments_[0].reset();
     project.triggerDocument_->argumentNodes[0].value.text = "ReplaceableTextures\\CommandButtons\\BTNOk.blp";
@@ -777,6 +797,13 @@ void AssetsModuleTests::PropertiesListEveryPlaceThatUsesTheFile() {
     QCOMPARE(disabled[0], QStringLiteral("用到它的地方（1）"));
     QCOMPARE(disabled[1], QStringLiteral("跟着 BTNOk.blp 用（1）|"));
     QVERIFY2(disabled[2].startsWith(QStringLiteral("> 触发器 Setup|动作 · 显示图标")), qPrintable(disabled[2]));
+    // 按钮图标只写在图里的文件里，暂停图标也算有人用。
+    bringIn(QStringLiteral("skin.txt"), "Art=ReplaceableTextures\\CommandButtons\\BTNOk.blp");
+    project.triggerDocument_->argumentNodes[0].value.text.clear();
+    const auto written = LookAtUsages(module, QStringLiteral("ReplaceableTextures\\CommandButtonsDisabled\\DISBTNOk.blp"));
+    QCOMPARE(written.size(), 3);
+    QCOMPARE(written[0], disabled[0]); QCOMPARE(written[1], disabled[1]);
+    QVERIFY2(written[2].startsWith(QStringLiteral("> 文件 skin.txt|")), qPrintable(written[2]));
 }
 
 // 双击一处就去那里。路径改了还没确定：能用的一起改掉，不能用的先留在窗口里。

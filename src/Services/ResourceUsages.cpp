@@ -6,6 +6,9 @@
 #include "War3MapCore/ObjectData/SkinFieldOverlay.h"
 #include "War3MapCore/Services/NameResolution.h"
 
+#include <algorithm>
+#include <charconv>
+#include <optional>
 #include <set>
 #include <variant>
 
@@ -14,7 +17,8 @@ namespace {
 
 class Finder {
 public:
-    Finder(const ResourceUsageInputs& inputs, const ResourcePathMatcher& path) : inputs_(inputs), path_(path) {
+    Finder(const ResourceUsageInputs& inputs, const ResourcePathMatcher& path, std::span<const ResourceVariation> variations)
+        : inputs_(inputs), path_(path), variations_(variations) {
         // 路径偶尔也写在字符串表里：先找出是哪几条，参数和字段只比编号。
         if (inputs.map && inputs.map->Strings())
             for (const auto& entry : inputs.map->Strings()->entries)
@@ -91,6 +95,26 @@ private:
         return 1; // 路径断在两行里不会出现；真有就指到开头
     }
 
+    // 装饰物和可破坏物的模型写着不带编号的那个，这个文件是其中一种变化。没写有几种变化时照基础物体，不知道是几种，也算。
+    [[nodiscard]] bool Varied(const ObjectData::ObjectRecord& record, const ObjectData::ObjectModification& modification) const {
+        if (variations_.empty() || (record.key.type != ObjectData::ObjectType::Doodad && record.key.type != ObjectData::ObjectType::Destructable)
+            || !IsField(modification, {"file", "dfil", "bfil"})) return false;
+        std::optional<std::uint32_t> count;
+        for (const auto& other : record.modifications)
+            if (IsField(other, {"numvar", "dvar", "bvar"})) {
+                const auto text = ObjectData::ValueToDisplayString(other.value);
+                std::uint32_t number = 0;
+                if (std::from_chars(text.data(), text.data() + text.size(), number).ec == std::errc{}) count = number;
+            }
+        const auto model = ResourcePathMatcher::Normalize(ObjectData::ValueToDisplayString(modification.value));
+        return std::any_of(variations_.begin(), variations_.end(), [&](const ResourceVariation& variation) {
+            return (!count || (*count > 1 && variation.number < *count)) && variation.matcher.IsValue(model);
+        });
+    }
+    static bool IsField(const ObjectData::ObjectModification& modification, std::initializer_list<std::string_view> names) {
+        return std::find(names.begin(), names.end(), Text::LowerAscii(modification.key.fieldId)) != names.end();
+    }
+
     void Objects() {
         for (const auto& source : inputs_.objects) {
             const auto look = [&](const ObjectData::ObjectKey& key, const ObjectData::ObjectRecord* record) {
@@ -103,7 +127,7 @@ private:
                             || std::is_same_v<T, ObjectData::EnumValue>) return value.value;
                         else return {};
                     }, modification.value);
-                    if (!Mentions(text) || !fields.insert(modification.key.fieldId).second) return;
+                    if ((!Mentions(text) && !(record && Varied(*record, modification))) || !fields.insert(modification.key.fieldId).second) return;
                     Usage usage;
                     usage.module = UsageModule::Objects;
                     usage.ownerId = ObjectOwnerId(key);
@@ -154,14 +178,16 @@ private:
 
     const ResourceUsageInputs& inputs_;
     const ResourcePathMatcher& path_;
+    std::span<const ResourceVariation> variations_;
     std::set<std::uint32_t> strings_;
     std::vector<Usage> found_;
 };
 
 } // namespace
 
-std::vector<Usage> FindResourceUsages(const ResourceUsageInputs& inputs, const ResourcePathMatcher& path) {
-    return Finder(inputs, path).Run();
+std::vector<Usage> FindResourceUsages(const ResourceUsageInputs& inputs, const ResourcePathMatcher& path,
+    std::span<const ResourceVariation> variations) {
+    return Finder(inputs, path, variations).Run();
 }
 
 } // namespace War3Map::Services

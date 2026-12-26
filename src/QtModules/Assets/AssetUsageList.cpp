@@ -27,16 +27,7 @@ AssetUsageList::AssetUsageList(const QtProject::EditorProject& project, const QS
     header()->setSectionsMovable(false);
     header()->resizeSection(0, 260);
     ShowNew();
-    if (const auto& usages = search_.CompanionUsages(); !usages.empty()) {
-        auto* companion = Note(tr("跟着 %1 用（%2）").arg(search_.Companion(), QString::number(usages.size())));
-        addTopLevelItem(companion);
-        companion->setFirstColumnSpanned(true);
-        for (const auto& usage : usages) {
-            if (companion->childCount() == kMaxRows) break;
-            companion->addChild(Place(usage));
-        }
-        companion->setExpanded(true);
-    }
+    ShowCompanion();
     if (search_.ReplacesGameFile()) {
         auto* game = Note(tr("代替游戏自带的同名文件"));
         addTopLevelItem(game);
@@ -51,15 +42,31 @@ AssetUsageList::AssetUsageList(const QtProject::EditorProject& project, const QS
 }
 
 void AssetUsageList::Advance() {
+    const int before = Count();
     // 每次只占一小会儿，窗口照常能点能关。
     QElapsedTimer spent;
     spent.start();
     while (search_.Step()) if (spent.elapsed() >= 12) break;
     if (search_.Finished()) timer_.stop();
-    const int before = shown_;
     ShowNew();
+    ShowCompanion();
     ShowProgress();
-    if (shown_ != before || search_.Finished()) emit CountChanged();
+    if (Count() != before || search_.Finished()) emit CountChanged();
+}
+
+void AssetUsageList::ShowCompanion() {
+    const auto& usages = search_.CompanionUsages();
+    if (usages.empty()) return;
+    const bool first = !companion_;
+    if (first) {
+        companion_ = Note({});
+        insertTopLevelItem(shown_, companion_);
+        companion_->setFirstColumnSpanned(true);
+    }
+    for (auto row = static_cast<std::size_t>(companion_->childCount()); row < usages.size() && row < kMaxRows; ++row)
+        companion_->addChild(Place(usages[row]));
+    companion_->setText(0, tr("跟着 %1 用（%2）").arg(search_.Companion(), QString::number(usages.size())));
+    if (first) companion_->setExpanded(true);
 }
 
 void AssetUsageList::ShowNew() {
@@ -69,12 +76,15 @@ void AssetUsageList::ShowNew() {
 
 void AssetUsageList::ShowProgress() {
     QStringList parts;
-    const auto& unread = search_.Unread();
+    auto unread = search_.Unread();
     if (!search_.Finished()) parts << tr("正在查找，还有 %1 个文件").arg(search_.FilesLeft());
     else {
         if (const int more = static_cast<int>(search_.Usages().size()) - shown_; more > 0) parts << tr("还有 %1 处没有列出").arg(more);
-        if (topLevelItemCount() == (progress_ ? 1 : 0)) parts << tr("没有找到用到它的地方");
-        if (!unread.isEmpty()) parts << tr("有 %1 个文件读不出来，没有查").arg(unread.size());
+        if (topLevelItemCount() == (progress_ ? 1 : 0)) {
+            parts << tr("没有找到用到它的地方");
+            unread += search_.Skipped();
+        }
+        if (!unread.isEmpty()) parts << tr("有 %1 个文件没有查").arg(unread.size());
     }
     if (parts.isEmpty()) {
         delete std::exchange(progress_, nullptr);
