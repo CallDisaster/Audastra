@@ -27,7 +27,7 @@ constexpr std::array<std::pair<ObjectType, const char*>, 7> kObjectFiles{{
     {ObjectType::Buff, "war3map.w3h"}, {ObjectType::Upgrade, "war3map.w3q"}, {ObjectType::Doodad, "war3map.w3d"},
     {ObjectType::Destructable, "war3map.w3b"}}};
 
-// 自定义物体的 profile 节追加到该类型会加载的一个文件里；新 ID 不与任何已有节同名。
+// 自定义物体的 profile 节追加到按类型固定的一个文件里；新 ID 不与任何已有节同名。
 std::string ProfileOutput(ObjectType type) {
     switch (type) {
     case ObjectType::Unit: return "Units\\CampaignUnitStrings.txt";
@@ -136,9 +136,12 @@ struct ObjectSource {
     std::map<std::string, ProfileEntry> profile;         // 小写键
 };
 
+// 游戏把全部 profile 文件当成一个库：节名不分大小写，同一个键先读到的算数。
 class Profiles {
 public:
-    explicit Profiles(const SourceView& view) : view_(view) {}
+    explicit Profiles(const SourceView& view) : view_(view) {
+        for (const auto& path : StandardObjectCatalog::GameProfileFiles()) order_.push_back(File(path));
+    }
     const RawProfileFile* File(const std::string& path) {
         const auto key = Lower(path);
         if (auto found = files_.find(key); found != files_.end()) return found->second ? &*found->second : nullptr;
@@ -147,16 +150,15 @@ public:
         if (loaded) slot = ParseRawProfile(std::move(loaded->text));
         return slot ? &*slot : nullptr;
     }
-    std::map<std::string, ProfileEntry> Merged(const std::vector<std::string>& paths, std::string_view id) {
+    std::map<std::string, ProfileEntry> Merged(std::string_view id) const {
         std::map<std::string, ProfileEntry> merged;
         const auto lowerId = LowerAscii(id);
-        for (const auto& path : paths) {
-            const auto* file = File(path);
+        for (const auto* file : order_) {
             if (!file) continue;
             const auto found = file->sectionsByLowerId.find(lowerId);
             if (found == file->sectionsByLowerId.end()) continue;
             for (const auto index : found->second)
-                for (const auto& entry : file->sections[index].entries) merged[LowerAscii(entry.key)] = entry;
+                for (const auto& entry : file->sections[index].entries) merged.try_emplace(LowerAscii(entry.key), entry);
         }
         return merged;
     }
@@ -170,6 +172,7 @@ public:
 private:
     const SourceView& view_;
     std::map<std::string, std::optional<RawProfileFile>> files_;
+    std::vector<const RawProfileFile*> order_; // 游戏读入的先后；空表示没有这个文件
 };
 
 Result<FamilyData> LoadFamily(const SourceView& view, const CatalogSourceSpec& spec, Profiles& profiles) {
@@ -191,7 +194,7 @@ ObjectSource SourceOf(const FamilyData& family, Profiles& profiles, std::string_
         const auto row = table.rows.find(std::string(id));
         source.rows.push_back(row == table.rows.end() ? nullptr : &table.cells.at(row->second));
     }
-    source.profile = profiles.Merged(family.spec.profileFiles, id);
+    source.profile = profiles.Merged(id);
     return source;
 }
 
@@ -491,7 +494,7 @@ Result<SlkOptimizerResult> OptimizeObjectDataToSlk(const SlkOptimizerInput& inpu
         auto family = LoadFamily(before, *spec, beforeProfiles);
         if (!family.Succeeded()) { Result<SlkOptimizerResult> failed; failed.diagnostics = family.diagnostics; return failed; }
         const auto& tables = family.value->tables;
-        // 首选文件不存在时退回该类型会加载的第一个 profile 文件。
+        // 首选文件不存在时退回能读到的第一个 profile 文件。
         auto profileOutput = ProfileOutput(type);
         if (!profileOutput.empty() && !beforeProfiles.File(profileOutput)) {
             profileOutput.clear();

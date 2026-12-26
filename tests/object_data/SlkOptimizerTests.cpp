@@ -271,10 +271,29 @@ void NothingToConvert() {
     Check(result.Succeeded() && result.value->replacements.empty() && result.value->convertedObjects == 0, "no custom objects means no changes");
 }
 
+// 几个文件都写了同一个键：抄给自定义物体的必须是游戏先读到的那一份，节写在哪一类的文件里、大小写如何都一样。
+void FirstDefinitionIsInherited() {
+    Fixture fixture;
+    if (!fixture.schema) return;
+    fixture.game["Units/CampaignUnitStrings.txt"] += "[HFOO]\r\nName=Campaign Footman\r\nName=Repeated\r\n";
+    fixture.game["Units/ItemStrings.txt"] = "[hfoo]\r\nName=Too late\r\nHotkey=F\r\n";
+    auto units = NativeObjectDocument::CreateEmpty(ObjectType::Unit);
+    Check(units.value->AddCustomObject("h001", "hfoo").Succeeded(), "custom unit with an inherited name");
+    fixture.map["war3map.w3u"] = Encode(ObjectType::Unit, *units.value);
+    const auto result = OptimizeObjectDataToSlk(fixture.Input());
+    Check(result.Succeeded() && result.value->convertedObjects == 1, "unit with repeated profile keys converted");
+    const auto* profile = result.Succeeded() ? Find(*result.value, "Units\\CampaignUnitStrings.txt") : nullptr;
+    const auto sections = profile ? War3Map::Text::ParseProfile(Text(profile->bytes)) : decltype(War3Map::Text::ParseProfile({})){};
+    const auto section = sections.find("h001");
+    Check(section != sections.end() && section->second.at("name") == "Campaign Footman" && section->second.at("hotkey") == "F"
+        && section->second.at("ubertip") == "\"Basic, sturdy unit.\"", "the definition the game reads first is inherited, whichever file holds it");
+}
+
 } // namespace
 
 int main() {
     UnitsAndAbilities();
+    FirstDefinitionIsInherited();
     LniRejected();
     NothingToConvert();
     if (failures) { std::cerr << failures << " failure(s)\n"; return 1; }

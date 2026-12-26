@@ -251,15 +251,15 @@ void StrictProfileHeaderAndLegacyCompatibility() {
         "legacy non-strict parser retains the former skip behavior without lower-file fallback");
 
     map.files["UNITS\\PROFILE.TXT"] = Bytes("\xEF\xBB\xBF// [comment\r\n; [another comment\r\n"
-        "[D003]\r\nName=First\r\nName=Second\r\n[D003] // retained suffix\r\n"
-        "Name=\"Last,Name\",ignored\r\nArt=Textures\\CaseSensitive.blp\r\n[d003]\r\nName=lower\r\n");
+        "[D003]\r\nName=\"First,Name\",ignored\r\nName=Second\r\n[D003] // retained suffix\r\n"
+        "Name=Third\r\nArt=Textures\\CaseSensitive.blp\r\n[d003]\r\nName=lower\r\n");
     const auto accepted = EffectiveObjectCatalog::Capture(reader, Options());
     Check(accepted.Succeeded(), "strict profile still accepts BOM, CRLF, comments and repeated sections and keys");
     if (accepted.Succeeded()) {
         const auto* upper = accepted.value->Catalog().Find(ObjectType::Doodad, "D003");
         const auto* lower = accepted.value->Catalog().Find(ObjectType::Doodad, "d003");
-        Check(upper && lower && upper->displayName == "Last,Name" && lower->displayName == "lower"
-            && upper->Field("art") == "Textures\\CaseSensitive.blp", "last-wins values, rawcode case, CSV and paths are unchanged");
+        Check(upper && lower && upper->displayName == "First,Name" && lower->displayName == "First,Name"
+            && upper->Field("art") == "Textures\\CaseSensitive.blp", "first-wins values, sections without case, CSV and paths are unchanged");
     }
 }
 } // namespace

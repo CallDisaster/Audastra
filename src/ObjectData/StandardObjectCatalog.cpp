@@ -15,6 +15,7 @@
 
 namespace War3Map::ObjectData {
 namespace {
+using namespace std::string_view_literals;
 
 using Fields = std::unordered_map<std::string, std::string>;
 using Rows = std::map<std::string, Fields>;
@@ -102,10 +103,12 @@ Result<Rows> ParseSlk(std::string_view text, std::set<std::string>* repeatedRows
     return Result<Rows>::Success(std::move(rows));
 }
 
+// 读 profile 文件时，会让“字段完整”说不准的地方。
 struct ProfileCoverage {
-    bool complete = true;
-    std::set<std::string> repeatedSections;
+    bool complete = true;                    // 文件读到了，每一行都知道属于哪一节
+    std::set<std::string> uncertainSections; // 节或键重复，或节里有认不出的行
 };
+// 节名和键名统一为小写。同一个键先写的算数，与原版读这些文件的结果相同。
 Result<Rows> ParseProfile(std::string_view text, bool rejectInvalid, std::string_view path,
     ProfileCoverage* coverage = nullptr) {
     Rows rows;
@@ -122,27 +125,29 @@ Result<Rows> ParseProfile(std::string_view text, bool rejectInvalid, std::string
             if (rejectInvalid && closing == std::string_view::npos)
                 return Result<Rows>::Failure("Object.Catalog", "OBJECT_CATALOG_PROFILE_SYNTAX",
                     std::string(path) + " 第 " + std::to_string(lineNumber) + " 行的 section 头缺少右方括号 ]。");
-            section = closing == std::string_view::npos ? std::string{} : std::string(War3Map::Text::TrimCWhitespace(line.substr(1, closing - 1)));
+            section = closing == std::string_view::npos ? std::string{}
+                : War3Map::Text::LowerAscii(War3Map::Text::TrimCWhitespace(line.substr(1, closing - 1)));
             if (coverage) {
                 if (closing == std::string_view::npos || section.empty()) coverage->complete = false;
-                if (!rows.try_emplace(section).second) coverage->repeatedSections.insert(section);
+                if (!rows.try_emplace(section).second) coverage->uncertainSections.insert(section);
                 if (closing != std::string_view::npos) {
                     const auto tail = War3Map::Text::TrimCWhitespace(line.substr(closing + 1));
-                    if (!tail.empty() && !tail.starts_with("//") && !tail.starts_with(';')) coverage->complete = false;
+                    if (!tail.empty() && !tail.starts_with("//") && !tail.starts_with(';')) coverage->uncertainSections.insert(section);
                 }
             }
             continue;
         }
+        const auto uncertain = [&] {
+            if (!coverage) return;
+            if (section.empty()) coverage->complete = false; else coverage->uncertainSections.insert(section);
+        };
         const auto equals = line.find('=');
-        if (equals == std::string_view::npos) { if (coverage) coverage->complete = false; continue; }
         const auto key = War3Map::Text::TrimCWhitespace(line.substr(0, equals));
-        if (key.empty()) { if (coverage) coverage->complete = false; continue; }
-        if (coverage) {
-            if (section.empty()) coverage->complete = false;
-            else if (rows[section].contains(War3Map::Text::LowerAscii(key))) coverage->repeatedSections.insert(section);
-        }
+        if (equals == std::string_view::npos || key.empty()) { uncertain(); continue; }
         // 保留 CSV/路径/转义符，显示名称和图标再独立取首项。
-        rows[section][War3Map::Text::LowerAscii(key)] = std::string(War3Map::Text::TrimCWhitespace(line.substr(equals + 1)));
+        const bool added = rows[section].try_emplace(War3Map::Text::LowerAscii(key),
+            War3Map::Text::TrimCWhitespace(line.substr(equals + 1))).second;
+        if (!added || section.empty()) uncertain();
     }
     return Result<Rows>::Success(std::move(rows));
 }
@@ -206,6 +211,7 @@ struct SpecTables {
     std::vector<StandardObjectEntry> entries; // 按 rawcode 升序
     std::vector<char> ambiguous;              // 与 entries 同下标；分给多核写，不用 vector<bool>
     std::set<std::string> ambiguousRows;
+    std::set<std::string> uncertainSections;  // 小写节名
     bool completeSources = false;
 };
 
@@ -217,7 +223,7 @@ const StandardObjectEntry* FindEntry(const std::vector<StandardObjectEntry>& ent
 
 struct FieldRef { const std::string* value = nullptr; const std::string* sourceFile = nullptr; };
 
-// 展示字段的一个来源：目录里的物体，或只有 profile 节的原型（后写入的文件覆盖先写入的）。
+// 展示字段的一个来源：目录里的物体，或只有 profile 节的原型（先读到的文件算数）。
 FieldRef EntryField(const StandardObjectEntry& entry, const std::string& key) {
     const auto found = entry.fields.find(key);
     if (found == entry.fields.end()) return {};
@@ -226,16 +232,17 @@ FieldRef EntryField(const StandardObjectEntry& entry, const std::string& key) {
 }
 FieldRef DonorField(const SpecTables& tables, const std::string& rawcode, const std::string& key) {
     if (rawcode.size() != 4) return {};
-    for (auto profile = tables.profiles.rbegin(); profile != tables.profiles.rend(); ++profile) {
-        const auto row = profile->table->parsed.value->find(rawcode);
-        if (row == profile->table->parsed.value->end()) continue;
+    const auto section = War3Map::Text::LowerAscii(rawcode);
+    for (const auto& profile : tables.profiles) {
+        const auto row = profile.table->parsed.value->find(section);
+        if (row == profile.table->parsed.value->end()) continue;
         const auto found = row->second.find(key);
-        if (found != row->second.end()) return {&found->second, &profile->table->path};
+        if (found != row->second.end()) return {&found->second, &profile.table->path};
     }
     return {};
 }
 
-struct PresentationField { std::string value, rawcode, sourceFile; };
+struct PresentationField { std::string value, rawcode, sourceFile, field; };
 PresentationField PresentationValue(const StandardObjectEntry& entry,
     const std::vector<std::string>& candidates, const std::string& parentField, const SpecTables& tables) {
     // 部分原生 code 只有 profile 原型，不在 SLK 可选择物体集合中。
@@ -253,7 +260,8 @@ PresentationField PresentationValue(const StandardObjectEntry& entry,
             if (!found.value) continue;
             explicitlySet = true;
             const auto value = FirstValue(*found.value);
-            if (Present(value)) return {value, currentRawcode, found.sourceFile ? *found.sourceFile : std::string{}};
+            if (Present(value)) return {value, currentRawcode, found.sourceFile ? *found.sourceFile : std::string{},
+                War3Map::Text::LowerAscii(candidate)};
         }
         // 显式清空的字段不应被基类图标/名称重新填上。
         if (explicitlySet || parentField.empty()) break;
@@ -265,7 +273,7 @@ PresentationField PresentationValue(const StandardObjectEntry& entry,
 }
 
 // 把各张表里属于这个物体的行依次并入。行只属于一个物体，SLK 的值可以直接移走；profile 表由几类共用，只能复制。
-// 写入顺序与逐表处理时相同，字段表的遍历顺序也就不变。
+// SLK 后面的表覆盖前面的；profile 覆盖 SLK，几个 profile 文件都写了的键以先读到的为准。
 void MergeEntryFields(SpecTables& tables, std::size_t index) {
     auto& entry = tables.entries[index];
     const std::string& id = entry.key.rawcode;
@@ -281,15 +289,16 @@ void MergeEntryFields(SpecTables& tables, std::size_t index) {
         }
         entry.sourceFiles.push_back(source.path);
     }
+    const auto section = War3Map::Text::LowerAscii(id);
     for (const auto& profile : tables.profiles) {
-        const auto row = profile.table->parsed.value->find(id);
+        const auto row = profile.table->parsed.value->find(section);
         if (row == profile.table->parsed.value->end()) continue;
         const auto& path = profile.table->path;
         for (const auto& [key, value] : row->second) {
             const auto previous = entry.fieldSourceFiles.find(key);
             if (previous != entry.fieldSourceFiles.end()
                 && std::find(entry.profileSectionFiles.begin(), entry.profileSectionFiles.end(), previous->second)
-                    != entry.profileSectionFiles.end()) tables.ambiguous[index] = 1;
+                    != entry.profileSectionFiles.end()) { tables.ambiguous[index] = 1; continue; }
             entry.fields[key] = value;
             entry.fieldSourceFiles[key] = path;
         }
@@ -304,11 +313,24 @@ void PresentEntry(SpecTables& tables, std::size_t index, const Fields& strings, 
     auto& entry = tables.entries[index];
     entry.completeProfileAndSlk = tables.completeSources && !tables.ambiguous[index]
         && !tables.ambiguousRows.contains(entry.key.rawcode) && !entry.profileSectionFiles.empty()
+        && !tables.uncertainSections.contains(War3Map::Text::LowerAscii(entry.key.rawcode))
         && std::all_of(spec.slkFiles.begin(), spec.slkFiles.end(), [&](const auto& path) {
             return std::find(entry.sourceFiles.begin(), entry.sourceFiles.end(), path) != entry.sourceFiles.end();
         });
+    const auto own = [&](std::string_view key) { return Resolve(FirstValue(Get(entry.fields, key)), strings, table); };
     auto name = PresentationValue(entry, spec.nameFields, spec.presentationParentField, tables);
-    entry.displayName = Resolve(std::move(name.value), strings, table);
+    auto& parts = entry.nameParts;
+    if (entry.key.type == ObjectType::Buff) parts.tooltip = own("bufftip");
+    // 只有提示文字的魔法效果没有“名字”：地图给它起名、改提示文字时，两样要分得清。
+    if (name.field != "bufftip" || parts.tooltip.empty()) parts.name = Resolve(std::move(name.value), strings, table);
+    parts.suffix = own("editorsuffix");
+    if (!Present(parts.suffix) || parts.suffix.starts_with("WESTRING_")) parts.suffix.clear();
+    if (entry.key.type == ObjectType::Unit) {
+        parts.campaign = Get(entry.fields, "campaign") == "1";
+        parts.properName = own("propernames");
+        if (!Present(parts.properName)) parts.properName.clear();
+    }
+    entry.displayName = EditorObjectName(entry.key.type, parts);
     entry.nameSourceRawcode = std::move(name.rawcode);
     entry.nameSourceFile = std::move(name.sourceFile);
     entry.nameResolved = Present(entry.displayName) && !entry.displayName.starts_with("WESTRING_");
@@ -323,18 +345,47 @@ void PresentEntry(SpecTables& tables, std::size_t index, const Fields& strings, 
         Get(entry.fields, "useineditor") != "0" && Get(entry.fields, "hiddenineditor") != "1";
 }
 
-std::vector<std::string> Profiles(std::string_view suffix, bool ability = false) {
+void AddProfiles(std::vector<std::string>& paths, std::initializer_list<std::string_view> prefixes, std::string_view name) {
+    for (const auto prefix : prefixes) paths.push_back("Units/" + std::string(prefix) + std::string(name) + ".txt");
+}
+
+// 原版编辑器读 profile 文件的先后：不分类别，全部读进一个库。
+std::vector<std::string> EditorProfileFiles() {
     std::vector<std::string> paths;
-    std::vector<std::string> prefixes{"Human", "Orc", "Undead", "NightElf", "Neutral", "Campaign"};
-    if (ability) { prefixes.insert(prefixes.begin(), "Common"); prefixes.push_back("Item"); }
-    for (const auto& prefix : prefixes) {
-        paths.push_back("Units/" + prefix + std::string(suffix) + "Func.txt");
-        paths.push_back("Units/" + prefix + std::string(suffix) + "Strings.txt");
-    }
+    const auto units = {"Human"sv, "Neutral"sv, "NightElf"sv, "Orc"sv, "Undead"sv, "Campaign"sv};
+    const auto abilities = {"Human"sv, "Neutral"sv, "NightElf"sv, "Orc"sv, "Undead"sv, "Common"sv, "Item"sv, "Campaign"sv};
+    const auto upgrades = {"Human"sv, "Orc"sv, "Undead"sv, "NightElf"sv, "Campaign"sv, "Neutral"sv};
+    AddProfiles(paths, units, "UnitStrings");
+    AddProfiles(paths, {""sv}, "UnitGlobalStrings");
+    AddProfiles(paths, units, "UnitFunc");
+    AddProfiles(paths, {""sv}, "ItemStrings");
+    AddProfiles(paths, {""sv}, "ItemFunc");
+    AddProfiles(paths, abilities, "AbilityFunc");
+    AddProfiles(paths, abilities, "AbilityStrings");
+    AddProfiles(paths, upgrades, "UpgradeFunc");
+    AddProfiles(paths, upgrades, "UpgradeStrings");
+    return paths;
+}
+
+// 这一类物体自己的 profile 文件。
+std::vector<std::string> OwnProfileFiles(std::string_view kind) {
+    auto paths = EditorProfileFiles();
+    std::erase_if(paths, [&](const std::string& path) {
+        return !path.ends_with(std::string(kind) + "Func.txt") && !path.ends_with(std::string(kind) + "Strings.txt");
+    });
     return paths;
 }
 
 } // namespace
+
+std::string EditorObjectName(ObjectType type, const ObjectNameParts& parts) {
+    std::string name = type == ObjectType::Unit && parts.campaign && !parts.properName.empty() ? parts.properName : parts.name;
+    if (name.empty() && type == ObjectType::Buff) name = parts.tooltip;
+    // 原版编辑器里物品和装饰物不带后缀，资料里写了也不显示。
+    if (name.empty() || parts.suffix.empty() || type == ObjectType::Item || type == ObjectType::Doodad) return name;
+    if (parts.suffix.front() != ' ') name += ' ';
+    return name + parts.suffix;
+}
 
 std::string_view StandardObjectEntry::Field(std::string_view name) const {
     const auto found = fields.find(War3Map::Text::LowerAscii(name));
@@ -342,18 +393,45 @@ std::string_view StandardObjectEntry::Field(std::string_view name) const {
 }
 
 std::vector<CatalogSourceSpec> StandardObjectCatalog::DefaultSources() {
-    return {
+    const auto profiles = EditorProfileFiles();
+    std::vector<CatalogSourceSpec> sources{
         {ObjectType::Unit, {"Units/UnitData.slk", "Units/UnitUI.slk", "Units/UnitBalance.slk",
-            "Units/UnitWeapons.slk", "Units/UnitAbilities.slk"}, Profiles("Unit")},
-        {ObjectType::Ability, {"Units/AbilityData.slk"}, Profiles("Ability", true),
+            "Units/UnitWeapons.slk", "Units/UnitAbilities.slk"}, profiles},
+        {ObjectType::Ability, {"Units/AbilityData.slk"}, profiles,
             {"name", "editorname", "bufftip"}, {"art", "researchart", "icon"}, "code"},
-        {ObjectType::Item, {"Units/ItemData.slk"}, {"Units/ItemFunc.txt", "Units/ItemStrings.txt"}},
-        {ObjectType::Buff, {"Units/AbilityBuffData.slk"}, Profiles("Ability", true),
+        {ObjectType::Item, {"Units/ItemData.slk"}, profiles},
+        {ObjectType::Buff, {"Units/AbilityBuffData.slk"}, profiles,
             {"editorname", "name", "bufftip"}, {"buffart", "art", "icon"}, "code"},
-        {ObjectType::Upgrade, {"Units/UpgradeData.slk"}, Profiles("Upgrade")},
+        {ObjectType::Upgrade, {"Units/UpgradeData.slk"}, profiles},
         {ObjectType::Doodad, {"Doodads/Doodads.slk"}, {}},
         {ObjectType::Destructable, {"Units/DestructableData.slk"}, {}},
     };
+    for (auto& source : sources) switch (source.type) {
+    case ObjectType::Unit: source.ownProfileFiles = OwnProfileFiles("Unit"); break;
+    case ObjectType::Item: source.ownProfileFiles = OwnProfileFiles("Item"); break;
+    case ObjectType::Ability:
+    case ObjectType::Buff: source.ownProfileFiles = OwnProfileFiles("Ability"); break;
+    case ObjectType::Upgrade: source.ownProfileFiles = OwnProfileFiles("Upgrade"); break;
+    default: break;
+    }
+    return sources;
+}
+
+std::vector<std::string> StandardObjectCatalog::GameProfileFiles() {
+    std::vector<std::string> paths;
+    const auto units = {"Campaign"sv, "Human"sv, "Neutral"sv, "NightElf"sv, "Orc"sv, "Undead"sv};
+    const auto abilities = {"Campaign"sv, "Common"sv, "Human"sv, "Neutral"sv, "NightElf"sv, "Orc"sv, "Undead"sv, "Item"sv};
+    const auto upgrades = {"Campaign"sv, "Human"sv, "NightElf"sv, "Orc"sv, "Undead"sv, "Neutral"sv};
+    AddProfiles(paths, units, "UnitStrings");
+    AddProfiles(paths, {""sv}, "UnitGlobalStrings");
+    AddProfiles(paths, units, "UnitFunc");
+    AddProfiles(paths, abilities, "AbilityStrings");
+    AddProfiles(paths, abilities, "AbilityFunc");
+    AddProfiles(paths, upgrades, "UpgradeStrings");
+    AddProfiles(paths, upgrades, "UpgradeFunc");
+    AddProfiles(paths, {""sv}, "ItemStrings");
+    AddProfiles(paths, {""sv}, "ItemFunc");
+    return paths;
 }
 
 Result<StandardObjectCatalog> StandardObjectCatalog::Load(
@@ -452,7 +530,7 @@ Result<StandardObjectCatalog> StandardObjectCatalog::Load(
         if (!table->parsed.Succeeded()) { append(table->parsed.diagnostics); continue; }
         for (const auto& [section, values] : *table->parsed.value) {
             (void)section;
-            for (const auto& [key, value] : values) strings[key] = value;
+            for (const auto& [key, value] : values) strings.try_emplace(key, value);
         }
     }
 
@@ -465,9 +543,12 @@ Result<StandardObjectCatalog> StandardObjectCatalog::Load(
             if (!table->loaded || !table->parsed.Succeeded()) current.completeSources = false;
             current.ambiguousRows.insert(table->repeatedRows.begin(), table->repeatedRows.end());
         }
+        const auto& own = current.spec->ownProfileFiles;
         for (const auto& profile : current.profiles) {
-            current.completeSources = current.completeSources && profile.table->coverage.complete;
-            current.ambiguousRows.insert(profile.table->coverage.repeatedSections.begin(), profile.table->coverage.repeatedSections.end());
+            const auto& table = *profile.table;
+            const bool needed = table.loaded || own.empty() || std::find(own.begin(), own.end(), table.path) != own.end();
+            current.completeSources = current.completeSources && (!needed || table.coverage.complete);
+            current.uncertainSections.insert(table.coverage.uncertainSections.begin(), table.coverage.uncertainSections.end());
         }
         const auto& definitions = *current.slk.front();
         if (!definitions.loaded || !definitions.parsed.Succeeded()) continue;

@@ -320,7 +320,7 @@ int RunObjectModelList(const std::filesystem::path& gameRoot, const std::filesys
                 ++sourceRows;
             }
         }
-        for (const auto& file : source.profileFiles) {
+        for (const auto& file : source.ownProfileFiles) {
             if (!game.HasFile(file)) continue;
             auto bytes = game.ReadFileBounded(file, 32 * 1024 * 1024);
             if (!bytes.Succeeded()) { PrintDiagnostics(bytes.diagnostics); return 1; }
