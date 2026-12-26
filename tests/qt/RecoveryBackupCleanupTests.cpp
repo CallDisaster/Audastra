@@ -42,6 +42,7 @@ private slots:
     void OnlyOwnOldPointsAreCleared();
     void ProjectsSavedAsPointsAreKept();
     void PointFilesAreKnownHoweverTheyAreWritten();
+    void EarlierPointsGoWithTheOneThatContinuesThem();
 };
 
 void RecoveryBackupCleanupTests::ConfirmedOldCopyIsDeletedWhileCurrentStays() {
@@ -198,6 +199,37 @@ void RecoveryBackupCleanupTests::PointFilesAreKnownHoweverTheyAreWritten() {
     const auto existing = RecoveryFolder() + '/' + name; QVERIFY(Write(existing, "x"));
     const auto remove = qScopeGuard([&] { QFile::remove(existing); });
     QVERIFY(known(existing.toUpper()) && IsLeftRecoveryPoint(existing.toUpper()) && IsLeftRecoveryPoint(link + '/' + name));
+}
+
+// 一个接着一个崩下来的：最后那个存好以后，前面的一起删；没存就关掉的只删它自己。
+void RecoveryBackupCleanupTests::EarlierPointsGoWithTheOneThatContinuesThem() {
+    using namespace War3Map::QtProject;
+    // 谁接着谁记在设置里，没有单位名时设置存不下来。
+    const auto organisation = QCoreApplication::organizationName();
+    QCoreApplication::setOrganizationName(QStringLiteral("AudastraTests"));
+    const auto restore = qScopeGuard([&] { QCoreApplication::setOrganizationName(organisation); });
+    QVERIFY(QDir().mkpath(RecoveryFolder()));
+    const auto at = [](const QString& process, const char* tail) {
+        return RecoveryFolder() + QStringLiteral("/chain.recovery-%1-%2.forge").arg(process, QLatin1String(tail));
+    };
+    const QString gone(kGone);
+    const auto project = at(gone, "0001"), running = at(QString::number(QCoreApplication::applicationPid()), "0002");
+    const auto first = at(gone, "0003"), second = at(gone, "0004"), third = at(gone, "0005");
+    const QStringList all{project, running, first, second, third};
+    const auto clear = [&] { for (const auto& file : all) RemoveRecoveryPoint(file, false); };
+    clear(); const auto clean = qScopeGuard(clear);
+    const std::string_view manifest = R"({"format":"forge-project","recovery":false})"; // 作者自己存进来的
+    const auto bytes = std::as_bytes(std::span(manifest));
+    const std::vector<War3Map::MapArchiveMember> members{{"project.json", {bytes.begin(), bytes.end()}}};
+    QVERIFY(War3Map::WriteVerifiedArchive(Path(project), members).Succeeded());
+    for (int i = 1; i < all.size(); ++i) { QVERIFY(Write(all[i], "x")); NoteContinuedPoint(all[i], all[i - 1]); }
+    const auto left = [&] { QStringList files; for (const auto& file : all) if (QFile::exists(file)) files << file; return files; };
+    RemoveRecoveryPoint(third, false);
+    QCOMPARE(left(), (QStringList{project, running, first, second}));
+    QVERIFY(Write(third, "x")); NoteContinuedPoint(third, second);
+    RemoveRecoveryPoint(third, true);
+    QCOMPARE(left(), (QStringList{project, running})); // 写它的窗口还开着的、作者的工程都不动
+    QCOMPARE(RecoveryPointToOffer(RecoveryFolder(), third, {project}), QString());
 }
 
 QTEST_GUILESS_MAIN(RecoveryBackupCleanupTests)

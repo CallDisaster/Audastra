@@ -405,7 +405,7 @@ void MainWindow::WriteRecovery() {
                 const auto written = window->project_->CommitProjectSave(*job);
                 if (std::exchange(window->recoveryObsolete_, false)) {
                     // 写的时候已经存好或者换了图；没写成的话，这里是上一个
-                    if (window->project_->restoredRecoveryPath_ != target) QFile::remove(Path(target));
+                    if (window->project_->restoredRecoveryPath_ != target) War3Map::QtProject::RemoveRecoveryPoint(Path(target), false);
                     if (window->project_->recoveryPath_ == target) {
                         window->project_->recoveryPath_.clear();
                         window->project_->recoveryFileSha256_.clear();
@@ -435,6 +435,8 @@ void MainWindow::WriteRecovery() {
                     window->project_->recoveryPath_ = written.value->path;
                     window->project_->recoveryFileSha256_ = written.value->sha256;
                     QSettings{}.setValue("project/latestRecovery", Path(written.value->path));
+                    if (const auto& restored = window->project_->restoredRecoveryPath_; !restored.empty())
+                        War3Map::QtProject::NoteContinuedPoint(Path(written.value->path), Path(restored));
                     window->statusBar()->showMessage(tr("已保存恢复点"), 5000);
                     succeeded = true;
                 }
@@ -512,10 +514,12 @@ void MainWindow::WriteRecovery() {
 // 这次编辑写下的恢复点：存好了、关掉了、换了图，都用不着了。留着的话一次一个，每个都和地图一样大，下次启动还会提示去恢复旧的。
 // 打开时恢复的那一个要等存好了才删：没存就关掉的，下次还能再恢复。
 void MainWindow::DropRecoveryPoints() {
-    const auto drop = [](std::filesystem::path& point) { if (!point.empty()) QFile::remove(Path(std::exchange(point, {}))); };
-    if (EditsSaved()) drop(project_->restoredRecoveryPath_);
+    const auto drop = [](std::filesystem::path& point, bool saved) {
+        if (!point.empty()) War3Map::QtProject::RemoveRecoveryPoint(Path(std::exchange(point, {})), saved);
+    };
+    if (EditsSaved()) drop(project_->restoredRecoveryPath_, true);
     if (writingRecovery_) { recoveryObsolete_ = true; return; }
-    drop(project_->recoveryPath_);
+    drop(project_->recoveryPath_, false);
     project_->recoveryFileSha256_.clear();
 }
 bool MainWindow::EditsSaved() const {

@@ -11,6 +11,7 @@
 #include <QJsonObject>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QStandardPaths>
 
 #include <algorithm>
@@ -50,6 +51,9 @@ bool HoldsAuthorProject(const QString& file) {
         static_cast<qsizetype>(json.value->size()))).object().value(QStringLiteral("recovery"));
     return recovery.isBool() && !recovery.toBool();
 }
+
+// 每个恢复点接着哪几个，按文件名记在设置里
+QString ContinuesKey(const QString& point) { return QStringLiteral("project/recoveryContinues/") + QFileInfo(point).fileName(); }
 
 // 进程号会被后来的程序重新用上：比文件还晚启动的不是写它的那个。
 bool WriterRunning(const QFileInfo& point) {
@@ -110,6 +114,22 @@ QString RecoveryPointToOffer(const QString& folder, const QString& latest, const
     return {};
 }
 
+void NoteContinuedPoint(const QString& point, const QString& restored) {
+    QSettings settings;
+    settings.setValue(ContinuesKey(point), QStringList(restored) + settings.value(ContinuesKey(restored)).toStringList());
+}
+
+void RemoveRecoveryPoint(const QString& point, bool saved) {
+    QSettings settings;
+    QStringList points(point);
+    if (saved) points += settings.value(ContinuesKey(point)).toStringList();
+    for (const auto& file : std::as_const(points)) {
+        if (file != point && (!IsLeftRecoveryPoint(file) || HoldsAuthorProject(file))) continue;
+        QFile::remove(file);
+        settings.remove(ContinuesKey(file));
+    }
+}
+
 int RemoveOldRecoveryPoints(const QString& folder, const QStringList& keep, const QDateTime& now) {
     // 写到一半断电会留下没写完的新恢复点，和还没来得及删的上一个。
     static const QRegularExpression ours(QRegularExpression::anchoredPattern(QLatin1String(kPointName)
@@ -119,7 +139,9 @@ int RemoveOldRecoveryPoints(const QString& folder, const QStringList& keep, cons
     for (const auto& file : QDir(folder).entryInfoList(QDir::Files | QDir::Hidden | QDir::NoSymLinks))
         if (ours.match(file.fileName()).hasMatch() && file.lastModified() < now.addDays(-kKeepDays) && !WriterRunning(file)
             && std::none_of(keep.begin(), keep.end(), [&](const QString& path) { return SamePath(file.filePath(), path); })
-            && !HoldsAuthorProject(file.filePath()) && QFile::remove(file.filePath())) ++removed;
+            && !HoldsAuthorProject(file.filePath()) && QFile::remove(file.filePath())) {
+            QSettings().remove(ContinuesKey(file.filePath())); ++removed;
+        }
     return removed;
 }
 

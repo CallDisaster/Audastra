@@ -24,6 +24,11 @@ namespace War3Map::QtProject {
 // 启动时提示哪一个：最近写的那个；它已经不在、写它的窗口还开着、或者作者说过不用了，就在 folder 里找异常退出留下的最新一个。
 [[nodiscard]] QString RecoveryPointToOffer(const QString& folder, const QString& latest, const QStringList& forgotten);
 
+// 恢复了 restored 接着编辑，又写下自己的恢复点 point：新的里面有旧的全部内容。记下来，免得新的存好以后还提示去恢复旧的。
+void NoteContinuedPoint(const QString& point, const QString& restored);
+// 用不着了，删掉。saved：里面的都存好了，它接着的那些更早的也一起删；写它的窗口还开着的、作者自己存进来的工程不动。
+void RemoveRecoveryPoint(const QString& point, bool saved);
+
 // 一直没人恢复的，放满三十天清掉。只删认得的文件名，keep（正提示着的、正用着的）和作者自己存进来的工程留着。返回删了几个。
 int RemoveOldRecoveryPoints(const QString& folder, const QStringList& keep, const QDateTime& now);
 

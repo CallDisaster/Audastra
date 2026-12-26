@@ -761,6 +761,7 @@ private slots:
     void RecoveryPointGoesAwayOnceSaved();
     void RecoveryWrittenWhileSwitchingIsRemoved();
     void RestoredRecoveryPointStaysUntilSaved();
+    void OlderRecoveryPointsGoWithTheNewerOne();
     void ProjectsAreNotSavedOverRecoveryPoints();
     void RecoveryWorkerSurvivesWindowDestruction();
     void RecoveryQuitWaitsForWorkerAndPublishesCompletePoint();
@@ -8035,6 +8036,42 @@ void NativeWorkbenchTests::RestoredRecoveryPointStaysUntilSaved() {
     QVERIFY(window.OpenEditorProjectPath(point)); QCOMPARE(asked, 2); QCOMPARE(Health(*project.objectDocuments_[0]).value_or(-1), 300);
     QVERIFY(std::filesystem::exists(point) && project.restoredRecoveryPath_ == point);
     QVERIFY2(save("back.w3x"), qPrintable(LastMapSaveDiagnostics(*project.diagnosticsModel_))); QVERIFY(!std::filesystem::exists(point));
+}
+
+// 从恢复点接着编辑时又崩了：恢复较新的那个、存好以后，较旧的那个也用不着了，不再提示去恢复它。
+void NativeWorkbenchTests::OlderRecoveryPointsGoWithTheNewerOne() {
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    const auto source = NativePath(fixture.filePath("source.w3x"));
+    const auto folder = War3Map::QtProject::RecoveryFolder(); QVERIFY(QDir().mkpath(folder));
+    const auto older = folder + QStringLiteral("/source.recovery-1-00ba.forge"), newer = folder + QStringLiteral("/source.recovery-1-00bb.forge"); // 没有 1 号进程
+    const auto clear = [&] { for (const auto& point : {newer, older}) War3Map::QtProject::RemoveRecoveryPoint(point, false); };
+    clear(); const auto clean = qScopeGuard(clear);
+    const std::vector<War3Map::MapArchiveMember> members{{"war3map.w3u", MinimalUnitData(100)}};
+    QVERIFY(War3Map::WriteVerifiedArchive(source, members).Succeeded());
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe); QVERIFY(window.OpenMapArchivePath(source));
+    auto& project = *window.project_;
+    QTimer answers; answers.setInterval(5);
+    connect(&answers, &QTimer::timeout, &window, [&] {
+        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()); if (!box) return;
+        for (auto* button : box->buttons()) if (box->buttonRole(button) == QMessageBox::DestructiveRole) { button->click(); return; }
+    });
+    answers.start();
+    QVERIFY(ChangeHealth(window, 200)); QVERIFY(window.SaveEditorProjectToPath(NativePath(older), true));
+    // 恢复它，接着改，写下自己的恢复点：记着是从哪个接下来的
+    QVERIFY(window.OpenEditorProjectPath(NativePath(older))); QVERIFY(ChangeHealth(window, 300));
+    window.WriteRecovery(); QTRY_VERIFY(!window.writingRecovery_ && !project.recoveryPath_.empty());
+    const auto own = QString::fromStdWString(project.recoveryPath_.wstring());
+    const auto key = [](const QString& point) { return QStringLiteral("project/recoveryContinues/") + QFileInfo(point).fileName(); };
+    QCOMPARE(QSettings().value(key(own)).toStringList(), QStringList(older));
+    // 这时崩了，留下两个
+    QVERIFY(QFile::copy(own, newer)); War3Map::QtProject::NoteContinuedPoint(newer, older);
+    // 没崩、不存就关掉：自己的那个删掉，恢复来的还在，下次还能再恢复
+    window.ResetProjectState();
+    QVERIFY(!QFile::exists(own) && !QSettings().contains(key(own)) && QFile::exists(older));
+    QVERIFY(window.OpenEditorProjectPath(NativePath(newer))); QCOMPARE(Health(*project.objectDocuments_[0]).value_or(-1), 300);
+    QVERIFY(InstallSyntheticUnitGameSource(project));
+    QVERIFY2(window.SaveMapArchiveToPath(NativePath(fixture.filePath("saved.w3x"))), qPrintable(LastMapSaveDiagnostics(*project.diagnosticsModel_)));
+    QVERIFY(!QFile::exists(newer) && !QFile::exists(older) && !QSettings().contains(key(newer)));
 }
 
 // 恢复点存好就删、放满三十天也删：工程不能存到它的文件上，请作者换个位置。
