@@ -14,6 +14,8 @@
 #include "RecoveryPoints.h"
 #include "RecoveryExitDialog.h"
 #include "ProjectOpen.h"
+#include "../QtCommon/OwnedWork.h"
+#include "Widgets/LoadingCard.h"
 #include "Commands/MapDataCommands.h"
 #include "TriggerModels.h"
 #include "Icons/IconProvider.h"
@@ -95,6 +97,7 @@ bool MainWindow::SaveEditorProjectToPath(const std::filesystem::path& target, bo
         statusBar()->showMessage(tr("工程没有保存：%1").arg(reason), 15000);
         return false;
     };
+    if (project_->savingMap_) return failed(tr("正在保存或打开，完成后再保存工程"));
     if (!recovery && UsedForRecovery(*project_, target)) {
         AddDiagnostic(tr("错误"), tr("工程"), QStringLiteral("PROJECT_PATH_USED_FOR_RECOVERY"), UsedForRecoveryText(target));
         return failed(UsedForRecoveryText(target));
@@ -103,7 +106,15 @@ bool MainWindow::SaveEditorProjectToPath(const std::filesystem::path& target, bo
     if (soundsModule_->HasPendingDraft() && !soundsModule_->ApplyPendingDraft()) return false;
     if (!triggersModule_->CommitPendingEdits()) return false;
     if (room_ && !recovery) room_->TakeInBefore(false);
-    const auto written = project_->SaveProjectToPath(target, recovery);
+    const auto written = [&] {
+        // 工程里带着整张地图，大图要写上好几秒：写文件放在后台，窗口不卡住。
+        const FileWorkHold hold(this);
+        std::unique_ptr<War3Map::UiKit::LoadingCard> card;
+        if (isVisible()) card = std::make_unique<War3Map::UiKit::LoadingCard>(this, tr("正在保存工程 %1").arg(Path(target.filename())),
+            QStringList{tr("写入并核对")});
+        const War3Map::QtCommon::OwnedWorkScope ownedWork(isVisible());
+        return project_->SaveProjectToPath(target, recovery);
+    }();
     for (const auto& diagnostic : written.diagnostics) {
         const auto level = diagnostic.severity == DiagnosticSeverity::Error ? tr("错误")
             : diagnostic.severity == DiagnosticSeverity::Warning ? tr("警告") : tr("信息");
@@ -141,15 +152,23 @@ bool MainWindow::OpenEditorProjectPath(const std::filesystem::path& path) {
         statusBar()->showMessage(tr("工程没有打开：%1").arg(reason), 15000);
         return false;
     };
+    if (project_->savingMap_ || changesChecking_) return failed(tr("正在保存或检查，完成后再打开"));
+    const bool recovering = War3Map::QtProject::IsRecoveryPointFile(path);
+    const auto shownName = recovering ? War3Map::QtProject::RecoveryPointTitle(Path(path.filename())) : Path(path.filename());
+    const QPointer<MainWindow> live(this);
     auto prepared = [&] {
-        // 读工程在界面线程上做：地形的撤销记录要一笔笔重放，画过几十笔的要等上几秒，先让人看到在忙什么。
-        QApplication::setOverrideCursor(Qt::WaitCursor);
-        const auto restoreCursor = qScopeGuard([] { QApplication::restoreOverrideCursor(); });
-        statusBar()->showMessage(tr("正在读取工程，恢复撤销记录…"));
-        statusBar()->repaint();
-        const auto clearMessage = qScopeGuard([this] { statusBar()->clearMessage(); });
-        return War3Map::QtProject::PrepareProjectOpen(path, project_->war3GameRoot_);
+        // 要整份读工程和里面的地图，再一笔笔重放地形的撤销记录，大图得等上好几秒：放在后台做，写着进行到哪一步。
+        const FileWorkHold hold(this);
+        std::unique_ptr<War3Map::UiKit::LoadingCard> card;
+        if (isVisible()) card = std::make_unique<War3Map::UiKit::LoadingCard>(this, (recovering ? tr("正在恢复 %1") : tr("正在打开 %1")).arg(shownName),
+            QStringList{tr("读取工程文件"), tr("解出里面的地图"), tr("恢复物体和触发器"), tr("恢复地形的撤销记录")}); // 见 ProjectOpenStage
+        const auto stage = card ? card->StageSink() : std::make_shared<std::atomic<int>>(0);
+        const War3Map::QtCommon::OwnedWorkScope ownedWork(true);
+        return War3Map::QtCommon::RunOwnedWork([path, gameRoot = project_->war3GameRoot_, stage] {
+            return War3Map::QtProject::PrepareProjectOpen(path, gameRoot, stage.get());
+        });
     }();
+    if (!live) return false;
     if (!prepared.Succeeded()) {
         for (const auto& diagnostic : prepared.diagnostics)
             AddDiagnostic(tr("错误"), tr("工程"), ProjectText(diagnostic.code), ProjectText(diagnostic.message));
@@ -169,7 +188,7 @@ bool MainWindow::OpenEditorProjectPath(const std::filesystem::path& path) {
     std::pair<std::filesystem::path, std::string> own;
     if (!project_->recoveryPath_.empty() && QFileInfo(Path(path)) == QFileInfo(Path(project_->recoveryPath_)))
         own = {std::exchange(project_->recoveryPath_, {}), std::exchange(project_->recoveryFileSha256_, {})};
-    if (!(map ? OpenMapArchivePath(mapSource) : OpenWorkspacePath(candidate.BaselinePath()))) {
+    if (!(map ? OpenMapArchivePath(mapSource, shownName) : OpenWorkspacePath(candidate.BaselinePath()))) {
         if (!own.first.empty()) std::tie(project_->recoveryPath_, project_->recoveryFileSha256_) = std::move(own);
         return failed(map ? tr("工程里的地图打不开") : tr("工程里的工作区打不开"));
     }

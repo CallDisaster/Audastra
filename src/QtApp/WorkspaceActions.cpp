@@ -188,7 +188,19 @@ bool MainWindow::OpenUserMapArchivePath(const std::filesystem::path& archivePath
     return opened;
 }
 
-bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
+MainWindow::FileWorkHold::FileWorkHold(MainWindow* window) : window_(window) {
+    window->setCursor(Qt::WaitCursor);
+    window->project_->savingMap_ = true;
+}
+
+void MainWindow::FileWorkHold::Release() {
+    if (!window_) return;
+    window_->project_->savingMap_ = false;
+    window_->unsetCursor();
+    window_.clear();
+}
+
+bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath, const QString& shownName) {
     OpenNotice openNotice(this);
     ++project_->mapOpening_;
     const QPointer<War3Map::QtProject::EditorProject> openingProject(project_.get());
@@ -210,17 +222,13 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
             tr("此文件属于当前会话的临时工作目录。请打开原地图或工程文件；当前编辑保持不变。"));
         return false;
     }
-    setCursor(Qt::WaitCursor);
-    project_->savingMap_ = true;
     const QPointer<MainWindow> intakeWindow(this);
-    const auto intakeGuard = qScopeGuard([intakeWindow] {
-        if (intakeWindow) { intakeWindow->project_->savingMap_ = false; intakeWindow->unsetCursor(); }
-    });
+    FileWorkHold hold(this);
     // 进度卡只在窗口可见时出现；打开很快（不到 0.2 秒）时不出现。
     std::unique_ptr<War3Map::UiKit::LoadingCard> progressCard;
     if (isVisible()) {
         progressCard = std::make_unique<War3Map::UiKit::LoadingCard>(this,
-            tr("正在打开 %1").arg(QString::fromStdWString(archivePath.filename().wstring())), OpenStageNames());
+            tr("正在打开 %1").arg(shownName.isEmpty() ? QString::fromStdWString(archivePath.filename().wstring()) : shownName), OpenStageNames());
         openProgress_ = progressCard.get();
     }
     const auto progressGuard = qScopeGuard([intakeWindow] {
@@ -410,8 +418,7 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
         return result;
     });
     if (!intakeWindow) return false;
-    project_->savingMap_ = false;
-    unsetCursor();
+    hold.Release();
     if (!intake.ready) {
         project_->AddDiagnostics(intake.diagnostics);
         return false;

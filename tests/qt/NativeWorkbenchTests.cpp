@@ -27,6 +27,7 @@
 #include "TriggerModule.h"
 #include "TriggerLuaScripts.h"
 #include "Widgets/CodeView.h"
+#include "Widgets/LoadingCard.h"
 #include "AssetOwnedPayload.h"
 #include "AssetsModule.h"
 #include "ObjectModels.h"
@@ -762,6 +763,7 @@ private slots:
     void RecoveryWrittenWhileSwitchingIsRemoved();
     void RestoredRecoveryPointStaysUntilSaved();
     void OlderRecoveryPointsGoWithTheNewerOne();
+    void ProjectsAreReadBesideTheWindow();
     void ProjectsAreNotSavedOverRecoveryPoints();
     void RecoveryWorkerSurvivesWindowDestruction();
     void RecoveryQuitWaitsForWorkerAndPublishesCompletePoint();
@@ -8072,6 +8074,37 @@ void NativeWorkbenchTests::OlderRecoveryPointsGoWithTheNewerOne() {
     QVERIFY(InstallSyntheticUnitGameSource(project));
     QVERIFY2(window.SaveMapArchiveToPath(NativePath(fixture.filePath("saved.w3x"))), qPrintable(LastMapSaveDiagnostics(*project.diagnosticsModel_)));
     QVERIFY(!QFile::exists(newer) && !QFile::exists(older) && !QSettings().contains(key(newer)));
+}
+
+// 读写工程放在后台：这期间窗口还在转，写着进行到哪一步，别的打开先不做；做完照常能用。
+void NativeWorkbenchTests::ProjectsAreReadBesideTheWindow() {
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    const auto source = NativePath(fixture.filePath("source.w3x")), path = NativePath(fixture.filePath("edit.forge"));
+    QVERIFY(MakeRecoveryLifecycleArchive(source, 32 * 1024 * 1024).Succeeded());
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe); window.show();
+    QVERIFY(window.OpenMapArchivePath(source)); QVERIFY(ChangeHealth(window, 200));
+    const auto card = [&] { return dynamic_cast<War3Map::UiKit::LoadingCard*>(window.findChild<QWidget*>("loadingCard")); };
+    int watched = 0, turns = 0; bool refused = false; QSet<QString> titles;
+    QTimer beat; beat.setInterval(1);
+    connect(&beat, &QTimer::timeout, &window, [&] {
+        const auto* shown = card();
+        if (shown) titles.insert(shown->Title());
+        if (!watched || !shown || shown->StageCount() != watched) return; // 读完工程接着打开地图，那是另一张卡
+        if (++turns == 1) refused = window.project_->savingMap_ && !window.OpenEditorProjectPath(path) && !window.SaveEditorProjectToPath(path);
+    });
+    beat.start();
+    watched = 1; QVERIFY(window.SaveEditorProjectToPath(path)); // 只有一步
+    QVERIFY2(turns > 1 && refused, qPrintable(QString::number(turns))); QVERIFY(!window.project_->savingMap_ && window.EditsSaved());
+    window.ResetProjectState();
+    watched = 4; turns = 0; refused = false; QVERIFY(window.OpenEditorProjectPath(path)); watched = 0;
+    QVERIFY2(turns > 1 && refused, qPrintable(QString::number(turns)));
+    QVERIFY(!window.project_->savingMap_ && !card()); QCOMPARE(Health(*window.project_->objectDocuments_[0]).value_or(-1), 200);
+    QVERIFY(window.project_->projectFilePath_ == path && window.project_->sourceArchivePath_ == source); // 原图没变过，直接打开原图
+    // 原图在存工程以后变过：里面的那一份照样能用，保存时另外问位置
+    { QFile changed(QString::fromStdWString(source.wstring())); QVERIFY(changed.open(QIODevice::Append)); QCOMPARE(changed.write("x"), qint64{1}); }
+    window.ResetProjectState(); titles.clear(); QVERIFY(window.OpenEditorProjectPath(path));
+    QCOMPARE(titles, QSet<QString>{QStringLiteral("正在打开 edit.forge")}); // 不写里面那一份的文件名
+    QVERIFY(window.project_->sourceArchivePath_ != source); QCOMPARE(Health(*window.project_->objectDocuments_[0]).value_or(-1), 200);
 }
 
 // 恢复点存好就删、放满三十天也删：工程不能存到它的文件上，请作者换个位置。

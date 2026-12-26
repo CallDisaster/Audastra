@@ -146,7 +146,8 @@ public:
     [[nodiscard]] bool HasLoadedTriggerAndObjectModels() const noexcept;
 
     // 直接打开 w3x/w3m 地图归档（MPQ）：只读提取到临时工作目录后走标准管线。
-    bool OpenMapArchivePath(const std::filesystem::path& archivePath);
+    // shownName 是进度卡上写的名字，空着就用文件名。
+    bool OpenMapArchivePath(const std::filesystem::path& archivePath, const QString& shownName = {});
     // 只有真实用户打开成功才登记；默认外部/探针/工程私有基线入口不登记历史。
     bool OpenUserMapArchivePath(const std::filesystem::path& archivePath);
     // 上次运行没有正常退出时，启动后询问是否导出错误报告（ErrorReportActions.cpp）。
@@ -344,6 +345,18 @@ private:
         QPointer<MainWindow> window_;
     };
     void EndOpenNotice(bool opened);
+    // 在后台读写地图或工程的时候拿着它：窗口照常重绘，保存、测试、打开别的和关闭都先不做。
+    class FileWorkHold {
+    public:
+        explicit FileWorkHold(MainWindow* window);
+        ~FileWorkHold() { Release(); }
+        FileWorkHold(const FileWorkHold&) = delete;
+        FileWorkHold& operator=(const FileWorkHold&) = delete;
+        void Release();
+
+    private:
+        QPointer<MainWindow> window_;
+    };
     void SetProjectTitle(const QString& title, const QString& tooltip);
     void RefreshVariablesPage();
     void ApplyTheme();

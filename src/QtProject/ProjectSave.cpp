@@ -6,6 +6,7 @@
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Parallel.h"
 #include "../QtCommon/DiagnosticTimings.h"
+#include "../QtCommon/OwnedWork.h"
 #include "War3MapCore/Services/TerrainPathingSave.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
@@ -426,7 +427,8 @@ Result<ProjectSaveResult> EditorProject::SaveProjectToPath(const std::filesystem
     auto prepared = PrepareProjectSave(target, recovery);
     if (!prepared.Succeeded() || !prepared.value) return {{}, std::move(prepared.diagnostics)};
     auto job = std::move(*prepared.value);
-    RunProjectSave(*job);
+    // 冻结好的内容写出去，不碰工程；宿主允许时放到后台。
+    (void)QtCommon::RunOwnedWork([&frozen = *job] { RunProjectSave(frozen); return true; });
     return CommitProjectSave(*job);
 }
 

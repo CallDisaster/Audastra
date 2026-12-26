@@ -31,6 +31,7 @@ public:
     // 界面线程：阶段下面的一行补充说明，空串清除。
     void SetDetail(const QString& text);
     [[nodiscard]] std::shared_ptr<std::atomic<int>> StageSink() const { return sink_; }
+    [[nodiscard]] const QString& Title() const noexcept { return title_; }
     [[nodiscard]] int Stage() const noexcept { return stage_; }
     [[nodiscard]] int StageCount() const noexcept { return static_cast<int>(stages_.size()); }
     // 暂时让开（例如弹出确认框前），Resume 后按已用时间决定是否立即出现。

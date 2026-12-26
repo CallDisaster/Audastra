@@ -3,6 +3,8 @@
 #include "EditorProject.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 
+#include <atomic>
+
 class QTemporaryDir;
 
 namespace War3Map::QtProject {
@@ -43,7 +45,11 @@ struct PreparedProjectOpen {
     [[nodiscard]] std::filesystem::path BaselinePath() const;
 };
 
+// 预检分的几步，写进 stage 给进度卡看。
+enum class ProjectOpenStage { Read, Baseline, Edits, Terrain };
+
+// 只用给它的参数，可以放在后台线程里跑。
 [[nodiscard]] Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(
-    const std::filesystem::path& path, const std::filesystem::path& gameRoot = {});
+    const std::filesystem::path& path, const std::filesystem::path& gameRoot = {}, std::atomic<int>* stage = nullptr);
 
 } // namespace War3Map::QtProject

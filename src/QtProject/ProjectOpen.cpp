@@ -23,6 +23,7 @@
 #include <QTemporaryDir>
 #include <QSet>
 #include <algorithm>
+#include <future>
 #include <utility>
 
 namespace War3Map::QtProject {
@@ -54,11 +55,13 @@ std::filesystem::path PreparedProjectOpen::BaselinePath() const {
 }
 
 Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(const std::filesystem::path& path,
-    const std::filesystem::path& gameRoot) {
+    const std::filesystem::path& gameRoot, std::atomic<int>* stage) {
     using PreparedResult = Result<std::unique_ptr<PreparedProjectOpen>>;
     const auto fail = [](const QString& message) {
         return PreparedResult::Failure("工程", "PROJECT_OPEN_FAILED", message.toStdString());
     };
+    const auto enter = [stage](ProjectOpenStage step) { if (stage) stage->store(static_cast<int>(step), std::memory_order_relaxed); };
+    enter(ProjectOpenStage::Read);
     auto opened = MapArchiveSession::Open(path);
     if (!opened.Succeeded() || !opened.value) return fail(QObject::tr("工程文件不完整"));
     auto& archive = *opened.value;
@@ -68,6 +71,12 @@ Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(const std::files
     if (manifest["format"] != "forge-project" || manifest["version"].toInt() != 1) return fail(QObject::tr("不支持的工程版本"));
     const bool map = manifest["sourceKind"] == "archive";
     if (!map && manifest["sourceKind"] != "directory") return fail(QObject::tr("工程来源类型不正确"));
+    enter(ProjectOpenStage::Baseline);
+    // 作者的原图还是不是存工程时那一份，要整份读一遍才知道。大图要一两秒，和下面解出基线同时做。
+    const auto sourceMapPath = map ? std::filesystem::path(manifest["sourceMapPath"].toString().toStdWString()) : std::filesystem::path{};
+    std::future<Result<std::string>> sourceMapSha;
+    if (std::error_code error; !sourceMapPath.empty() && std::filesystem::is_regular_file(sourceMapPath, error))
+        sourceMapSha = std::async(std::launch::async, [sourceMapPath] { return Sha256File(sourceMapPath); });
     auto extraction = std::make_unique<QTemporaryDir>(QtCommon::TemporaryFolderTemplate(QtCommon::kProjectFolderPrefix));
     if (!extraction->isValid()) return fail(QObject::tr("不能创建独立恢复目录"));
     const auto root = std::filesystem::path(extraction->path().toStdWString());
@@ -109,6 +118,7 @@ Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(const std::files
         if (!openedWorkspace.Succeeded() || !openedWorkspace.value) return fail(QObject::tr("工程目录基线不完整"));
         workspace = std::make_unique<DirectoryWorkspace>(std::move(*openedWorkspace.value));
     }
+    enter(ProjectOpenStage::Edits);
     std::unique_ptr<Trigger::UiCatalog> catalog;
     QString uiRoot = manifest["uiEmbedded"].toBool() ? Path(root / "definitions") : manifest["uiRoot"].toString();
     if (const auto table = manifest["uiGameTableSha256"].toString(); !table.isEmpty()) {
@@ -495,6 +505,7 @@ Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(const std::files
         if (!status.Succeeded()) return fail(QObject::tr("工程地图删除条目不能安全应用"));
     }
     if (terrainJournal) {
+        enter(ProjectOpenStage::Terrain);
         // 每一笔都要从基线地图取规则；先整份核对一次并拦住别人写入，否则大地图的每一笔都要重读几遍整张图。
         const bool pinned = baseline && baseline->PinSourceForExactCaptures().Succeeded();
         auto restored = baseline
@@ -568,15 +579,10 @@ Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(const std::files
     candidate->sourceSha256 = archive.SourceSha256();
     candidate->map = map;
     candidate->recovery = manifest["recovery"].toBool();
-    if (map && manifest["sourceMapPath"].isString() && !manifest["sourceMapPath"].toString().isEmpty()) {
-        candidate->sourceMapPath = std::filesystem::path(manifest["sourceMapPath"].toString().toStdWString());
-        std::error_code error;
-        if (std::filesystem::is_regular_file(candidate->sourceMapPath, error) && !error) {
-            const auto original = Sha256File(candidate->sourceMapPath);
-            const auto baseline = Sha256File(root / "baseline/source.w3x");
-            candidate->sourceMapMatchesBaseline = original.Succeeded() && baseline.Succeeded()
-                && original.value && baseline.value && *original.value == *baseline.value;
-        }
+    candidate->sourceMapPath = sourceMapPath;
+    if (sourceMapSha.valid()) {
+        const auto original = sourceMapSha.get();
+        candidate->sourceMapMatchesBaseline = original.Succeeded() && original.value && *original.value == baseline->SourceSha256();
     }
     candidate->uiRoot = std::filesystem::path(uiRoot.toStdWString());
     candidate->compilerRoot = catalog && catalog->FromGame() ? candidate->uiRoot
