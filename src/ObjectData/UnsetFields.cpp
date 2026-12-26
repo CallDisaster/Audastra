@@ -72,8 +72,8 @@ std::vector<LevelFieldValue> FindUnsetFields(const ObjectFieldSchema& schema, st
         if (!building && !hero) return field.useUnit;
         return (!building || field.useBuilding) && (!hero || field.useHero);
     };
-    const std::uint32_t levels = !ability && type != ObjectType::Upgrade ? 1
-        : LevelCountValue(Value{now.Number(ability ? "levels" : "maxlevel", 1)}).value_or(1);
+    const auto count = ability ? "levels" : type == ObjectType::Upgrade ? "maxlevel" : type == ObjectType::Doodad ? "numvar" : nullptr;
+    const std::uint32_t levels = count ? LevelCountValue(Value{now.Number(count, 1)}).value_or(1) : 1;
     std::set<Address> present;
     for (const auto& field : known) present.insert(AddressOf(field.key));
 
@@ -95,7 +95,7 @@ std::vector<LevelFieldValue> FindUnsetFields(const ObjectFieldSchema& schema, st
             }
             if (present.contains(AddressOf(key))) continue;
             const auto match = schema.MatchNativeField(type, key, context);
-            if (!match.safeToEdit) break; // 用不上的数据字段、还不会写回的类型和装饰物变化，各级都一样
+            if (!match.safeToEdit) break; // 用不上的数据字段、还不会写回的类型各级都一样；装饰物的变化编号超出范围后也不用再看
             if (auto value = UnsetValue(base, field, level)) unset.push_back({match.modification, &field, std::move(*value)});
         }
     }

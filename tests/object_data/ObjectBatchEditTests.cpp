@@ -184,6 +184,9 @@ void LevelCountFillsAddedLevels() {
     ObjectFieldDefinition damage; damage.objectType = ObjectType::Ability; damage.sourceField = "Data"; damage.repeat = 1; damage.data = 1;
     ObjectFieldDefinition cooldown; cooldown.objectType = ObjectType::Ability; cooldown.sourceField = "Cool"; cooldown.repeat = 1;
     Require(IsLevelCountField(levels) && !IsLevelCountField(damage), "levels field recognised");
+    ObjectFieldDefinition variations; variations.objectType = ObjectType::Doodad; variations.sourceField = "numVar"; variations.sourceTable = "DoodadData";
+    Require(IsLevelCountField(variations) && RepeatIndex({"dvr1", 0u, 0u, 3u}) == 3 && RepeatIndex({"Hbz1", 2u, 1u, {}}) == 2 && RepeatIndex({"uhpm", {}, {}, {}}) == 0,
+        "the number of variations is the same for doodads");
     Require(!IsPerLevelField(damage, {"Hbz1", 0u, 1u, {}}) && IsPerLevelField(damage, {"Hbz1", 2u, 1u, {}}), "level 0 is not a level");
     Require(LevelCountValue(std::int32_t{4}) == 4u && !LevelCountValue(std::int32_t{0}) && !LevelCountValue(std::string("4")), "count value");
     const std::array<LevelFieldValue, 5> fields{{

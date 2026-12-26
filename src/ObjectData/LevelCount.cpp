@@ -20,8 +20,16 @@ bool EqualsIgnoreCase(std::string_view left, std::string_view right) {
 } // namespace
 
 bool IsLevelCountField(const ObjectFieldDefinition& definition) {
-    return definition.objectType == ObjectType::Ability && definition.repeat == 0
+    if (definition.repeat != 0) return false;
+    if (definition.objectType == ObjectType::Doodad)
+        return EqualsIgnoreCase(definition.sourceField, "numVar") && EqualsIgnoreCase(definition.sourceTable, "DoodadData");
+    return definition.objectType == ObjectType::Ability
         && EqualsIgnoreCase(definition.sourceField, "levels") && EqualsIgnoreCase(definition.sourceTable, "AbilityData");
+}
+
+std::uint32_t RepeatIndex(const ModificationKey& key) noexcept {
+    const auto level = key.level.value_or(0);
+    return level ? level : key.variation.value_or(0);
 }
 
 bool IsPerLevelField(const ObjectFieldDefinition& definition, const ModificationKey& key) {

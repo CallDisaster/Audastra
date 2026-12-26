@@ -49,7 +49,7 @@ struct SlkNativeFrontendMaterialization {
 // 原始等级 0 按 1；检查 data 索引、唯一字段地址、适用的 metadata 和默认数组。
 // 支持稠密默认数组与 sparse native 覆盖经 profile/SLK 规则补齐；所得 sparse 表、
 // 自定义父链、重复字段地址、未知 metadata 明确拒绝。legacy schema 入口还拒绝未证明的
-// codemapping/doodad变体；canonical入口按common→byCode两轮消费，按byCode优先选择fill，
+// codemapping；canonical入口按common→byCode两轮消费，按byCode优先选择fill，
 // 支持尾NUL补足的1–4字节metadata ID，保留缺失_code与原始typed默认字段。
 // 先汇总 native 级数字段再填充，不按 modification 序列逐次做 new 端的 fill。
 // 成功只有 ExistingNativeFrontendOnly，附带 new/完整来源验证未完成的诊断；Session 仍 Unverified。

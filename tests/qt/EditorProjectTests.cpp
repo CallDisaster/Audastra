@@ -1424,7 +1424,7 @@ void EditorProjectTests::PendingNativeCloneOriginsSurviveMissingOrEmptyMember() 
     }
 }
 
-// 0.8 及以前存的工程里，第 1 版装饰物表的颜色一种变化记一个字段，字段都不带变化号。打开时换成现在的写法，没改过的照原字节，改了照样能写。
+// 0.8 及以前存的工程里，第 1 版装饰物表的颜色一种变化记一个字段，字段都不带变化编号。打开时换成现在的写法，没改过的照原字节，改了照样能写。
 void EditorProjectTests::OldDoodadColoursInProjectsAreConverted() {
     using namespace ObjectData;
     constexpr auto type = ObjectType::Doodad;

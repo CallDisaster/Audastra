@@ -63,6 +63,7 @@ struct Fixture {
                 {"gnam", "Name", "Profile", "string", "0", "1", "0", "-", "0"},
                 {"greq", "Requires", "Profile", "techList", "-1", "1", "1", "-", "0"}})},
             {"doodad.meta", Table({{"ID", "field", "slk", "type", "index", "repeat"},
+                {"dvar", "numVar", "DoodadData", "int", "0", "0"},
                 {"dvr1", "vertR", "DoodadData", "int", "0", "10"},
                 {"dsel", "selSize", "DoodadData", "unreal", "0", "0"}})},
             {"effects.slk", Table({{"ID", "effectID", "dataType"},
@@ -105,14 +106,14 @@ struct Fixture {
         const auto* definition = schema.FindNative(type, id);
         Require(definition != nullptr, "fixture field");
         ModificationKey key{std::string(id), {}, {}, {}};
-        if (type != ObjectType::Unit) { key.level = level; key.dataIndex = static_cast<std::uint32_t>(definition->data); }
+        if (type != ObjectType::Unit) { (type == ObjectType::Doodad ? key.variation : key.level) = level; key.dataIndex = static_cast<std::uint32_t>(definition->data); }
         return {key, definition, std::move(value)};
     }
 };
-// 编号，按等级重复的带等级：Cost 第 5 级是 amcs5。
+// 编号，按等级重复的带等级：Cost 第 5 级是 amcs5；装饰物带第几种变化。
 std::set<std::string> Names(const std::vector<LevelFieldValue>& fields) {
     std::set<std::string> names;
-    for (const auto& field : fields) names.insert(field.key.fieldId + (field.definition->repeat > 0 ? std::to_string(field.key.level.value_or(0)) : ""));
+    for (const auto& field : fields) names.insert(field.key.fieldId + (field.definition->repeat > 0 ? std::to_string(RepeatIndex(field.key)) : ""));
     Require(names.size() == fields.size(), "every field is listed once");
     return names;
 }
@@ -201,7 +202,13 @@ void UpgradeEffects() {
 
 void DoodadsAndSources() {
     const Fixture data;
-    Require(Names(FindUnsetFields(data.schema, "DObk", data.Base(ObjectType::Doodad, "DObk"), {})) == Set{"dsel"}, "tints per variation cannot be written yet");
+    const auto doodad = [&](std::vector<LevelFieldValue> known) {
+        return Names(FindUnsetFields(data.schema, "DObk", data.Base(ObjectType::Doodad, "DObk"), known));
+    };
+    const auto variations = [&](std::int32_t count) { return data.Known(ObjectType::Doodad, "dvar", count); };
+    Require(doodad({variations(1)}) == Set{"dsel", "dvr11"}, "one variation, one tint");
+    Require(doodad({variations(3), data.Known(ObjectType::Doodad, "dvr1", std::int32_t{255}, 2)}) == Set{"dsel", "dvr11", "dvr13"}, "a tint for every variation");
+    Require(doodad({variations(40)}).size() == 11 && doodad({}) == Set{"dsel", "dvar", "dvr11"}, "never more than ten");
     const auto& cost = *data.schema.FindNative(ObjectType::Ability, "amcs");
     Require(SourceKeyOf(cost, 4) == "cost4" && SourceKeyOf(*data.schema.FindNative(ObjectType::Ability, "Hbz1"), 2) == "dataa2"
         && SourceKeyOf(*data.schema.FindNative(ObjectType::Upgrade, "greq"), 2) == "requires1", "original keys");

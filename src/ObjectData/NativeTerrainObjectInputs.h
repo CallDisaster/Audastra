@@ -224,8 +224,7 @@ inline void ValidateDoodadColorAddress(const ObjectFieldDefinition& field, const
     ValidateMetadataNumbers(field);
     const auto name = Text::LowerAscii(field.sourceField);
     const auto color = std::find(kDoodadColorFields.begin(), kDoodadColorFields.end(), name);
-    // 这里只解释原有v2记录，不开放schema的变体编辑门。原版510A00将repeat=10
-    // 的字段展开为1..10，DoodadMetaData虚槽+34恒0；5B5050按ID与两索引精确查找。
+    // 原版510A00将repeat=10的字段展开为1..10，DoodadMetaData虚槽+34恒0；5B5050按ID与两索引精确查找。
     if (color == kDoodadColorFields.end() || !field.metadata.contains("repeat") || field.repeat != 10
         || !field.metadata.contains("index") || field.index != 0 || field.data != 0
         || field.appendIndex != 0 || field.effectIndex != 0 || !field.effectType.empty()
@@ -281,7 +280,7 @@ inline std::string_view EffectiveDoodadPath(const StandardObjectEntry& standard,
                 Fail("TERRAIN_NATIVE_OBJECT_METADATA", "装饰物修改字段没有可靠的唯一地址：" + modification.key.fieldId);
             ValidateDoodadAddress(*match.definition);
         }
-        // 没有变化号（记成 0）的颜色游戏不理会。颜色不影响占地，这里只确认地址唯一。
+        // 没有变化编号（记成 0）的颜色游戏不理会。颜色不影响占地，这里只确认地址唯一。
         if (modification.key.level.value_or(0) != 0 || (color ? variation > 10 : variation != 0)
             || modification.key.dataIndex.value_or(0) != 0 || modification.valueWasOpaque
             || document.ModificationValueType(original.key, modification.key) != match.definition->nativeValueType

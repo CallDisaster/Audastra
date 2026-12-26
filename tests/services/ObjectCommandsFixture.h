@@ -96,6 +96,14 @@ struct ObjectCommandsFixture {
                     metadata.push_back({{"ID", id}, {"field", field}, {"slk", "Profile"}, {"type", "int"}, {"index", index},
                         {"displayName", "按钮位置"}, {"minVal", "0"}, {"maxVal", most}});
             }
+            if (kind.type == ObjectType::Doodad) {
+                // 有两种变化；和原版的表一样，用不到的第 3 种也写着颜色。
+                for (const auto& [field, value] : {std::array{"numVar", "2"}, std::array{"vertR01", "255"}, std::array{"vertR02", "200"}, std::array{"vertR03", "150"}})
+                    data.front()[field] = value;
+                metadata.push_back({{"ID", "dvar"}, {"field", "numVar"}, {"slk", "DoodadData"}, {"type", "int"}, {"minVal", "1"}, {"maxVal", "10"}});
+                metadata.push_back({{"ID", "dvr1"}, {"field", "vertR"}, {"slk", "DoodadData"}, {"type", "int"}, {"repeat", "10"},
+                    {"displayName", "红色"}, {"minVal", "0"}, {"maxVal", "255"}});
+            }
             const bool modeled = modelFields && (kind.type == ObjectType::Doodad || kind.type == ObjectType::Unit);
             if (modeled) {
                 data.front()["file"] = "Base\\Model.mdl";

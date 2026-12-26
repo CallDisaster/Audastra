@@ -34,8 +34,8 @@ enum class NativeObjectOperation : std::uint8_t {
     ReplaceFromTemplate,
 };
 
-// 第 1 版里装饰物每种变化的颜色各记成一个字段（dvr0…dvr9、dvg、dvb），末位是变化号，0 表示第 10 种。
-// 第 2 版起合成 dvr1、dvg1、dvb1，变化号另记；原版编辑器和游戏读旧文件时也是这样换的。不是这种字段时返回空。
+// 第 1 版里装饰物每种变化的颜色各记成一个字段（dvr0…dvr9、dvg、dvb），末位是第几种变化，0 表示第 10 种。
+// 第 2 版起合成 dvr1、dvg1、dvb1，变化的编号另记；原版编辑器和游戏读旧文件时也是这样换的。不是这种字段时返回空。
 [[nodiscard]] std::optional<std::uint32_t> Version1ColourVariation(std::string_view fieldId) noexcept;
 
 class NativeObjectDocument final : public CodecDocument {

@@ -1143,7 +1143,7 @@ CodecParseResult NativeObjectCodec::Parse(std::span<const std::byte> input) cons
 
     document->structurallySafe_ = true;
     document->editable_ = true;
-    // 第 1 版和第 2 版的记录写法相同，只有装饰物不同：没有变化号和数据号，颜色的变化号写在字段名里。
+    // 第 1 版和第 2 版的记录写法相同，只有装饰物不同：没有变化编号和数据号，颜色是第几种变化的写在字段名里。
     const bool version1Doodad = version1 && type_ == ObjectType::Doodad;
     const bool hasLevelDataInWire = HasLevelData(type_) && !version1Doodad;
     std::unordered_set<std::string> objectIdentities;

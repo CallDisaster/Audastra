@@ -210,12 +210,13 @@ ObjectFieldMatch Address(const ObjectFieldDefinition& definition, std::uint32_t 
     }
     match.safeToEdit = definition.nativeValueType.has_value();
     if (!match.safeToEdit) match.reason = "metadata 类型尚无可靠的原生值编码映射。";
-    if (definition.repeat > 0 && level == 0) { match.safeToEdit = false; match.reason = "需要明确等级或变体。"; }
+    if (definition.repeat > 0 && level == 0) { match.safeToEdit = false; match.reason = "需要明确等级或变化。"; }
     if (level > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()) || definition.data < 0 || definition.data > 26) {
         match.safeToEdit = false; match.reason = "字段索引超出可靠的原生编码范围。";
     }
-    if (definition.objectType == ObjectType::Doodad && definition.repeat > 0) {
-        match.safeToEdit = false; match.reason = "变体字段已识别，原生变体编号写回尚待独立验证。";
+    // 装饰物的颜色固定有十种变化，编号从 1 起，和原版编辑器写的一样。
+    if (definition.objectType == ObjectType::Doodad && definition.repeat > 0 && level > static_cast<std::uint32_t>(definition.repeat)) {
+        match.safeToEdit = false; match.reason = "变化编号超出范围。";
     }
     return match;
 }
@@ -453,7 +454,7 @@ ObjectFieldMatch ObjectFieldSchema::MatchNativeField(ObjectType type, const Modi
         result.safeToEdit = false; result.reason = "原生 data 索引与 metadata 不一致。";
     }
     if ((!Extended(type) && (key.level.value_or(0) || key.variation.value_or(0))) || (field->repeat == 0 && level != 0)) {
-        result.safeToEdit = false; result.reason = "非重复字段不能携带等级或变体索引。";
+        result.safeToEdit = false; result.reason = "非重复字段不能携带等级或变化索引。";
     }
     return result;
 }

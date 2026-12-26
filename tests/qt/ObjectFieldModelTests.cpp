@@ -73,6 +73,11 @@ struct Fixture {
                 {"abpx", "Buttonpos", "Profile", "int", "按钮位置 - 普通 (X)", "art", "0", "0", "0", "", "1", "1", "1", "0", "3"},
                 {"abpy", "Buttonpos", "Profile", "int", "按钮位置 - 普通 (Y)", "art", "0", "0", "1", "", "1", "1", "1", "0", "2"}
             })},
+            {"doodad-meta.slk", Table(fields, {
+                {"dvar", "numVar", "DoodadData", "int", "变化", "art", "0", "0", "0", "", "1", "1", "1", "1", "10"},
+                {"dvr1", "vertR", "DoodadData", "int", "分层色 1", "art", "10", "0", "0", "", "1", "1", "1", "0", "255"}
+            })},
+            {"doodad.slk", Table({"ID", "numVar", "vertR01", "vertR02", "vertR03"}, {{"LTba", "2", "255", "200", "150"}})},
             {"unit.slk", Table({"ID", "HP", "spd", "isbldg", "abilList", "code"}, {
                 {"hfoo", "420", "270.125", "0", "A001,A002", "hfoo"}})},
             {"ability.slk", Table({"ID", "code", "levels", "DataA1", "DataA2", "Cool1", "Cool2", "DataB1", "DataB2"}, {
@@ -88,13 +93,14 @@ struct Fixture {
                 : War3Map::Result<std::vector<std::byte>>::Success(Bytes(found->second));
         };
         ObjectFieldSchemaOptions schemaOptions;
-        schemaOptions.sources = {{ObjectType::Unit, "unit-meta.slk"}, {ObjectType::Ability, "ability-meta.slk"}};
+        schemaOptions.sources = {{ObjectType::Unit, "unit-meta.slk"}, {ObjectType::Ability, "ability-meta.slk"}, {ObjectType::Doodad, "doodad-meta.slk"}};
         schemaOptions.stringFiles.clear();
         schemaOptions.worldEditDataFile = "world.txt";
         schemaOptions.unitEditorDataFile.clear();
         auto loadedSchema = ObjectFieldSchema::Load(reader, schemaOptions);
         CatalogLoadOptions catalogOptions;
-        catalogOptions.sources = {{ObjectType::Unit, {"unit.slk"}, {"unit.txt"}}, {ObjectType::Ability, {"ability.slk"}, {"ability.txt"}}};
+        catalogOptions.sources = {{ObjectType::Unit, {"unit.slk"}, {"unit.txt"}}, {ObjectType::Ability, {"ability.slk"}, {"ability.txt"}},
+            {ObjectType::Doodad, {"doodad.slk"}, {}}};
         catalogOptions.stringFiles.clear();
         auto loadedCatalog = StandardObjectCatalog::Load(reader, catalogOptions);
         valid = loadedSchema.Succeeded() && loadedCatalog.Succeeded();
@@ -148,6 +154,7 @@ private slots:
     void FieldValuesCopyAndPasteBetweenSameTypes();
     void PairedFieldsStayAdjacentRegardlessOfEditOrder();
     void LevelCountHidesAndCarriesLevels();
+    void DoodadColoursFollowTheVariations();
     void FieldsTheOriginalLeavesOutCanBeFilledIn();
     void AppearanceFileValuesAreShownEditedAndRestored();
 };
@@ -1119,6 +1126,51 @@ void ObjectFieldModelTests::LevelCountHidesAndCarriesLevels() {
     QCOMPARE(FindRow(model, "Hbz1", 2), -1);
     undo.undo();
     QVERIFY(FindRow(model, "Hbz1", 2) >= 0);
+    QCOMPARE(Serialize(*document), original);
+    undo.clear();
+}
+
+// 装饰物每种变化各有一套颜色。和原版编辑器一样只列实有的几种，原版表里多写的不列；调低后写过的仍留在地图里。
+void ObjectFieldModelTests::DoodadColoursFollowTheVariations() {
+    Fixture fixture;
+    QVERIFY(fixture.valid);
+    auto document = Parse(ObjectType::Doodad, "[D000]\n_parent=\"LTba\"\n");
+    QVERIFY(document);
+    const ObjectKey object{ObjectType::Doodad, "D000"};
+    ObjectFieldModel model;
+    QUndoStack undo;
+    model.SetUndoStack(&undo);
+    model.SetContext(&fixture.catalog, &fixture.schema);
+    model.SetDocument(document.get(), &object);
+    const auto original = Serialize(*document);
+    const auto colour = [&](std::uint32_t variation) {
+        for (int row = 0; row < model.rowCount(); ++row)
+            if (const auto* field = model.ModificationAt(row); field && field->key.fieldId == "dvr1" && field->key.variation == variation) return row;
+        return -1;
+    };
+    const auto text = [&](int row) { return model.index(row, 3).data().toString(); };
+    QCOMPARE(text(colour(1)), QStringLiteral("255"));
+    QCOMPARE(text(colour(2)), QStringLiteral("200"));
+    QCOMPARE(colour(3), -1);
+    QCOMPARE(model.index(colour(2), 1).data().toString(), QStringLiteral("变化 2"));
+
+    QVERIFY(model.flags(model.index(colour(2), 3)).testFlag(Qt::ItemIsEditable));
+    QVERIFY(model.setData(model.index(colour(2), 3), 40, Qt::EditRole));
+    QVERIFY(Serialize(*document).find("dvr1[0,0,2]") != std::string::npos);
+    QVERIFY(!model.setData(model.index(colour(1), 3), 300, Qt::EditRole)); // 0 到 255
+
+    QVERIFY(model.setData(model.index(FindRow(model, "dvar"), 3), 3, Qt::EditRole));
+    QCOMPARE(text(colour(3)), QStringLiteral("150"));
+    QCOMPARE(Serialize(*document).find("dvr1[0,0,3]"), std::string::npos); // 新露出来的用原版的颜色，不用写
+    QVERIFY(model.setData(model.index(FindRow(model, "dvar"), 3), 1, Qt::EditRole));
+    QCOMPARE(colour(2), -1);
+    QVERIFY(Serialize(*document).find("dvr1[0,0,2]") != std::string::npos);
+    undo.undo();
+    QCOMPARE(text(colour(2)), QStringLiteral("40"));
+    undo.undo();
+    QCOMPARE(colour(3), -1);
+    undo.undo();
+    QCOMPARE(text(colour(2)), QStringLiteral("200"));
     QCOMPARE(Serialize(*document), original);
     undo.clear();
 }

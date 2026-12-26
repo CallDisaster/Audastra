@@ -260,14 +260,13 @@ void ObjectFieldModel::RebuildRows() {
         sorted.reserve(rows_.size());
         for (const auto position : order) sorted.push_back(std::move(rows_[position]));
         rows_ = std::move(sorted);
-        // 技能只显示不超过“等级”的各级；调低后高等级的修改仍留在地图里，调回时恢复。
+        // 技能只显示不超过“等级”的各级，装饰物只显示实有的几种变化；调低后更高的修改仍留在地图里，调回时恢复。
         for (const auto& row : rows_)
             if (row.definition && IsLevelCountField(*row.definition)) { levelCount_ = LevelCountValue(row.effective.value); break; }
         // 同一字段的多个源映射不能静默合并；显示已有记录，新增覆盖由唯一canonical地址定位。
         for (std::size_t i = 0; i < rows_.size(); ++i) {
             const FieldRow& row = rows_[i];
-            if (levelCount_ && row.definition && IsPerLevelField(*row.definition, row.canonicalKey)
-                && *row.canonicalKey.level > *levelCount_) continue;
+            if (levelCount_ && row.definition && row.definition->repeat > 0 && RepeatIndex(row.canonicalKey) > *levelCount_) continue;
             const QString category = ObjectFieldCategory(row.definition);
             const QString text = ObjectFieldLabel(row.definition) + QChar(' ') +
                 ToQString(row.effective.key.fieldId) + QChar(' ') + ToQString(row.effective.sourceKey) +
@@ -288,13 +287,13 @@ void ObjectFieldModel::AppendUnsetRows(const StandardObjectEntry& base) {
         if (!row.definition) continue;
         known.push_back({row.canonicalKey, row.definition, row.effective.value});
         if (row.baseline || !row.editable) continue;
-        row.baseline = UnsetValue(base, *row.definition, row.canonicalKey.level.value_or(0));
+        row.baseline = UnsetValue(base, *row.definition, RepeatIndex(row.canonicalKey));
         row.baselineSource = source;
     }
     for (auto& field : FindUnsetFields(*schema_, object_->rawcode, base, known)) {
         FieldRow row;
         row.canonicalKey = row.effective.key = std::move(field.key);
-        row.effective.sourceKey = SourceKeyOf(*field.definition, row.canonicalKey.level.value_or(0));
+        row.effective.sourceKey = SourceKeyOf(*field.definition, RepeatIndex(row.canonicalKey));
         row.effective.value = std::move(field.value);
         row.definition = field.definition;
         row.baseline = row.effective.value;

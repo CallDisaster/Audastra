@@ -1,5 +1,7 @@
 #include "War3MapCore/Services/ObjectFieldText.h"
 
+#include "War3MapCore/ObjectData/LevelCount.h"
+
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -163,8 +165,9 @@ private:
     std::size_t at_ = 0;
 };
 
-// 字段身份：“(字段[:等级[:变体]])”或整个左侧就是字段键。
-bool Address(std::string_view left, ObjectFieldChange& change, std::string& error) {
+// 字段身份：“(字段[:等级])”或整个左侧就是字段键；装饰物冒号后面是第几种变化。
+bool Address(std::string_view left, ObjectData::ObjectType type, ObjectFieldChange& change, std::string& error) {
+    const bool doodad = type == ObjectData::ObjectType::Doodad;
     while (!left.empty() && (left.back() == ' ' || left.back() == '\t')) left.remove_suffix(1);
     std::string_view key = left;
     if (left.ends_with(")")) {
@@ -181,18 +184,17 @@ bool Address(std::string_view left, ObjectFieldChange& change, std::string& erro
         if (colon == std::string_view::npos) break;
         start = colon + 1;
     }
-    if (parts.size() > 3 || parts[0].empty() || parts[0].size() > 128 || parts[0].find_first_of(" \t()") != std::string_view::npos) {
-        error = "字段键应写成 (字段) 、(字段:等级) 或 (字段:等级:变体)。"; return false;
+    if (parts.size() > 2 || parts[0].empty() || parts[0].size() > 128 || parts[0].find_first_of(" \t()") != std::string_view::npos) {
+        error = doodad ? "字段键应写成 (字段) 或 (字段:第几种变化)。" : "字段键应写成 (字段) 或 (字段:等级)。"; return false;
     }
     change.field = std::string(parts[0]);
-    for (std::size_t i = 1; i < parts.size(); ++i) {
-        std::uint32_t value = 0;
-        const auto [end, failure] = std::from_chars(parts[i].data(), parts[i].data() + parts[i].size(), value);
-        if (failure != std::errc{} || end != parts[i].data() + parts[i].size() || value > 1024 || (i == 1 && value == 0)) {
-            error = "等级须是 1..1024，变体须是 0..1024 的整数。"; return false;
-        }
-        if (i == 1) change.level = value; else if (value) change.variation = value;
+    if (parts.size() == 1) return true;
+    std::uint32_t value = 0;
+    const auto [end, failure] = std::from_chars(parts[1].data(), parts[1].data() + parts[1].size(), value);
+    if (failure != std::errc{} || end != parts[1].data() + parts[1].size() || value == 0 || value > 1024) {
+        error = "冒号后面须是 1..1024 的整数。"; return false;
     }
+    (doodad ? change.variation : change.level) = value;
     return true;
 }
 }
@@ -210,11 +212,7 @@ Result<std::string> RenderObjectFieldText(std::span<const ObjectFieldRow> rows, 
         const auto literal = Literal(*row.value, row.definition);
         const auto name = row.definition && !row.definition->displayName.empty() ? row.definition->displayName : row.sourceKey;
         std::string key = row.key.fieldId;
-        if (row.key.level && *row.key.level > 0) key += ":" + std::to_string(*row.key.level);
-        if (row.key.variation && *row.key.variation > 0) {
-            if (!row.key.level || *row.key.level == 0) key += ":1";
-            key += ":" + std::to_string(*row.key.variation);
-        }
+        if (const auto index = ObjectData::RepeatIndex(row.key)) key += ":" + std::to_string(index);
         out += name + " (" + key + ") = " + (literal ? *literal : std::string("?"));
         std::string note;
         if (!literal) note = "不透明的原始字节，不能用文本写回";
@@ -228,7 +226,7 @@ Result<std::string> RenderObjectFieldText(std::span<const ObjectFieldRow> rows, 
     return Result<std::string>::Success(std::move(out));
 }
 
-Result<std::vector<ObjectFieldTextChange>> ParseObjectFieldText(std::string_view text) {
+Result<std::vector<ObjectFieldTextChange>> ParseObjectFieldText(std::string_view text, ObjectData::ObjectType type) {
     if (text.size() > kTextBytes || text.find('\0') != std::string_view::npos)
         return Result<std::vector<ObjectFieldTextChange>>::Failure(kDomain, "OBJECT_TEXT_TOO_LARGE", "文本最多 1 MiB，不能含 NUL。");
     std::vector<ObjectFieldTextChange> changes;
@@ -255,7 +253,7 @@ Result<std::vector<ObjectFieldTextChange>> ParseObjectFieldText(std::string_view
         }
         ObjectFieldTextChange row; row.line = number;
         std::string error;
-        if (!Address(line.substr(0, equals), row.change, error)) { fail(number, error); continue; }
+        if (!Address(line.substr(0, equals), type, row.change, error)) { fail(number, error); continue; }
         LineParser parser(line.substr(equals + 1));
         auto value = parser.Value();
         if (!value) { fail(number, parser.error); continue; }

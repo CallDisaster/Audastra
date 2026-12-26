@@ -722,7 +722,7 @@ void TestVersion1IsWrittenAsVersion2OnceEdited() {
     Check(buff && !buff->Supports(NativeObjectOperation::PreserveSource) && !buff->IsEditable(), "unobserved Buff v1 remains unsupported");
 }
 
-// 第 1 版装饰物每种变化的颜色各是一个字段；原版 1.27a 编辑器存一次，dvr0 变成第 10 种变化的 dvr1，dvr2 变成第 2 种变化的。
+// 第 1 版装饰物每种变化的颜色各是一个字段；原版 1.27a 编辑器存一次，dvr0 变成变化 10 的 dvr1，dvr2 变成变化 2 的。
 void TestVersion1DoodadColours() {
     const auto build = [](std::int32_t version, std::int32_t firstValue) {
         std::vector<std::byte> output;

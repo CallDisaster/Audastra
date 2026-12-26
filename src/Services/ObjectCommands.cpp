@@ -306,15 +306,15 @@ Result<ObjectFieldMatch> ResolveObjectField(const ObjectCommandContext& context,
     const auto chain = Inheritance(context, id);
     if (!chain.Succeeded()) return CopyFailure<ObjectFieldMatch>(chain);
     if (field.empty() || field.size() > 128 || (level && *level > 1024) || (variation && *variation > 1024))
-        return Fail<ObjectFieldMatch>("OBJECT_FIELD_ADDRESS_INVALID", "字段键或等级/变体超出预算。");
-    if (level && variation) return Fail<ObjectFieldMatch>("OBJECT_FIELD_ADDRESS_INVALID", "等级与变体不能同时提供。");
+        return Fail<ObjectFieldMatch>("OBJECT_FIELD_ADDRESS_INVALID", "字段键或等级/变化超出预算。");
+    if (level && variation) return Fail<ObjectFieldMatch>("OBJECT_FIELD_ADDRESS_INVALID", "等级与变化不能同时提供。");
     ObjectFieldMatch match;
     if (const auto* definition = context.schema->FindNative(context.type, field)) {
         if ((level && context.type != ObjectType::Ability && context.type != ObjectType::Upgrade) ||
             (variation && context.type != ObjectType::Doodad) ||
             (definition->repeat == 0 && (level || variation)) ||
             (definition->repeat > 0 && ((level && *level == 0) || (variation && *variation == 0))))
-            return Fail<ObjectFieldMatch>("OBJECT_FIELD_ADDRESS_INVALID", "字段不接受此等级/变体；重复字段使用从 1 开始的等级。 ");
+            return Fail<ObjectFieldMatch>("OBJECT_FIELD_ADDRESS_INVALID", "字段不接受此等级/变化；重复字段使用从 1 开始的编号。");
         ModificationKey key{definition->fieldId};
         if (context.type == ObjectType::Doodad) key.variation = variation.value_or(definition->repeat > 0 ? 1u : 0u);
         else if (definition->repeat > 0) key.level = level.value_or(1u);
@@ -323,7 +323,7 @@ Result<ObjectFieldMatch> ResolveObjectField(const ObjectCommandContext& context,
     } else {
         if ((level && context.type != ObjectType::Ability && context.type != ObjectType::Upgrade) ||
             (variation && context.type != ObjectType::Doodad) || (level && *level == 0) || (variation && *variation == 0))
-            return Fail<ObjectFieldMatch>("OBJECT_FIELD_ADDRESS_INVALID", "此物编类别不接受该等级/变体地址。");
+            return Fail<ObjectFieldMatch>("OBJECT_FIELD_ADDRESS_INVALID", "此物编类别不接受该等级/变化地址。");
         const auto index = level && *level > 0 ? std::optional<std::uint32_t>{*level - 1} : std::nullopt;
         match = context.schema->MatchSourceField(context.type, field, chain.value->field, index);
         if (level && match.definition && match.definition->repeat == 0)
@@ -413,6 +413,14 @@ Result<std::vector<ObjectFieldRow>> ReadObjectFields(const ObjectCommandContext&
             existing->appearance = true;
         }
     }
+    // 原版表里每种装饰物都写着十种变化的颜色，只列实有的几种；地图里自己写了的照列。
+    if (context.type == ObjectType::Doodad) {
+        const auto counted = std::ranges::find_if(rows, [](const auto& row) { return row.definition && IsLevelCountField(*row.definition); });
+        const auto count = counted != rows.end() && counted->value ? LevelCountValue(*counted->value) : std::nullopt;
+        if (count) std::erase_if(rows, [&](const auto& row) {
+            return !row.overridden && row.definition && row.definition->repeat > 0 && RepeatIndex(row.key) > *count;
+        });
+    }
     SortByAddress(rows);
     if (!chain.value->base->nativeOverridesSupported) for (auto& row : rows) {
         row.editable = false;
@@ -432,7 +440,7 @@ std::vector<ObjectFieldRow> UnsetObjectFields(const ObjectCommandContext& contex
     known.reserve(fields.size());
     for (const auto& row : fields) if (row.definition && row.value) known.push_back({row.key, row.definition, *row.value});
     for (auto& field : FindUnsetFields(*context.schema, id, base, known)) {
-        auto sourceKey = SourceKeyOf(*field.definition, field.key.level.value_or(0));
+        auto sourceKey = SourceKeyOf(*field.definition, RepeatIndex(field.key));
         unset.push_back({std::move(field.key), std::move(sourceKey), field.definition, field.value, field.value, false, editable, "unset", {}});
     }
     SortByAddress(unset);

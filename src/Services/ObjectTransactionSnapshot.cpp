@@ -88,7 +88,7 @@ std::optional<std::span<const std::byte>> OriginBytes(const ObjectModification& 
         static_cast<std::size_t>(field.origin->length));
 }
 
-// 第 1 版装饰物的字段写成第 2 版时，编号和值类型后面多了变化号、数据号两个整数，其余字节相同。
+// 第 1 版装饰物的字段写成第 2 版时，编号和值类型后面多了变化编号、数据号两个整数，其余字节相同。
 bool SameRecordBytes(std::span<const std::byte> before, std::span<const std::byte> after, bool widened) {
     if (!widened) return std::ranges::equal(before, after);
     constexpr std::size_t kHead = 8, kIndexes = 8;

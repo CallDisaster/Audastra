@@ -336,24 +336,71 @@ void CompactTextRoundtrip() {
     const auto full = RenderObjectFieldText(*fields.value, all);
     Require(full.Succeeded() && full.value->size() > text.value->size(), "all lists inherited fields");
     // 原样写回：解析成功且不产生任何变化。
-    const auto parsed = ParseObjectFieldText(*text.value);
+    const auto parsed = ParseObjectFieldText(*text.value, ObjectType::Unit);
     Require(parsed.Succeeded() && parsed.value->size() == 3, "rendered text parses back");
     std::vector<ObjectFieldChange> same;
     for (const auto& row : *parsed.value) same.push_back(row.change);
     const auto unchanged = PlanObjectFieldChanges(context, "u001", same);
     Require(unchanged.Succeeded() && unchanged.value->changes.Empty(), "roundtrip is a no-op");
     // 只写要改的行；显示名、注释、空行和 # 行都可省略或保留。
-    const auto edit = ParseObjectFieldText("# 改血量\n\n生命值 (uhpm) = 300  // 旧 250\nuspe = false\r\n");
+    const auto edit = ParseObjectFieldText("# 改血量\n\n生命值 (uhpm) = 300  // 旧 250\nuspe = false\r\n", ObjectType::Unit);
     Require(edit.Succeeded() && edit.value->size() == 2 && edit.value->at(0).line == 3 && edit.value->at(1).line == 4, "edit lines");
     Require(std::get<std::int32_t>(edit.value->at(0).change.value) == 300 && !std::get<bool>(edit.value->at(1).change.value), "edit values");
-    const auto leveled = ParseObjectFieldText("伤害 (adat:2) = 50\n模型 (umdl:1:3) = \"a\\\\b \\\"c\\\"\"\n缩放 = 1.5\n列表 = []");
-    Require(leveled.Succeeded() && leveled.value->at(0).change.level == 2u && leveled.value->at(1).change.variation == 3u
+    const auto leveled = ParseObjectFieldText("伤害 (adat:2) = 50\n模型 (umdl) = \"a\\\\b \\\"c\\\"\"\n缩放 = 1.5\n列表 = []", ObjectType::Ability);
+    Require(leveled.Succeeded() && leveled.value->at(0).change.level == 2u && !leveled.value->at(0).change.variation
         && std::get<std::string>(leveled.value->at(1).change.value) == "a\\b \"c\"" && std::get<float>(leveled.value->at(2).change.value) == 1.5f
-        && std::get<RawcodeListValue>(leveled.value->at(3).change.value).values.empty(), "levels, variations, escapes, decimals");
-    const auto bad = ParseObjectFieldText("(uhpm) = 1\n(uhpm:0) = 1\n(uspe) = yes\n(umdl) = \"open\nnothing here");
+        && std::get<RawcodeListValue>(leveled.value->at(3).change.value).values.empty(), "levels, escapes, decimals");
+    const auto bad = ParseObjectFieldText("(uhpm) = 1\n(uhpm:0) = 1\n(uspe) = yes\n(umdl) = \"open\nnothing here", ObjectType::Unit);
     Require(!bad.Succeeded() && bad.diagnostics.size() == 4, "every bad line reported");
     Require(bad.diagnostics[0].message.starts_with("第 2 行") && bad.diagnostics[3].message.starts_with("第 5 行"), "line numbers");
-    Require(!ParseObjectFieldText("# only comment\n").Succeeded(), "empty text rejected");
+    Require(!ParseObjectFieldText("# only comment\n", ObjectType::Unit).Succeeded(), "empty text rejected");
+    Require(!ParseObjectFieldText("(adat:1:2) = 1", ObjectType::Ability).Succeeded(), "one number behind the field");
+}
+// 装饰物每种变化各有一套颜色，编号从 1 起，和原版编辑器一样只列实有的几种。
+void DoodadColoursPerVariation() {
+    ObjectCommandsFixture fixture;
+    const auto context = fixture.Context(ObjectType::Doodad);
+    using Colours = std::map<std::uint32_t, std::int32_t>;
+    const auto colours = [&](const LniObjectDocument* document) {
+        auto where = context;
+        if (document) { where.document = document; where.documents[static_cast<std::size_t>(ObjectType::Doodad)] = document; }
+        Colours listed;
+        const auto rows = ReadObjectFields(where, "D001");
+        Require(rows.Succeeded(), "doodad fields");
+        for (const auto& row : *rows.value) if (row.key.fieldId == "dvr1") {
+            Require(row.editable && row.value && !row.key.level.value_or(0), "every listed colour can be written");
+            listed.emplace(row.key.variation.value_or(0), std::get<std::int32_t>(*row.value));
+        }
+        return listed;
+    };
+    const auto change = [&](std::string field, std::optional<std::uint32_t> variation, std::int32_t value) {
+        return PlanObjectFieldChanges(context, "D001", std::array{ObjectFieldChange{std::move(field), {}, variation, value}});
+    };
+    Require(colours(nullptr) == Colours{{1, 255}, {2, 200}}, "only the variations it has");
+    const auto second = change("dvr1", 2, 40);
+    Require(second.Succeeded() && colours(&second.value->after) == Colours{{1, 255}, {2, 40}}, "the second one");
+    const auto& written = second.value->after.FindObject({ObjectType::Doodad, "D001"})->modifications;
+    Require(written.size() == 1 && written.front().key.variation == 2u && !written.front().key.dataIndex.value_or(0), "written the way the World Editor does");
+    const auto first = change("dvr1", {}, 41);
+    Require(first.Succeeded() && colours(&first.value->after).at(1) == 41, "without a number it is the first one");
+    const auto more = change("dvar", {}, 3);
+    Require(more.Succeeded() && colours(&more.value->after) == Colours{{1, 255}, {2, 200}, {3, 150}}
+        && more.value->after.FindObject({ObjectType::Doodad, "D001"})->modifications.size() == 1, "one more variation shows its original colour");
+    const auto beyond = change("dvr1", 5, 7);
+    Require(beyond.Succeeded() && colours(&beyond.value->after) == Colours{{1, 255}, {2, 200}, {5, 7}}, "what the map writes itself is always listed");
+    Require(change("dvr1", 10, 7).Succeeded() && !change("dvr1", 11, 7).Succeeded() && !change("dvr1", 0, 7).Succeeded()
+        && !change("dvar", 1, 2).Succeeded(), "ten variations and no more");
+    Require(!PlanObjectFieldChanges(context, "D001", std::array{ObjectFieldChange{"dvr1", 1, {}, std::int32_t{7}}}).Succeeded(), "a doodad has no levels");
+    // 文字写法：冒号后面就是第几种变化，读出来的能原样写回去。
+    auto edited = context; edited.document = &second.value->after;
+    const auto rows = ReadObjectFields(edited, "D001");
+    const auto text = RenderObjectFieldText(*rows.value);
+    Require(text.Succeeded() && *text.value == "红色 (dvr1:2) = 40\n", "text form");
+    const auto parsed = ParseObjectFieldText(*text.value, ObjectType::Doodad);
+    Require(parsed.Succeeded() && parsed.value->front().change.variation == 2u && !parsed.value->front().change.level, "text form read back");
+    const std::array same{parsed.value->front().change};
+    const auto unchanged = PlanObjectFieldChanges(edited, "D001", same);
+    Require(unchanged.Succeeded() && unchanged.value->changes.Empty(), "reading and writing changes nothing");
 }
 void DeletionRemainsFailClosed() {
     ObjectCommandsFixture fixture;
@@ -413,7 +460,7 @@ void CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly() {
 }
 }
 int main() {
-    try { AllKindsReadCreateAndRoundtrip(); NewBuffsNeverShareIdsWithAbilities(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); FieldsWithoutAValue(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
+    try { AllKindsReadCreateAndRoundtrip(); DoodadColoursPerVariation(); NewBuffsNeverShareIdsWithAbilities(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); FieldsWithoutAValue(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
         std::cout << "ObjectCommands tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "ObjectCommands test failure: " << error.what() << '\n'; return 1; }
 }

@@ -105,7 +105,14 @@ void Synthetic() {
     const auto requirement = schema.MatchSourceField(ObjectType::Upgrade, "requires1");
     Check(requirement.definition && requirement.modification.level == 2u && !requirement.sourceIndex && requirement.safeToEdit, "appendIndex profile level two is Requires1");
     const auto varied = schema.MatchSourceField(ObjectType::Doodad, "vertr01");
-    Check(varied.definition && varied.modification.variation == 1u && !varied.safeToEdit, "doodad padded variation identified but write numbering gate retained");
+    Check(varied.definition && varied.modification.variation == 1u && varied.modification.dataIndex == 0u && !varied.modification.level && varied.safeToEdit,
+        "the first colour column is variation one, as the World Editor writes it");
+    const auto lastVariation = schema.MatchSourceField(ObjectType::Doodad, "vertr10");
+    Check(lastVariation.definition == varied.definition && lastVariation.modification.variation == 10u && lastVariation.safeToEdit, "ten variations");
+    for (const auto& [variation, writable] : {std::pair{0u, false}, std::pair{1u, true}, std::pair{10u, true}, std::pair{11u, false}}) {
+        const auto native = schema.MatchNativeField(ObjectType::Doodad, {"dvr1", 0u, 0u, variation});
+        Check(native.definition == varied.definition && native.safeToEdit == writable, "a colour belongs to one of the ten variations");
+    }
     const auto doodadCategory = schema.MatchSourceField(ObjectType::Doodad, "category");
     Check(doodadCategory.definition && doodadCategory.definition->choices.empty()
         && doodadCategory.definition->nativeValueType == NativeValueType::String && doodadCategory.safeToEdit,

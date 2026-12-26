@@ -274,7 +274,7 @@ Overlay ReadOverlay(const NativeObjectDocument& document, const ObjectRecord& ob
         if (!storage) Reject("SLK_MATERIALIZER_NATIVE_UNSAFE", "native 存储类型或字段地址不唯一。", origin);
         if ((document.Type() == ObjectType::Doodad && modification.key.level.value_or(0)) ||
             (document.Type() != ObjectType::Doodad && modification.key.variation.value_or(0)))
-            Reject("SLK_MATERIALIZER_ADDRESS_UNSUPPORTED", "native 地址混用了等级与变体。", origin);
+            Reject("SLK_MATERIALIZER_ADDRESS_UNSUPPORTED", "native 地址混用了等级与变化。", origin);
         if (LevelField(document.Type()).empty() && (modification.key.level.value_or(0) || modification.key.dataIndex.value_or(0)))
             Reject("SLK_MATERIALIZER_ADDRESS_UNSUPPORTED", "无扩展地址的 native 类别不能携带等级/data。", origin);
         const auto rawLevel = document.Type() == ObjectType::Doodad ? modification.key.variation.value_or(0) : modification.key.level.value_or(0);
@@ -297,11 +297,9 @@ Overlay ReadOverlay(const NativeObjectDocument& document, const ObjectRecord& ob
             }
             if (!field) Reject("SLK_MATERIALIZER_METADATA_UNSUPPORTED", "native 字段没有唯一适用的 metadata。", origin);
             auto normalized = modification.key;
-            if (document.Type() == ObjectType::Doodad && field->session.array)
-                Reject("SLK_MATERIALIZER_VARIATION_UNPROVEN", "doodad 变体覆盖编号尚无独立对照。", origin);
-            if (document.Type() == ObjectType::Ability || document.Type() == ObjectType::Upgrade)
-                normalized.level = field->session.array ? static_cast<std::uint32_t>(level) : 0;
-            if (document.Type() == ObjectType::Doodad) normalized.variation = 0;
+            const auto repeat = field->session.array ? static_cast<std::uint32_t>(level) : 0;
+            if (document.Type() == ObjectType::Ability || document.Type() == ObjectType::Upgrade) normalized.level = repeat;
+            if (document.Type() == ObjectType::Doodad) normalized.variation = repeat; // 第几种变化，从 1 起
             if (!field->session.array && level != 1)
                 Reject("SLK_MATERIALIZER_ADDRESS_UNSUPPORTED", "非重复字段的额外等级不能静默丢弃。", origin);
             const auto match = schema.MatchNativeField(document.Type(), normalized, context);

@@ -10,7 +10,7 @@
 
 namespace War3Map::Services {
 
-// 物编紧凑文本：一行一个字段，写成“显示名 (字段[:等级[:变体]]) = 值”。
+// 物编紧凑文本：一行一个字段，写成“显示名 (字段[:等级]) = 值”。装饰物不分等级，冒号后面是第几种变化。
 // 值的写法同紧凑 T：数字、"文本"（\" \\ \n \r \t 转义）、'A000'、true/false、列表 ['A000', 'A001']。
 // 括号里的字段键才是身份；前面的显示名、行尾 // 注释和 # 开头的行只供阅读，写回时忽略。
 // 只有 key = 值、不带显示名的行也接受。
@@ -30,7 +30,7 @@ struct ObjectFieldTextChange {
     ObjectFieldChange change;
     std::size_t line = 0;
 };
-// 错误一次全部列出，各带行号；有任何错误时不返回部分结果。
-[[nodiscard]] Result<std::vector<ObjectFieldTextChange>> ParseObjectFieldText(std::string_view text);
+// type 是这段文本所写对象的类别。错误一次全部列出，各带行号；有任何错误时不返回部分结果。
+[[nodiscard]] Result<std::vector<ObjectFieldTextChange>> ParseObjectFieldText(std::string_view text, ObjectData::ObjectType type);
 
 } // namespace War3Map::Services

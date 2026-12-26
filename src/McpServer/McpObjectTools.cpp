@@ -351,7 +351,7 @@ std::vector<ToolDefinition> ObjectToolDefinitions() {
     text.insert("id", Id()); text.insert("all", QJsonObject{{"type", "boolean"}, {"default", false}});
     text.insert("fields", QJsonObject{{"type", "array"}, {"maxItems", 128}, {"items", String()}});
     text.insert("include_unset", unset);
-    add("objects_text", "把对象字段读成紧凑文本，一行一个：显示名 (字段[:等级[:变体]]) = 值  // 引用对象名。默认只列已覆盖的字段，all=true 列全部有值的；fields 点了名的都列。改几行后交给 objects_apply_text。",
+    add("objects_text", "把对象字段读成紧凑文本，一行一个：显示名 (字段[:等级]) = 值  // 引用对象名；装饰物冒号后面是第几种变化。默认只列已覆盖的字段，all=true 列全部有值的；fields 点了名的都列。改几行后交给 objects_apply_text。",
         text, {"kind", "id"}, ToolPermission::Query);
     auto applyText = properties; applyText.remove("page"); applyText.insert("id", Id());
     applyText.insert("text", QJsonObject{{"type", "string"}, {"minLength", 1}, {"maxLength", 262144}});
@@ -565,7 +565,7 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
             for (const auto& key : {"level", "variation"}) if (change.contains(key)) {
                 const auto index = ParseInt32(change, key);
                 if (!index.Succeeded()) return Failure(index);
-                if (*index.value < 1 || *index.value > 1024) return Failure("OBJECT_FIELD_ADDRESS_INVALID", "等级/变体需1..1024。");
+                if (*index.value < 1 || *index.value > 1024) return Failure("OBJECT_FIELD_ADDRESS_INVALID", "等级/变化需1..1024。");
                 if (std::string_view(key) == "level") row.level = static_cast<std::uint32_t>(*index.value);
                 else row.variation = static_cast<std::uint32_t>(*index.value);
             }
@@ -575,7 +575,7 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
         plan = PlanObjectFieldChanges(*context.value, arguments.value("id").toString().toStdString(), changes);
     } else if (name == "objects_apply_text") {
         const auto id = arguments.value("id").toString().toStdString();
-        auto parsed = ParseObjectFieldText(arguments.value("text").toString().toStdString());
+        auto parsed = ParseObjectFieldText(arguments.value("text").toString().toStdString(), *type);
         if (!parsed.Succeeded()) return Failure(parsed);
         std::vector<ObjectFieldChange> changes;
         for (auto& row : *parsed.value) {

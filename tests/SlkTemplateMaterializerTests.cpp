@@ -258,8 +258,20 @@ void TestRefusalAndIdentity() {
     alias.input.standardDefaults[1][0].fields["_code"] = String("ALIA");
     Rejected(alias, "SLK_MATERIALIZER_METADATA_UNSUPPORTED");
     Fixture doodad; doodad.Custom(5);
-    Require(doodad.documents[5]->AddModification({ObjectType::Doodad, "N001"}, {"dnum", {}, 0, 0}, NativeValueType::Real, 2.0f));
-    Rejected(doodad, "SLK_MATERIALIZER_VARIATION_UNPROVEN");
+    Require(doodad.documents[5]->AddModification({ObjectType::Doodad, "N001"}, {"dnum", {}, 0, 5}, NativeValueType::Real, 2.0f));
+    Rejected(doodad, "SLK_MATERIALIZER_ADDRESS_UNSUPPORTED"); // 字段只有四种变化
+}
+
+// 装饰物按第几种变化各写各的，从 1 起。
+void TestDoodadVariations() {
+    Fixture doodad; doodad.Custom(5);
+    const ObjectKey object{ObjectType::Doodad, "N001"};
+    Require(doodad.documents[5]->AddModification(object, {"dvar", {}, 0, 0}, NativeValueType::Int32, std::int32_t{3}));
+    Require(doodad.documents[5]->AddModification(object, {"dnum", {}, 0, 3}, NativeValueType::Real, 9.0f));
+    Require(doodad.documents[5]->AddModification(object, {"dnum", {}, 0, 1}, NativeValueType::Real, 7.0f));
+    const auto result = Built(doodad);
+    const auto& numbers = Values(Object(result, 5, "N001"), "number");
+    Require(numbers.size() == 3 && std::get<double>(numbers[0]) == 7.0 && std::get<double>(numbers[2]) == 9.0, "每种变化各在自己的位置");
 }
 
 void TestBudgetsBeforeExpandedAllocations() {
@@ -516,6 +528,7 @@ int main(int argc, char** argv) {
         TestLevelFillOrderAndParentOverlay();
         TestOldOnlyWtsAndSplit();
         TestRefusalAndIdentity();
+        TestDoodadVariations();
         TestBudgetsBeforeExpandedAllocations();
         TestCanonicalOldFrontend();
         TestCanonicalRefusalsAndShortIds();
