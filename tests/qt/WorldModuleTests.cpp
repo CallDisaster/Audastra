@@ -855,6 +855,7 @@ private slots:
     void TerrainModelReloadKeepsCommittedEdits();
     void PlacementEditsBeforeTheFirstShowAreDrawnOnOpen();
     void ResourceProblemsFollowPlacementEdits();
+    void VariationsOfPlacedDoodadsCanBeChanged();
     void HiddenRestartKeepsTheBackendLoaded();
     void UndoOfAnEditOlderThanTheSceneIsQuiet();
     void MarkerEditsKeepTheRunningModelLoad_data();
@@ -6746,6 +6747,7 @@ void WorldModuleTests::ShadowRelationMemoTracksAttachGenerationsAndSessionIdenti
 #include "TerrainConnectedRampWorldCases.h"
 #include "TerrainBlockWorldCases.h"
 #include "WorldTerrainModelReloadCases.h"
+#include "WorldPlacementLookCases.h"
 #include "WorldSurfaceMaterialPanelCases.h"
 #include "WorldPointLightCases.h"
 #include "WorldWarVKLightingCases.h"

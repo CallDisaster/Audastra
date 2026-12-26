@@ -36,6 +36,7 @@ struct PlacementMove {
     std::array<float, 3> position{};
     std::optional<float> rotation; // 弧度；空表示不变
     std::optional<std::array<float, 3>> scale; // 三轴缩放；空表示不变，只用于装饰物/可破坏物
+    std::optional<std::int32_t> variation;     // 第几种变化，从 0 数起；空表示不变，只用于装饰物/可破坏物
 };
 // 新建与变换共用的单轴缩放范围 (0, 1000]。
 [[nodiscard]] bool ValidPlacementScale(float value) noexcept;

@@ -453,6 +453,9 @@ private:
     void UpdateInspector(bool animate = false);
     void CommitPlacementFields();
     void CommitUnitAttributeField(QWidget* field);
+    [[nodiscard]] std::uint32_t VariationCountOf(const std::string& rawcode) const; // 只有一种样子或不认识的类型为 1
+    void UpdateVariationField(const WorldPlacementProperties& properties, bool changed, bool editable);
+    void CommitPlacementVariation(QComboBox& field);
     void CommitRegionFields();
     void CommitCameraFields();
     void OpenSelectedDefinition();

@@ -62,6 +62,27 @@ void MoveAcrossFilesIsOneTransaction() {
     Require(edits.Undo() && !edits.IsDirty(), "one undo restores both files");
 }
 
+// 第几种变化和位置、朝向一样逐个改，一起撤销；单位没有这一项。
+void VariationBelongsToDoodads() {
+    const auto members = Members();
+    const auto source = MapDocument::FromMembers(members);
+    MapDataEditSession edits(source);
+    const auto tree = MakePlacementId(PlacementFile::Doodads, 0, source.Doodads()->doodads[0]);
+    PlacementMove move{tree, source.Doodads()->doodads[0].position, std::nullopt};
+    move.variation = 4;
+    Require(MovePlacements(edits, std::span(&move, 1)).Succeeded(), "a doodad takes another variation");
+    const auto changed = edits.Snapshot().Doodads()->Serialize();
+    auto expected = *source.Doodads(); expected.doodads[0].variation = 4;
+    const auto wanted = expected.Serialize();
+    Require(changed.Succeeded() && wanted.Succeeded() && *changed.value == *wanted.value, "nothing else changes");
+    Require(edits.LastAppliedEdit().HasPlacementLineage() && edits.Undo() && !edits.IsDirty(), "it is one ordinary placement edit");
+    move.variation = -1;
+    Require(!MovePlacements(edits, std::span(&move, 1)).Succeeded(), "a negative variation is refused");
+    PlacementMove unit{MakePlacementId(PlacementFile::Units, 1, source.Units()->units[1]), source.Units()->units[1].position, std::nullopt};
+    unit.variation = 1;
+    Require(!MovePlacements(edits, std::span(&unit, 1)).Succeeded() && !edits.IsDirty(), "units have no variation to change");
+}
+
 void StartLocationMoveLinksPlayerSettings() {
     const auto members = Members();
     const auto source = MapDocument::FromMembers(members);
@@ -389,6 +410,7 @@ int main() {
         TheNumberInUseStays();
         DraftsAndSavesKeepRepeatedTables();
         MoveAcrossFilesIsOneTransaction();
+        VariationBelongsToDoodads();
         StartLocationMoveLinksPlayerSettings();
         DeleteShiftsIndicesAndRejectsStaleIds();
         InvalidInputChangesNothing();

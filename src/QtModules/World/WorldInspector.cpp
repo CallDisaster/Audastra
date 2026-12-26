@@ -3,6 +3,7 @@
 #include "WorldModule.h"
 #include "WorldModelPreview.h"
 #include "WorldPanelWidgets.h"
+#include "WorldPlacementModels.h"
 #include "WorldSelectionProperties.h"
 #include "WorldViewport.h"
 #include "EditorProject.h"
@@ -33,6 +34,7 @@
 #include <QLineEdit>
 #include <QPainter>
 #include <QPushButton>
+#include <QRandomGenerator>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -43,6 +45,8 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <map>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -335,6 +339,14 @@ QWidget* WorldModule::BuildInspector() {
     quantityRow(lifeKey, life, 5); quantityRow(manaKey, mana, 6);
     placement->addWidget(levelKey, 7, 0); placement->addWidget(level, 7, 1, 1, 3);
     placement->addWidget(ownerKey, 8, 0); placement->addWidget(owner, 8, 1, 1, 3);
+    auto* variationKey = KeyLabel(tr("变化"), placementFields_); variationKey->setObjectName(QStringLiteral("worldSelectionVariationLabel"));
+    auto* variation = new QComboBox(placementFields_);
+    variation->setObjectName(QStringLiteral("worldSelectionVariation"));
+    variation->setMinimumWidth(0); variation->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    connect(variation, &QComboBox::activated, this, [this, variation] {
+        variation->setProperty("worldEdited", true); CommitPlacementVariation(*variation);
+    });
+    placement->addWidget(variationKey, 9, 0); placement->addWidget(variation, 9, 1, 1, 3);
     scale->setTextInteractionFlags(Qt::TextSelectableByMouse);
     scale->setToolTip(tr("当前地图/物编的只读值，不是游戏运行状态"));
     cardColumn->addWidget(placementFields_);
@@ -678,6 +690,7 @@ void WorldModule::UpdateInspector(bool animate) {
         if (hasStart) fieldFacing_->setEnabled(false);
         fieldScale_->setEnabled(editable && std::all_of(selectedPlacements_.begin(), selectedPlacements_.end(),
             [](const auto& value) { return value.file == MapData::PlacementFile::Doodads; }));
+        UpdateVariationField(*properties.value, changed, editable);
         fieldZ_->setText(tr("随地形 · 只读"));
         fieldZ_->setToolTip(single ? tr("Z：%1\n移动时保持与地表的相对高度").arg(position[2], 0, 'f', 1)
             : tr("每个摆放分别保持与地表的相对高度；手工高度只读"));
@@ -799,6 +812,93 @@ void WorldModule::UpdateInspector(bool animate) {
         selectionIcon_->style()->polish(selectionIcon_);
     }
     if (changed || animate) UiKit::FadeIn(selectionCard_, 170, 0.1);
+}
+
+std::uint32_t WorldModule::VariationCountOf(const std::string& rawcode) const {
+    const auto type = PlacementType(project_, rawcode, ObjectData::ObjectType::Doodad, ObjectData::ObjectType::Destructable);
+    return type ? PlacementVariationCount(project_, *type, rawcode) : 1;
+}
+
+// 装饰物和可破坏物的“变化”：列出选中的类型都有的那几种；只有一种样子的类型不算在内。
+void WorldModule::UpdateVariationField(const WorldPlacementProperties& properties, bool changed, bool editable) {
+    auto* field = placementFields_->findChild<QComboBox*>(QStringLiteral("worldSelectionVariation"));
+    std::map<std::string, std::uint32_t> counts;
+    std::uint32_t shared = 0;
+    std::optional<std::int32_t> first;
+    bool mixed = false;
+    for (std::size_t index = 0; index < selectedPlacements_.size(); ++index) {
+        const auto& id = selectedPlacements_[index];
+        if (id.file != MapData::PlacementFile::Doodads) { shared = 0; break; } // 和单位一起选中时没有这一项
+        const auto [count, added] = counts.try_emplace(id.rawcode);
+        if (added) count->second = VariationCountOf(id.rawcode);
+        if (count->second < 2) continue;
+        shared = shared ? std::min(shared, count->second) : count->second;
+        const auto value = properties.transforms[index].variation;
+        mixed = mixed || (first && *first != value);
+        if (!first) first = value;
+    }
+    const bool shown = shared > 1;
+    field->setVisible(shown);
+    placementFields_->findChild<QLabel*>(QStringLiteral("worldSelectionVariationLabel"))->setVisible(shown);
+    if (!shown) return;
+    if (field->count() != static_cast<int>(shared) + 1) {
+        const QSignalBlocker blocker(field);
+        field->clear();
+        for (std::uint32_t variation = 0; variation < shared; ++variation) field->addItem(QString::number(variation), variation);
+        field->addItem(tr("随机"), -1);
+    }
+    field->setEnabled(editable);
+    field->setPlaceholderText(mixed ? tr("多个值") : QString::number(*first)); // 地图里写的可能比物编的还多
+    SetUnitField(field, QString::number(*first), mixed, changed, SelectionRevision(),
+        project_.mapEdits_ ? project_.mapEdits_->Revision() : 0, MapKey(), generation_, project_.editRevision_.Revision());
+}
+
+void WorldModule::CommitPlacementVariation(QComboBox& field) {
+    const int chosen = field.currentIndex() < 0 ? -2 : field.currentData().toInt(); // -1 是随机
+    const bool current = field.property("worldEdited").toBool() && project_.mapEdits_ && !dragStart_
+        && MatchesInspectorRevision(&field, SelectionRevision(), project_.mapEdits_->Revision(), MapKey(), generation_) && SelectionEditable();
+    field.setProperty("worldEdited", false);
+    const auto restore = [this](const QString& message) {
+        if (!message.isEmpty()) selectionStatus_->setText(message);
+        inspectorKey_.clear(); UpdateInspector();
+    };
+    if (chosen < -1 || !current) { restore(tr("选择或地图已变化，请重新编辑属性")); return; }
+    const auto document = CurrentDocument();
+    if (!document) return;
+    const auto captured = CaptureWorldPlacementProperties(*document, selectedPlacements_);
+    if (!captured.Succeeded()) { restore(WorldDiagnosticText(captured.diagnostics)); return; }
+    std::map<std::string, std::uint32_t> counts;
+    std::vector<MapData::PlacementMove> moves;
+    auto& random = *QRandomGenerator::global();
+    for (std::size_t index = 0; index < selectedPlacements_.size(); ++index) {
+        const auto& id = selectedPlacements_[index];
+        const auto [found, added] = counts.try_emplace(id.rawcode);
+        if (added) found->second = VariationCountOf(id.rawcode);
+        const auto count = found->second;
+        if (count < 2) continue;
+        const auto before = captured.value->transforms[index].variation;
+        auto next = chosen;
+        if (chosen < 0) {
+            next = static_cast<int>(random.bounded(count));
+            // 只选了一个时换成另外一种，免得看起来没有反应
+            if (selectedPlacements_.size() == 1 && next == before) next = static_cast<int>((next + 1 + random.bounded(count - 1)) % count);
+        }
+        if (next == before) continue;
+        MapData::PlacementMove move{id, captured.value->transforms[index].position, std::nullopt};
+        move.variation = next;
+        moves.push_back(std::move(move));
+    }
+    if (moves.empty()) { restore({}); return; }
+    const auto status = MapData::MovePlacements(*project_.mapEdits_, moves);
+    if (!status.Succeeded()) {
+        project_.AddDiagnostics(status.diagnostics);
+        restore(tr("修改未保存：%1").arg(WorldDiagnosticText(status.diagnostics))); return;
+    }
+    const std::string description = "更改摆放的变化";
+    (void)project_.ObserveMapDataEdit(description);
+    QtProject::PushMapDataEdit(project_, tr("更改 %1 个摆放的变化").arg(moves.size()), description);
+    restore({});
+    if (!project_.mapDataUndoStack_) RefreshPlacements();
 }
 
 void WorldModule::CommitUnitAttributeField(QWidget* field) {

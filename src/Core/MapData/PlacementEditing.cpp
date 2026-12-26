@@ -100,6 +100,8 @@ Result<detail::PlacementEditCandidate> detail::PreparePlacementMoves(const MapDo
         if (move.scale && (move.id.file != PlacementFile::Doodads
             || !std::all_of(move.scale->begin(), move.scale->end(), ValidPlacementScale)))
             return fail(Failure("PLACEMENT_SCALE_INVALID", "缩放只用于装饰物和可破坏物，三轴须在 (0, 1000]"));
+        if (move.variation && (move.id.file != PlacementFile::Doodads || *move.variation < 0))
+            return fail(Failure("PLACEMENT_VARIATION_INVALID", "变化只用于装饰物和可破坏物，从 0 数起"));
         if (!Matches(document, move.id)) return fail(Unavailable(move.id));
         for (std::size_t j = 0; j < i; ++j)
             if (moves[j].id == move.id) return fail(Failure("PLACEMENT_DUPLICATE", "同一摆放在一次移动中出现多次"));
@@ -119,6 +121,7 @@ Result<detail::PlacementEditCandidate> detail::PreparePlacementMoves(const MapDo
             target.rotation = std::fmod(std::fmod(*move.rotation, kTurn) + kTurn, kTurn);
         }
         if (move.scale) target.scale = *move.scale;
+        if (move.variation) target.variation = *move.variation;
     }
     if (units) candidate.lineage.push_back(Rows(PlacementFile::Units, document.Units()->units.size(), candidate.units->units.size()));
     if (doodads) candidate.lineage.push_back(Rows(PlacementFile::Doodads, document.Doodads()->doodads.size(), candidate.doodads->doodads.size()));

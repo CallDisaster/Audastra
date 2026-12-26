@@ -149,6 +149,54 @@ void RefreshedModelsKeepIdentityAndDifferences() {
     Require(change.Succeeded() && change.value->delta.edits.size() == 1 && change.value->delta.additions.empty() && change.value->delta.removals.empty(),
         "only the moved unit changes, no model is replaced");
 }
+// 改了第几种变化：行还是那一行，模型换了。旧实例撤下、换一个新身份补上，别的实例都不动；撤销、重做各回到当时的身份。
+void ChangedVariationsSwapOnlyThatInstance() {
+    const auto document = Source(); MapDataEditSession edits(document);
+    const auto capture = [](const MapDocument& source) {
+        auto output = Capture(source);
+        for (std::size_t i = 0; i < output.first.size(); ++i) if (output.second[i].file == PlacementFile::Doodads)
+            output.first[i].modelPath = "Tree" + std::to_string(source.Doodads()->doodads[output.second[i].index].variation) + ".mdx";
+        return output;
+    };
+    const auto start = capture(document);
+    const auto created = WorldInstanceRegistry::Create(document,{7,1,edits.SessionIdentity(),edits.Revision(),"source-SHA"},start.first,start.second);
+    Require(created.Succeeded(),"registry source must be bound"); auto registry = *created.value;
+    const auto advance = [&] {
+        const auto next = edits.Snapshot(); const auto rows = capture(next);
+        auto change = registry->Prepare(edits.LastAppliedEdit(),registry->Binding(),registry->Binding().mapRevision + 1,next,rows.first,rows.second);
+        Require(change.Succeeded(),"a changed model is a normal difference"); registry = change.value->registry; return std::move(change.value->delta);
+    };
+    const auto unit = MakePlacementId(PlacementFile::Units,0,document.Units()->units[0]);
+    const auto first = MakePlacementId(PlacementFile::Doodads,0,document.Doodads()->doodads[0]);
+    const auto second = MakePlacementId(PlacementFile::Doodads,1,document.Doodads()->doodads[1]);
+    const auto unitId = *registry->Find(unit), firstId = *registry->Find(first), secondId = *registry->Find(second);
+    const auto swapped = [](const Render::AnimationInstanceDelta& delta, auto removed, auto added, std::string_view model) {
+        return delta.removals.size() == 1 && delta.removals[0] == removed && delta.additions.size() == 1 && delta.additions[0].identity == added
+            && delta.additions[0].model.modelPath == model && delta.edits.empty() && delta.rows.empty();
+    };
+    PlacementMove look{second,document.Doodads()->doodads[1].position,{}}; look.variation = 3;
+    Require(MovePlacements(edits,std::span(&look,1)).Succeeded(),"another variation");
+    auto delta = advance(); const auto changedId = *registry->Find(second);
+    Require(changedId != secondId && swapped(delta,secondId,changedId,"Tree3.mdx") && registry->Find(first) == firstId && registry->Find(unit) == unitId,
+        "only the changed tree is replaced");
+    Require(edits.Undo(),"undo the variation"); delta = advance();
+    Require(registry->Find(second) == secondId && swapped(delta,changedId,secondId,"Tree0.mdx"),"undo brings the original instance back");
+    Require(edits.Redo(),"redo the variation"); delta = advance();
+    Require(registry->Find(second) == changedId && swapped(delta,secondId,changedId,"Tree3.mdx"),"redo returns to the same replacement");
+    // 前面的一行删掉以后行号变了，撤销回去仍是同一批实例
+    Require(DeletePlacements(edits,std::span(&first,1)).Succeeded(),"delete the row before it"); delta = advance();
+    const auto shifted = MakePlacementId(PlacementFile::Doodads,0,edits.Snapshot().Doodads()->doodads[0]);
+    Require(registry->Find(shifted) == changedId && delta.removals.size() == 1 && delta.removals[0] == firstId && delta.additions.empty(),"the survivor keeps its replacement");
+    Require(edits.Undo(),"undo the deletion"); (void)advance();
+    Require(edits.Undo(),"undo the variation again"); delta = advance();
+    Require(registry->Find(first) == firstId && registry->Find(second) == secondId && swapped(delta,changedId,secondId,"Tree0.mdx"),"every identity is back");
+    // 一次改几个，也可以同时挪位置
+    std::vector<PlacementMove> both{{first,{64,0,0},{}},{second,{0,0,0},{}}}; both[0].variation = 1; both[1].variation = 2;
+    Require(MovePlacements(edits,both).Succeeded(),"two at once"); delta = advance();
+    Require(delta.removals.size() == 2 && delta.additions.size() == 2 && delta.edits.empty() && delta.additions[0].model.position[0] == 64,"both are replaced at their new places");
+    Require(edits.Undo(),"undo both"); delta = advance();
+    Require(registry->Find(first) == firstId && registry->Find(second) == secondId && delta.additions.size() == 2,"both come back");
+}
 // 只改区域、镜头的修改认得出来；登记挪到新的修订以后身份不变、差别是空的，后面的修改照常接得上。摆放动过就不能这样挪。
 void MarkerEditsOnlyMoveTheRevision() {
     const auto document = Source(); MapDataEditSession edits(document); const auto initial = Create(document,edits);
@@ -219,10 +267,14 @@ void TailAndReorderedCapturesKeepExactDifferences() {
     Require(MovePlacements(edits, std::span(&move, 1)).Succeeded(), "move tail unit");
     const auto moved = edits.Snapshot(); auto movedRows = capture(moved);
     movedRows.first[0].modelPath = "ChangedAsset.mdx";
-    const auto invalidAsset = registry->Prepare(edits.LastAppliedEdit(), registry->Binding(), registry->Binding().mapRevision + 1,
+    const auto changedAsset = registry->Prepare(edits.LastAppliedEdit(), registry->Binding(), registry->Binding().mapRevision + 1,
         moved, movedRows.first, movedRows.second);
-    Require(!invalidAsset.Succeeded() && invalidAsset.diagnostics.front().code == "WORLD_INSTANCE_ASSET_REBIND_UNSUPPORTED",
-        "same-prefix identities cannot bypass asset-change rejection");
+    Require(changedAsset.Succeeded() && changedAsset.value->delta.removals.size() == 1 && changedAsset.value->delta.additions.size() == 1
+        && changedAsset.value->delta.additions[0].model.modelPath == "ChangedAsset.mdx" && changedAsset.value->delta.additions[0].identity != changedAsset.value->delta.removals[0]
+        && changedAsset.value->delta.edits.size() == 1, "an identity stands for one model: the changed one gets a new identity");
+    const auto sameIdentity = registry->WithModels(movedRows.first)->DeltaTo(*registry);
+    Require(!sameIdentity.Succeeded() && sameIdentity.diagnostics.front().code == "WORLD_INSTANCE_ASSET_REBIND_UNSUPPORTED",
+        "a changed model under the same identity is still refused");
     change = advance(); Require(change.Succeeded() && change.value->delta.edits.size() == 1
         && change.value->delta.edits[0].identity == identity && change.value->delta.edits[0].transform
         && change.value->delta.rows.empty(), "same-prefix movement still compares actual transforms");
@@ -257,7 +309,7 @@ void TailAndReorderedCapturesKeepExactDifferences() {
 }
 }
 int main() {
-    try { DeleteMoveCopyAndReplayKeepExactIdentities(); ReusedCreationNumbersAndUntrustedTablesCannotReuseIdentity(); PreparedDifferencesRemainOwnedAndCoalesced(); RefreshedModelsKeepIdentityAndDifferences(); MarkerEditsOnlyMoveTheRevision(); TailAndReorderedCapturesKeepExactDifferences(); }
+    try { DeleteMoveCopyAndReplayKeepExactIdentities(); ReusedCreationNumbersAndUntrustedTablesCannotReuseIdentity(); PreparedDifferencesRemainOwnedAndCoalesced(); RefreshedModelsKeepIdentityAndDifferences(); ChangedVariationsSwapOnlyThatInstance(); MarkerEditsOnlyMoveTheRevision(); TailAndReorderedCapturesKeepExactDifferences(); }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
     std::cout << "world instance registry tests passed\n"; return 0;
 }

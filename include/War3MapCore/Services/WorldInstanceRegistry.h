@@ -58,7 +58,9 @@ private:
     std::shared_ptr<const SnapshotIdentity> previousSnapshotIdentity_;
     std::shared_ptr<const Render::AnimationInstanceDelta> previousDelta_;
     struct RememberedRow { std::uint32_t row; War3RenderCore::InstanceIdentity identity; };
-    struct FileMemory { MapDataKind kind; std::vector<RememberedRow> removed, added; };
+    // 行还是那一行，只是换了模型（改了第几种变化）。一个身份只对应一种模型：旧实例撤下，换一个新身份补上；撤销时回到原来的身份。
+    struct ReboundRow { std::uint32_t after; War3RenderCore::InstanceIdentity before, now; };
+    struct FileMemory { MapDataKind kind; std::vector<RememberedRow> removed, added; std::vector<ReboundRow> rebound; };
     struct CommandMemory {
         std::uint64_t identity = 0;
         bool forward = true;
@@ -67,6 +69,9 @@ private:
     };
     [[nodiscard]] Status Capture(std::span<const Render::ModelInstanceRequest> requests,
         std::span<const MapData::PlacementId> rows, const Render::AnimationInstanceSpec& defaults);
+    // 找出换了模型的行，给它们新身份，记进 files。身份用尽时返回 false。
+    [[nodiscard]] bool RebindChangedModels(const WorldInstanceRegistry& previous, std::span<const MapData::PlacementId> rows,
+        std::vector<FileMemory>& files);
     [[nodiscard]] std::shared_ptr<WorldInstanceRegistry> Copy() const; // 另一份快照：和别的快照差在哪里要重新算
     WorldInstanceBinding binding_;
     WorldInstanceHistoryLimits limits_;

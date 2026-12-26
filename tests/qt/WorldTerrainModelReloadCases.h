@@ -91,14 +91,16 @@ struct PlacementEditScene {
     QWidget* page = nullptr;
     WorldAnimationPlayer* player = nullptr;
 
-    bool Open(const QString& name) {
+    bool Open(const QString& name, bool (*install)(QtProject::EditorProject&) = InstallPlacementCatalog,
+        std::vector<MapArchiveMember> more = {}) {
         auto members = PlacementPreviewMembers();
+        std::ranges::move(more, std::back_inserter(members));
         for (auto& member : members) if (member.name == "Synthetic\\Arcane.mdx")
             member.data = AnimationTest::WithoutSyntheticConstantKmtf(MdxTest::BuildTestMdx());
         const auto path = directory.filePath(name).toStdWString();
         if (!directory.isValid() || !WriteVerifiedArchive(path, members).Succeeded()) return false;
         auto archive = MapArchiveSession::Open(path);
-        if (!archive.Succeeded() || !InstallPlacementCatalog(project)) return false;
+        if (!archive.Succeeded() || !install(project)) return false;
         project.sourceArchivePath_ = path;
         project.archiveSession_ = std::make_unique<MapArchiveSession>(std::move(*archive.value));
         unit = AttachTrackedResourcePlacement(project);

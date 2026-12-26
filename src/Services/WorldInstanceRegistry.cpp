@@ -75,7 +75,7 @@ bool SameAsset(const Render::ModelInstanceRequest& a, const Render::ModelInstanc
 
 std::size_t WorldInstanceRegistry::CommandMemory::Bytes() const noexcept {
     std::size_t bytes = sizeof(CommandMemory) + files.size() * sizeof(FileMemory);
-    for (const auto& file : files) bytes += (file.removed.size() + file.added.size()) * sizeof(RememberedRow);
+    for (const auto& file : files) bytes += (file.removed.size() + file.added.size()) * sizeof(RememberedRow) + file.rebound.size() * sizeof(ReboundRow);
     return bytes;
 }
 const std::vector<WorldRegisteredPlacement>& WorldInstanceRegistry::Placements(MapData::PlacementFile file) const noexcept {
@@ -123,6 +123,33 @@ Result<std::shared_ptr<const WorldInstanceRegistry>> WorldInstanceRegistry::Crea
     }
     if (const auto status = output->Capture(requests,rows,defaults); !status.Succeeded()) return {std::nullopt,status.diagnostics};
     return Output::Success(std::move(output));
+}
+bool WorldInstanceRegistry::RebindChangedModels(const WorldInstanceRegistry& previous,
+    std::span<const MapData::PlacementId> rows, std::vector<FileMemory>& files) {
+    std::unordered_map<std::uint64_t, const Render::ModelInstanceRequest*> models; // 行的次序没有变时用不上
+    const auto modelOf = [&](std::size_t at, War3RenderCore::InstanceIdentity identity) -> const Render::ModelInstanceRequest* {
+        if (at < previous.captured_.size() && previous.captured_[at].identity == identity) return &previous.captured_[at].model;
+        if (models.empty()) {
+            models.reserve(previous.captured_.size());
+            for (const auto& spec : previous.captured_) models.emplace(spec.identity.value, &spec.model);
+        }
+        const auto found = models.find(identity.value);
+        return found == models.end() ? nullptr : found->second;
+    };
+    for (std::size_t i = 0; i < captured_.size(); ++i) {
+        auto& spec = captured_[i];
+        const auto* model = modelOf(i, spec.identity);
+        if (!model || SameAsset(*model, spec.model)) continue;
+        const auto identity = AllocateIdentity(binding_.sourceGeneration);
+        if (!identity) return false;
+        const std::size_t file = rows[i].file == MapData::PlacementFile::Units ? 0 : 1;
+        // 没有编辑过的那个文件不用记：撤销时它也不会动。
+        const auto memory = std::ranges::find(files, Kind(file), &FileMemory::kind);
+        if (memory != files.end()) memory->rebound.push_back({rows[i].index, spec.identity, *identity});
+        rows_[file][rows[i].index].identity = spec.identity = *identity;
+    }
+    for (auto& file : files) std::ranges::sort(file.rebound, {}, &ReboundRow::after);
+    return true;
 }
 std::shared_ptr<WorldInstanceRegistry> WorldInstanceRegistry::Copy() const {
     auto next = std::shared_ptr<WorldInstanceRegistry>(new WorldInstanceRegistry(*this));
@@ -209,6 +236,13 @@ Result<WorldInstanceRegistryChange> WorldInstanceRegistry::Prepare(const MapData
                 if (oldRows[oldRow].row.rawcode != newRows[newRow].row.rawcode || oldRows[oldRow].row.creationId != newRows[newRow].row.creationId)
                     return fail("WORLD_INSTANCE_LINEAGE_INVALID", "显式存活行的原始字段不一致。");
                 newRows[newRow].identity = oldRows[oldRow].identity;
+                if (!saved) continue;
+                if (const auto item = std::ranges::lower_bound(saved->rebound, *afterRow, {}, &ReboundRow::after);
+                    item != saved->rebound.end() && item->after == *afterRow) {
+                    if (oldRows[oldRow].identity != (receipt.Forward() ? item->before : item->now))
+                        return fail("WORLD_INSTANCE_RESTORE_STALE", "换过模型的行不属于原命令身份。");
+                    newRows[newRow].identity = receipt.Forward() ? item->now : item->before;
+                }
             } else if (receipt.Forward()) {
                 if (saved) { const auto id = lookup(saved->removed,beforeRow); if (!id || *id != oldRows[beforeRow].identity) return fail("WORLD_INSTANCE_RESTORE_STALE", "删除行不属于原命令身份。"); }
                 else newMemory.removed.push_back({beforeRow,oldRows[beforeRow].identity});
@@ -236,6 +270,9 @@ Result<WorldInstanceRegistryChange> WorldInstanceRegistry::Prepare(const MapData
         next->rows_[file] = std::move(newRows);
         if (!remembered) memory->files.push_back(std::move(newMemory));
     }
+    if (const auto status = next->Capture(requests,rows,defaults); !status.Succeeded()) return {std::nullopt,status.diagnostics};
+    if (!remembered && receipt.ChangesPlacements() && !next->RebindChangedModels(*this,rows,memory->files))
+        return fail("WORLD_INSTANCE_ID_EXHAUSTED", "实例身份已用尽。");
     if (receipt.ChangesPlacements()) {
         if (remembered) next->history_.erase(std::find_if(next->history_.begin(),next->history_.end(),[&](const auto& entry) { return entry->identity == memory->identity; }));
         next->history_.push_back(std::move(memory));
@@ -244,7 +281,6 @@ Result<WorldInstanceRegistryChange> WorldInstanceRegistry::Prepare(const MapData
             bytes -= next->history_.front()->Bytes(); next->history_.pop_front();
         }
     }
-    if (const auto status = next->Capture(requests,rows,defaults); !status.Succeeded()) return {std::nullopt,status.diagnostics};
     auto delta = DeltaTo(*next);
     if (!delta.Succeeded()) return {std::nullopt, std::move(delta.diagnostics)};
     WorldInstanceRegistryChange change; change.delta = std::move(*delta.value);
