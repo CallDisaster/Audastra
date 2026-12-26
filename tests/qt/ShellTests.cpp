@@ -12,7 +12,9 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QCoreApplication>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLineEdit>
@@ -21,6 +23,7 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStackedWidget>
+#include <QTimer>
 #include <QToolButton>
 #include <QWindow>
 #include <QTemporaryDir>
@@ -184,6 +187,7 @@ private slots:
     void sideGroupCollapsesToRailWithoutChangingLayout();
     void moduleChipIndicatorFollowsMainModule();
     void viewStatesPersistAcrossWindows();
+    void closingMainWindowHidesFloatsAndAllowsAppQuit();
 };
 
 void ShellTests::layoutKeepsEachModuleInOnePlace() {
@@ -1022,6 +1026,42 @@ void ShellTests::moduleChipIndicatorFollowsMainModule() {
     QTRY_VERIFY(under("objects"));
     shell.ActivateModule("triggers");
     QTRY_VERIFY(under("triggers"));
+}
+
+// 主窗口关闭退出时：取消关闭保留浮窗；确认关闭时立刻隐藏浮窗、保留布局记录，且浮窗不阻挡程序退出。
+void ShellTests::closingMainWindowHidesFloatsAndAllowsAppQuit() {
+    Fixture f;
+    ShellWindow shell(f.registry, nullptr);
+    shell.show();
+    shell.PlaceModule("objects", Placement::Float(120, 140, 640, 420));
+    FloatFrame* frame = shell.Dock()->Frame("objects");
+    QVERIFY(frame != nullptr && frame->isVisible());
+    QVERIFY(!frame->testAttribute(Qt::WA_QuitOnClose));
+
+    bool allowClose = false;
+    shell.SetCloseGuard([&] { return allowClose; });
+    QVERIFY(!shell.close());
+    QVERIFY(shell.isVisible());
+    QVERIFY(frame->isVisible());
+
+    allowClose = true;
+    QSignalSpy lastClosed(qApp, &QGuiApplication::lastWindowClosed);
+    bool closed = false;
+    bool timedOut = false;
+    QTimer::singleShot(0, &shell, [&] { closed = shell.close(); });
+    QTimer::singleShot(2000, &shell, [&] {
+        timedOut = true;
+        QCoreApplication::exit(1);
+    });
+    const int exitCode = QCoreApplication::exec();
+    QVERIFY(!timedOut);
+    QCOMPARE(exitCode, 0);
+    QVERIFY(closed);
+    QVERIFY(!shell.isVisible());
+    QVERIFY(!frame->isVisible());
+    QCOMPARE(shell.Layout().floats.size(), std::size_t{1});
+    QCOMPARE(shell.Layout().floats.front().id, ModuleId("objects"));
+    QCOMPARE(lastClosed.count(), 1);
 }
 
 int main(int argc, char** argv) {

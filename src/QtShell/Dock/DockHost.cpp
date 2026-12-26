@@ -189,6 +189,15 @@ void DockHost::Apply(const DockLayout& layout) {
     applying_ = false;
 }
 
+void DockHost::HideFloats() {
+    for (const auto& [id, frame] : frames_) {
+        (void)id;
+        if (frame != nullptr) {
+            frame->hide();
+        }
+    }
+}
+
 void DockHost::PlaceFloats(const DockLayout& layout) {
     // 不再浮动的窗口：取回控件（稍后由右侧组或主区接收），销毁窗口。
     for (auto it = frames_.begin(); it != frames_.end();) {

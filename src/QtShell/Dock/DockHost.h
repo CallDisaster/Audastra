@@ -31,6 +31,8 @@ public:
     ~DockHost() override;
 
     void Apply(const DockLayout& layout);
+    // 主窗口关闭退出时收起所有浮动窗口：不改布局、不发信号，避免退出时浮窗留在桌面上。
+    void HideFloats();
     // 交还全部模块控件（去掉父控件）并销毁浮动窗口；控件由模块自己释放。可重复调用。
     void ReleaseModuleWidgets();
     // 顶栏是“放回主编辑区”的停靠目标；浮动窗口拖动时据此判断。

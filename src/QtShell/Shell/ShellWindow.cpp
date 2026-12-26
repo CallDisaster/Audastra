@@ -647,6 +647,9 @@ void ShellWindow::closeEvent(QCloseEvent* event) {
     saveTimer_->stop();
     SaveNow();
     QMainWindow::closeEvent(event);
+    if (event->isAccepted() && dock_ != nullptr) {
+        dock_->HideFloats();
+    }
 }
 
 } // namespace War3Map::Shell

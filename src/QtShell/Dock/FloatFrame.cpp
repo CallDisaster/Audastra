@@ -36,6 +36,8 @@ FloatFrame::FloatFrame(const ModuleInfo& info, QWidget* owner)
     setWindowTitle(info.label);
     setWindowIcon(UiKit::SvgIcon(info.icon));
     setAttribute(Qt::WA_DeleteOnClose, false);
+    // 不参与“最后一个窗口关闭就退出”：主窗口关闭时程序照常退出。
+    setAttribute(Qt::WA_QuitOnClose, false);
 
     layout_ = new QVBoxLayout(this);
     layout_->setContentsMargins(0, 0, 0, 0);
