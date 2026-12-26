@@ -75,7 +75,7 @@ private:
         bool found = false;
         ObjectInheritanceChain chain;
         std::map<std::string, std::optional<std::string>> texts;
-        std::map<std::uint32_t, std::array<float, 3>> tints; // 装饰物每种样式的颜色
+        std::map<std::uint32_t, std::array<float, 3>> tints; // 装饰物每种变化的颜色
     };
     bool Resolve(ObjectType type, const std::string& rawcode) {
         const auto* document = project_.objectDocuments_[static_cast<std::size_t>(type)].get();
@@ -271,7 +271,7 @@ public:
         };
         return {channel(red), channel(green), channel(blue)};
     }
-    // 装饰物每种样式各有一组颜色：原版表是 vertR01..vertR10 这样的列，地图里的 dvr1 等字段带着从 1 起的样式编号。
+    // 装饰物每种变化各有一组颜色：原版表是 vertR01..vertR10 这样的列，地图里的 dvr1 等字段带着从 1 起的变化编号。
     // 没带编号的不生效，和游戏一致。
     std::array<float, 3> DoodadTint(std::uint32_t variation) const {
         const auto [entry, added] = object_->tints.try_emplace(variation);

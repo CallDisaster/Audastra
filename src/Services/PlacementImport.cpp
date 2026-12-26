@@ -95,7 +95,7 @@ Result<PlacementImportPlan> PlanPlacementImport(const MapData::PlacementManifest
         }
         if (type.kind == PlacementManifestKind::Doodad) {
             if (!type.base && instance.variation != 0)
-                return Fail("PLACEMENT_IMPORT_VARIATION", "实例 " + std::to_string(index) + "：默认装饰物只有一个变体，variation 只能为 0。");
+                return Fail("PLACEMENT_IMPORT_VARIATION", "实例 " + std::to_string(index) + "：默认装饰物只有一种变化，variation 只能为 0。");
             auto record = std::get<MapData::DoodadPlacement>(MakeDefaultPlacement(ObjectType::Doodad, rawcodes[instance.type], 0, instance.position));
             record.rotation = Radians(instance.facingDegrees); record.scale = instance.scale; record.variation = instance.variation;
             // 游戏只用 0x04 判断是否沿用存储的 Z；未设置时放回地面。

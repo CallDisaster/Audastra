@@ -15,7 +15,7 @@
 - `mode`：`paint` 散布，`erase` 擦除调色板类型的装饰物。
 - `palette`：1–64 项 `{rawcode, weight?, type?}`，`type` 为 `doodad`（默认）或 `destructable`。
 - `path`：1–256 个 `[x, y]` 游戏坐标；按下第一个点，再沿路径每半径一半补一笔。
-- `settings`：可选，未给出的项沿用界面当前值。`radius`、`min_spacing` 用游戏单位；`density_per_100m2` 配合 `units_per_metre`（默认 40）换算；给 `count_per_dab` 时改为每笔个数。`yaw_min`/`yaw_max`、`slope_min`/`slope_max` 用度，`scale_min`/`scale_max` 为统一缩放，`random_variation` 随机变体。
+- `settings`：可选，未给出的项沿用界面当前值。`radius`、`min_spacing` 用游戏单位；`density_per_100m2` 配合 `units_per_metre`（默认 40）换算；给 `count_per_dab` 时改为每笔个数。`yaw_min`/`yaw_max`、`slope_min`/`slope_max` 用度，`scale_min`/`scale_max` 为统一缩放，`random_variation` 放置随机变化。
 - `surface`：`terrain` 是否落在地形上，`filter` 为模型路径或类型代码的通配（`*`、`?`，分号或空格分隔，不分大小写）。给了过滤时只要最上层的可见装饰物模型命中；没有可用模型表面时明确失败，不退回地形。
 - `seed`：可选十进制整数串（0 至 2^64−1），相同参数和种子得到相同落点；结果里的 `seed` 可原样回传。
 - `dry_run`：`true` 只返回落点，不改地图。

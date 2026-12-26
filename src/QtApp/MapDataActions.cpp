@@ -119,7 +119,7 @@ private:
         }
     }
     void Transform(QTreeWidgetItem* parent, const MapData::PlacementTransform& entry) {
-        Row(parent, tr("对象 ID"), Text(entry.rawcode)); Row(parent, tr("变体"), N(entry.variation));
+        Row(parent, tr("对象 ID"), Text(entry.rawcode)); Row(parent, tr("变化"), N(entry.variation));
         Row(parent, tr("位置 X / Y / Z"), Vector(entry.position)); Row(parent, tr("面向角（弧度）"), N(entry.rotation));
         Row(parent, tr("缩放 X / Y / Z"), Vector(entry.scale));
     }
@@ -220,7 +220,7 @@ private:
                 Transform(g, d); Row(g, tr("实例 ID"), N(d.creationId)); Row(g, tr("生命百分比"), N(d.lifePercent));
                 Row(g, tr("标志"), Mask(d.flags)); Row(g, tr("掉落表 ID"), N(d.droppedItemTable)); Drops(g, d.itemSets);
             });
-            RecordsPage(document_.Doodads()->specialDoodads, [](const auto& d) { return tr("特殊 · ") + Text(d.rawcode) + " · " + Vector(d.position); }, [this](auto* g, const auto& d) { Row(g, tr("网格坐标"), Vector(d.position)); Row(g, tr("变体"), N(d.variation)); });
+            RecordsPage(document_.Doodads()->specialDoodads, [](const auto& d) { return tr("特殊 · ") + Text(d.rawcode) + " · " + Vector(d.position); }, [this](auto* g, const auto& d) { Row(g, tr("网格坐标"), Vector(d.position)); Row(g, tr("变化"), N(d.variation)); });
         }
         if (kind == MapDataKind::Regions && document_.Regions()) RecordsPage(document_.Regions()->entries,
             [this](const auto& r) { return Resolve(r.name) + " · #" + N(r.creationNumber); }, [this](auto* g, const auto& r) {

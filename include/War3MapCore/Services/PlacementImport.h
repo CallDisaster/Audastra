@@ -18,7 +18,7 @@ namespace War3Map::Services {
 
 // 摆放清单的规划：按当前物编新建自定义类型（自动分配 rawcode、写模型字段），生成摆放记录。
 // 只读输入，不改任何会话；宿主再分别提交到导入、物编和摆放各自的撤销记录，命令行保存则一次写出。
-// 无占地、无声音、无阴影、全地形组可用、单变体的原版装饰物；未指定 base 的装饰物类型从它派生。
+// 无占地、无声音、无阴影、全地形组可用、只有一种变化的原版装饰物；未指定 base 的装饰物类型从它派生。
 inline constexpr std::string_view PlacementImportDefaultDoodadBase = "LOsp";
 inline constexpr std::size_t PlacementImportReportedOutside = 32;
 

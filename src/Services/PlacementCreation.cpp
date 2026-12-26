@@ -115,7 +115,7 @@ Result<NewPlacementRecord> PreparePlacementCreation(const PlacementCreateRequest
             || *request.facingRadians >= 6.28318530718f))
         || (request.scale && !std::all_of(request.scale->begin(), request.scale->end(), MapData::ValidPlacementScale))
         || request.variation < 0)
-        return Failure("PLACEMENT_TRANSFORM_INVALID", "朝向须为 [0,2π) 弧度、缩放须为 (0,1000]，变体须非负。");
+        return Failure("PLACEMENT_TRANSFORM_INVALID", "朝向须为 [0,2π) 弧度、缩放须为 (0,1000]，变化须非负。");
     const bool unit = type == ObjectType::Unit;
     const bool item = type == ObjectType::Item;
     if (request.owner && (*request.owner < 0 || *request.owner > 15 || (!unit && !item) || (item && *request.owner != 15)))

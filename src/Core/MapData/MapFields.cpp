@@ -248,7 +248,7 @@ const FieldImpl<UnitPlacement> kUnitFields[] = {
     {{K::Units, "facing", "朝向", T::AngleRadians, true, "0 ≤ 角度 < 360"},
         [](const UnitPlacement& r) { return Angle(r.rotation); },
         [](UnitPlacement& r, const V& v) { r.rotation = Float(v); }, Facing},
-    {{K::Units, "variation", "变体", T::Int32}, [](const UnitPlacement& r) { return Int(r.variation); }},
+    {{K::Units, "variation", "变化", T::Int32}, [](const UnitPlacement& r) { return Int(r.variation); }},
     {{K::Units, "hit_points", "生命值", T::Int32, true, "原值 -1 继承默认，否则为 0..100 整数百分比", MapFieldQuantity::PercentOfMaximum},
         [](const UnitPlacement& r) { return Int(r.hitPoints); },
         [](UnitPlacement& r, const V& v) { r.hitPoints = I32(v); }, UnitLife},
@@ -266,7 +266,7 @@ const FieldImpl<UnitPlacement> kUnitFields[] = {
 // 但查询时只返回当前形式确实拥有的字段。
 const FieldImpl<DoodadPlacement> kDoodadFields[] = {
     {{K::Doodads, "rawcode", "类型", T::Bytes}, [](const DoodadPlacement& r) { return Text(r.rawcode); }},
-    {{K::Doodads, "variation", "变体", T::Int32}, [](const DoodadPlacement& r) { return Int(r.variation); }},
+    {{K::Doodads, "variation", "变化", T::Int32}, [](const DoodadPlacement& r) { return Int(r.variation); }},
     {{K::Doodads, "x", "X", T::Float32}, [](const DoodadPlacement& r) { return F32(r.position[0]); }},
     {{K::Doodads, "y", "Y", T::Float32}, [](const DoodadPlacement& r) { return F32(r.position[1]); }},
     {{K::Doodads, "z", "Z", T::Float32}, [](const DoodadPlacement& r) { return F32(r.position[2]); }},
@@ -287,7 +287,7 @@ const FieldImpl<DoodadPlacement> kDoodadFields[] = {
 
 const FieldImpl<SpecialDoodadPlacement> kSpecialDoodadFields[] = {
     {{K::Doodads, "rawcode", "类型", T::Bytes}, [](const SpecialDoodadPlacement& r) { return Text(r.rawcode); }},
-    {{K::Doodads, "variation", "变体", T::Int32},
+    {{K::Doodads, "variation", "变化", T::Int32},
         [](const SpecialDoodadPlacement& r) { return Int(r.variation); }},
     {{K::Doodads, "grid_x", "网格 X", T::Int32},
         [](const SpecialDoodadPlacement& r) { return Int(r.position[0]); }},

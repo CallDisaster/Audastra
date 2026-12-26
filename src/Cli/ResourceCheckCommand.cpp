@@ -275,11 +275,11 @@ int RunResourceCheck(const std::filesystem::path& mapPath, const std::filesystem
             if (type == ObjectData::ObjectType::Unit && row.key.fieldId == "uver")
                 if (const auto* value = row.value ? std::get_if<std::int32_t>(&*row.value) : nullptr) modelVersion = *value;
         }
-        if (!model || badField) { checker.Fail("OBJECT_MODEL_FIELD_UNAVAILABLE", owner + " 模型或变体字段缺失、歧义或不透明"); continue; }
+        if (!model || badField) { checker.Fail("OBJECT_MODEL_FIELD_UNAVAILABLE", owner + " 模型或变化字段缺失、歧义或不透明"); continue; }
             // 与世界页相同：空、"_"、"-" 或只有扩展名（".mdl"）表示不显示模型。
             const auto stem = Text::LowerAscii(Text::TrimCWhitespace(*model));
             if (stem.empty() || stem == "_" || stem == "-" || stem == ".mdl" || stem == ".mdx") { ++checker.tally["model-empty"]; continue; }
-            if (count && (*count < 0 || *count > 64)) { checker.Fail("OBJECT_VARIATION_BUDGET", owner + " 变体数不在当前检查预算0..64内，未截断冒充检查完整"); continue; }
+            if (count && (*count < 0 || *count > 64)) { checker.Fail("OBJECT_VARIATION_BUDGET", owner + " 变化数不在当前检查预算0..64内，未截断冒充检查完整"); continue; }
             if (const auto expansion = Render::ExpansionUnitModelFile(*model, modelVersion)) {
                 // 与世界页和游戏相同：有 _V1 文件就用它，没有时用原来的模型。
                 const auto located = checker.resolver.Locate(*expansion);

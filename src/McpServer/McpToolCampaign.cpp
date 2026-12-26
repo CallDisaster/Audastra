@@ -67,7 +67,7 @@ QJsonObject SetObjectField(const Services::CampaignSession& session, const QJson
         if (!p.contains(pair.first)) continue;
         const auto value = p[pair.first];
         if (!value.isDouble() || value.toDouble() < 0 || value.toDouble() > 2147483647 || value.toDouble() != std::floor(value.toDouble()))
-            return Failure("CAMPAIGN_OBJECT_FIELD_ID", "字段等级、数据、变体必须是非负整数。");
+            return Failure("CAMPAIGN_OBJECT_FIELD_ID", "字段等级、数据、变化必须是非负整数。");
         *pair.second = static_cast<std::uint32_t>(value.toDouble());
     }
     const auto wire = parsed.value->ModificationValueType(object, field);

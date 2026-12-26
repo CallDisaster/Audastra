@@ -39,7 +39,7 @@ public:
         std::uint64_t nextMapRevision, const MapDocument& nextDocument,
         std::span<const Render::ModelInstanceRequest> requests, std::span<const MapData::PlacementId> rows,
         const Render::AnimationInstanceSpec& newInstanceDefaults = {}) const;
-    // 同一份登记，换上后台读完资源后的模型请求（缺变体时改用的模型、站在桥上的高度）；行、身份和撤销记录不变。
+    // 同一份登记，换上后台读完资源后的模型请求（没有带编号的文件时改用的模型、站在桥上的高度）；行、身份和撤销记录不变。
     // requests 必须与登记时的请求一一对应，数量不同时返回空。
     [[nodiscard]] std::shared_ptr<const WorldInstanceRegistry> WithModels(std::span<const Render::ModelInstanceRequest> requests) const;
     // 同一份登记，挪到同一次编辑会话后来的修订：中间两份摆放一个字节都没有动才行，例如只改了区域。

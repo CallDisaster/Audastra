@@ -187,7 +187,7 @@ QWidget* WorldScatterBrush::BuildPage(QWidget* parent) {
     slopeMin_ = Number(page_, "worldScatterSlopeMin", 0, 90, 0, 0, QStringLiteral("°"));
     slopeMax_ = Number(page_, "worldScatterSlopeMax", 0, 90, 35, 0, QStringLiteral("°"));
     pair(tr("坡度"), slopeMin_, slopeMax_);
-    randomVariation_ = new QCheckBox(tr("随机变体"), page_);
+    randomVariation_ = new QCheckBox(tr("放置随机变化"), page_);
     randomVariation_->setObjectName(QStringLiteral("worldScatterRandomVariation"));
     randomVariation_->setChecked(true);
     grid->addWidget(randomVariation_, row++, 0, 1, 3);
@@ -288,8 +288,8 @@ void WorldScatterBrush::RebuildPalette() {
     for (int row = 0; row < static_cast<int>(palette_.size()); ++row) {
         auto& entry = palette_[static_cast<std::size_t>(row)];
         auto* name = new QTableWidgetItem(entry.name);
-        name->setToolTip(entry.vertices ? tr("变体 %1 · 每个 %2 个顶点").arg(entry.variations).arg(*entry.vertices)
-                                        : tr("变体 %1").arg(entry.variations));
+        name->setToolTip(entry.vertices ? tr("%1 种变化 · 每个 %2 个顶点").arg(entry.variations).arg(*entry.vertices)
+                                        : tr("%1 种变化").arg(entry.variations));
         paletteTable_->setItem(row, 0, name);
         paletteTable_->setItem(row, 1, new QTableWidgetItem(QString::fromStdString(entry.rawcode)));
         auto* weight = Number(paletteTable_, "worldScatterWeight", 0.01, 1000, entry.weight, 2);
@@ -554,7 +554,7 @@ void WorldScatterBrush::StartRebuild() {
             transforms.push_back(Render::ModelInstanceTransform(request));
         }
     }
-    // 调色板类型变体 0 的模型：只为顶点预算读取。
+    // 调色板类型变化 0 的模型：只为顶点预算读取。
     std::vector<std::pair<std::string, std::string>> paletteModels; // rawcode → 模型路径
     for (const auto& row : palette_) {
         if (row.vertices) continue;

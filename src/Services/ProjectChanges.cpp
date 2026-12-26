@@ -493,7 +493,7 @@ void ObjectFieldRow(Collector& out, const ProjectContentChangesContext& context,
     row.label = definition && !definition->displayName.empty() ? definition->displayName : key.fieldId;
     if (key.level) row.label += " · 等级 " + std::to_string(*key.level);
     if (key.dataIndex) row.label += " · 数据 " + std::to_string(*key.dataIndex);
-    if (key.variation) row.label += " · 变体 " + std::to_string(*key.variation);
+    if (key.variation) row.label += " · 变化 " + std::to_string(*key.variation);
     row.detail = "地图覆盖字段；无覆盖时继承原版或父对象，不虚构继承值";
     row.revertible = editable && !(a && a->valueWasOpaque) && !(b && b->valueWasOpaque);
     for (const auto& item : {std::pair{a, &row.objectBefore}, std::pair{b, &row.objectAfter}}) if (item.first) {

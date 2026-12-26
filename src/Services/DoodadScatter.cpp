@@ -84,7 +84,7 @@ Status ValidateScatter(const ScatterBrushSettings& s, std::span<const ScatterPal
     for (const auto& type : palette) {
         if (type.rawcode.size() != 4) return fail("SCATTER_PALETTE_TYPE", "调色板类型须是四字符物体代码：" + type.rawcode);
         if (!Finite(type.weight) || type.weight <= 0) return fail("SCATTER_PALETTE_WEIGHT", "调色板权重须为正数：" + type.rawcode);
-        if (type.variations == 0) return fail("SCATTER_PALETTE_VARIATION", "变体数至少为 1：" + type.rawcode);
+        if (type.variations == 0) return fail("SCATTER_PALETTE_VARIATION", "变化至少有一种：" + type.rawcode);
     }
     return Status::Ok();
 }

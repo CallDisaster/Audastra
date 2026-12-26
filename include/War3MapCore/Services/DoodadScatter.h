@@ -20,7 +20,7 @@ namespace War3Map::Services {
 struct ScatterPaletteType {
     std::string rawcode;
     double weight = 1;            // 相对权重，> 0
-    std::uint32_t variations = 1; // 物编“变体数”，≥ 1
+    std::uint32_t variations = 1; // 物编“变化”，≥ 1
 };
 
 enum class ScatterDensityMode { PerArea, PerDab };
@@ -32,7 +32,7 @@ struct ScatterBrushSettings {
     std::uint32_t countPerDab = 5;        // PerDab：每一笔落点的个数
     double yawMinDegrees = 0, yawMaxDegrees = 360;
     double scaleMin = 1, scaleMax = 1;    // 等比缩放
-    bool randomVariation = true;          // 否则一律用变体 0
+    bool randomVariation = true;          // 否则一律用变化 0
     double minSpacing = 0;                // 与已有同调色板类型、本笔已放的水平最小间距
     double slopeMinDegrees = 0, slopeMaxDegrees = 90;
 };
@@ -90,7 +90,7 @@ private:
 [[nodiscard]] std::vector<std::uint32_t> SelectScatterErase(double centerX, double centerY, double radius,
     std::span<const ScatterPaletteType> palette, std::span<const MapData::DoodadPlacement> doodads);
 
-// 落点写成普通装饰物记录：固定高度（0x04），朝向、等比缩放、变体按落点。
+// 落点写成普通装饰物记录：固定高度（0x04），朝向、等比缩放、变化按落点。
 [[nodiscard]] MapData::DoodadPlacement MakeScatterDoodad(const ScatterCandidate& candidate);
 
 // 表面过滤：pattern 按分号或空白分成多条，每条可含 * 和 ?，不分大小写、/ 与 \ 视为相同；

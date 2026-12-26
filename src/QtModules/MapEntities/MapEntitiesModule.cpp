@@ -58,7 +58,7 @@ const std::array<QStringList, 4> kFields{
 
 const std::array<QStringList, 4> kLabels{
     QStringList{"类型", "所属玩家", "X", "Y", "高度", "朝向（度）", "生命", "魔法", "金币"},
-    QStringList{"类型", "变体", "X", "Y", "高度", "朝向（度）", "生命 %"},
+    QStringList{"类型", "变化", "X", "Y", "高度", "朝向（度）", "生命 %"},
     QStringList{"名称", "左边界", "下边界", "右边界", "上边界", "环境音变量", "天气 ID", "颜色 BGR（十六进制）"},
     QStringList{"名称", "目标 X", "目标 Y", "高度偏移", "旋转", "攻角", "距离", "滚转", "视野", "远裁剪", "第十槽（只读）"}};
 

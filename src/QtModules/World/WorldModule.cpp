@@ -1357,7 +1357,7 @@ void WorldModule::RefreshPlacements() {
     models.reserve(scene_->instances.size());
     for (const auto& instance : scene_->instances) models.push_back(instance.model);
     if (!Render::ReplaceModelInstances(*scene_, requests_, capture.requests)) {
-        StartModels(generation_); // 新的模型变体：重新读取
+        StartModels(generation_); // 用到了还没读过的模型：重新读取
         return;
     }
     requests_ = std::move(capture.requests); placementIds_ = std::move(capture.ids);

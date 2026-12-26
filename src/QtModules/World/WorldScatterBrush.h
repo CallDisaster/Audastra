@@ -87,7 +87,7 @@ private:
         QString name;
         double weight = 1;
         std::uint32_t variations = 1;
-        std::optional<std::uint64_t> vertices; // 变体 0 模型的顶点数；读取前为空
+        std::optional<std::uint64_t> vertices; // 变化 0 模型的顶点数；读取前为空
     };
     struct Stroke;
     struct BuildResult;
