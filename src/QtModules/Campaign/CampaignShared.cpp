@@ -1,6 +1,7 @@
 #include "CampaignModule.h"
 #include "EditorProject.h"
 #include "ObjectModule.h"
+#include "../../QtCommon/TemporaryFolders.h"
 #include "Icons/IconProvider.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/VerifiedFile.h"
@@ -34,7 +35,7 @@ void CampaignModule::ReloadShared() {
     shared_->campaignScope_ = session_;
     shared_->sourceArchivePath_ = session_ ? session_->SourcePath() : std::filesystem::path{};
     shared_->mapDocument_.reset();
-    if (!workspace_) workspace_ = std::make_unique<QTemporaryDir>(QDir::tempPath() + "/Audastra-CampaignObjects-XXXXXX");
+    if (!workspace_) workspace_ = std::make_unique<QTemporaryDir>(QtCommon::TemporaryFolderTemplate(QtCommon::kCampaignObjectsPrefix));
     shared_->projectRoot_ = workspace_->isValid() && session_ ? std::filesystem::path(workspace_->path().toStdWString()) : std::filesystem::path{};
     shared_->war3GameRoot_ = mainProject_.war3GameRoot_; shared_->uiDataRoot_ = mainProject_.uiDataRoot_;
     shared_->unavailableUiDataRoot_ = mainProject_.unavailableUiDataRoot_;

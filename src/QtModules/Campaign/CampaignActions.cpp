@@ -1,5 +1,6 @@
 #include "CampaignModule.h"
 #include "EditorProject.h"
+#include "../../QtCommon/TemporaryFolders.h"
 #include "War3MapCore/Hash.h"
 
 #include <QCheckBox>
@@ -149,7 +150,7 @@ bool CampaignModule::OpenChapter(StableId id) {
     const auto& rows = session_->Info().maps;
     const auto found = std::find_if(rows.begin(), rows.end(), [id](const auto& row) { return row.id == id; });
     if (found == rows.end()) { Notice(tr("请选择一个章节地图。")); return false; }
-    if (!chapterFiles_) chapterFiles_ = std::make_unique<QTemporaryDir>(QDir::tempPath() + "/Audastra-CampaignChapters-XXXXXX");
+    if (!chapterFiles_) chapterFiles_ = std::make_unique<QTemporaryDir>(QtCommon::TemporaryFolderTemplate(QtCommon::kCampaignChaptersPrefix));
     if (!chapterFiles_->isValid()) { Notice(tr("无法建立章节临时目录。")); return false; }
     const auto name = QUuid::createUuid().toString(QUuid::WithoutBraces) + (Text(found->path).endsWith(".w3m", Qt::CaseInsensitive) ? ".w3m" : ".w3x");
     const auto output = std::filesystem::path(chapterFiles_->path().toStdWString()) / name.toStdWString();

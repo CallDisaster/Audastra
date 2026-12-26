@@ -415,7 +415,7 @@ private:
     void ReleaseLiveLinkPreparedFiles();
     void SweepLeftoverMapTestCopies();
     void PrepareMapLibrary();
-    void SweepOldRecoveryPoints();
+    void SweepAbnormalExitLeftovers();
     // 上一次只准备的联动测试，游戏还连着时返回原因（新测试会断开它）；否则为空。
     [[nodiscard]] QString LiveLinkPreparedBusy() const;
     // Agent 进游戏测试：map_test_start / map_test_stop / map_test_eval（MapTestAgentActions.cpp）。

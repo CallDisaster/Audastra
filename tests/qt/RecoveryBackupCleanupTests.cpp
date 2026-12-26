@@ -1,5 +1,6 @@
 #include "RecoveryBackupCleanup.h"
 #include "RecoveryPoints.h"
+#include "TemporaryLeftovers.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/MapArchiveSession.h"
 
@@ -15,6 +16,7 @@
 
 #include <Windows.h>
 
+#include <algorithm>
 #include <span>
 #include <string_view>
 
@@ -43,6 +45,8 @@ private slots:
     void ProjectsSavedAsPointsAreKept();
     void PointFilesAreKnownHoweverTheyAreWritten();
     void EarlierPointsGoWithTheOneThatContinuesThem();
+    void OldTemporaryFoldersAreCleared();
+    void AnotherCopyOfTheProgramIsNoticed();
 };
 
 void RecoveryBackupCleanupTests::ConfirmedOldCopyIsDeletedWhileCurrentStays() {
@@ -230,6 +234,61 @@ void RecoveryBackupCleanupTests::EarlierPointsGoWithTheOneThatContinuesThem() {
     RemoveRecoveryPoint(third, true);
     QCOMPARE(left(), (QStringList{project, running})); // 写它的窗口还开着的、作者的工程都不动
     QCOMPARE(RecoveryPointToOffer(RecoveryFolder(), third, {project}), QString());
+}
+
+void RecoveryBackupCleanupTests::OldTemporaryFoldersAreCleared() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const auto make = [&](const QString& folder, const QStringList& files) {
+        const auto path = directory.filePath(folder);
+        return QDir().mkpath(path) && std::all_of(files.begin(), files.end(), [&](const QString& file) {
+            return QDir().mkpath(QFileInfo(path + '/' + file).path()) && Write(path + '/' + file, "x");
+        });
+    };
+    const QString uuid("0a1b2c3d-0011-2233-4455-66778899aabb");
+    const QStringList soon{"War3MapEditor64-map-Ab12Cd", "ForgeProject-Ab12Cd", "Audastra-CampaignObjects-Ab12Cd", "War3MapEditor-create-" + uuid,
+        "audastra-样例-1-2-3-12-3456-7"};
+    for (const auto& name : soon) QVERIFY(make(name, name.startsWith("audastra-") ? QStringList{"candidate.w3x", ".forge-candidate-12-3456-7.tmp"}
+        : QStringList{"map/war3map.w3i", "table/unit.ini", ".hidden"}));
+    const QString scripts("War3MapEditor/script-build/");
+    const QStringList later{scripts + "save-123-0", scripts + "save-456-1"};
+    QVERIFY(make(later[0], {".forge-success", "war3map.j"}) && make(later[1], {"logs/check.log"}));
+    // 取出来编辑的章节、名字对不上的、里面多了东西的，都不是能随手删的
+    const QStringList kept{"Audastra-CampaignChapters-Ab12Cd", "War3MapEditor64-map-Ab12Cd-mine", "War3MapEditor64-map-", "ForgeProject-Ab12C",
+        "War3MapEditor-create-mine", "audastra-owner-12-3456", "audastra-样例-12-3456-8", scripts + "save-mine", scripts + "mine"};
+    for (const auto& name : kept) QVERIFY(make(name, {"candidate.w3x", "mine.txt"}));
+    const auto outside = directory.filePath("outside"); QVERIFY(make("outside", {"kept.txt"}));
+    const auto linked = directory.filePath("ForgeProject-Lnk123"); QVERIFY(make("ForgeProject-Lnk123", {"project.json"}));
+    const auto link = linked + "/outside", linkedFolder = directory.filePath("ForgeProject-Lnk456");
+    for (const auto& name : {link, linkedFolder}) {
+        QProcess junction; junction.start("cmd", {"/c", "mklink", "/J", QDir::toNativeSeparators(name), QDir::toNativeSeparators(outside)});
+        QVERIFY(junction.waitForFinished() && junction.exitCode() == 0);
+    }
+    const auto unlink = qScopeGuard([&] { QDir().rmdir(link); QDir().rmdir(linkedFolder); });
+
+    const auto clear = [&](int hours) { return War3Map::QtProject::RemoveTemporaryLeftovers(directory.path(), QDateTime::currentDateTime().addSecs(hours * 3600)); };
+    const auto left = [&](const QStringList& names) { return std::count_if(names.begin(), names.end(), [&](const QString& name) { return QFileInfo::exists(directory.filePath(name)); }); };
+    QCOMPARE(clear(23), 0);
+    {
+        QFile open(directory.filePath(soon[0] + "/map/war3map.w3i")); QVERIFY(open.open(QIODevice::ReadOnly)); // 有程序开着
+        QCOMPARE(clear(25), 4); QCOMPARE(left(soon), 1); QVERIFY(open.isOpen() && QFile::exists(open.fileName()));
+    }
+    QCOMPARE(clear(25), 1); QCOMPARE(left(soon), 0); QCOMPARE(left(later), 2);
+    QCOMPARE(clear(24 * 15), 2); QCOMPARE(left(later), 0);
+    QCOMPARE(left(kept), kept.size()); QVERIFY(QFile::exists(linked + "/project.json") && QFile::exists(outside + "/kept.txt") && QFileInfo::exists(linkedFolder));
+    QCOMPARE(War3Map::QtProject::RemoveTemporaryLeftovers({}, QDateTime::currentDateTime().addDays(99)), 0);
+    QCOMPARE(War3Map::QtProject::RemoveTemporaryLeftovers(directory.filePath("没有这个文件夹"), QDateTime::currentDateTime().addDays(99)), 0);
+}
+
+void RecoveryBackupCleanupTests::AnotherCopyOfTheProgramIsNoticed() {
+    QVERIFY(!War3Map::QtProject::AnotherEditorRunning());
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    // 随便一个会等着的程序，换成和自己一样的名字
+    const auto copy = directory.filePath(QFileInfo(QCoreApplication::applicationFilePath()).fileName().toUpper());
+    QVERIFY(QFile::copy(qEnvironmentVariable("SystemRoot") + "/System32/PING.EXE", copy));
+    QProcess other; other.start(copy, {"-n", "60", "127.0.0.1"}); QVERIFY(other.waitForStarted());
+    QVERIFY(War3Map::QtProject::AnotherEditorRunning());
+    other.kill(); QVERIFY(other.waitForFinished());
+    QTRY_VERIFY(!War3Map::QtProject::AnotherEditorRunning());
 }
 
 QTEST_GUILESS_MAIN(RecoveryBackupCleanupTests)

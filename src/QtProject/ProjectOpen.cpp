@@ -1,6 +1,7 @@
 #include "ProjectOpen.h"
 #include "ProjectFileIO.h"
 #include "ProjectDocumentHistory.h"
+#include "../QtCommon/TemporaryFolders.h"
 #include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
@@ -67,7 +68,7 @@ Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(const std::files
     if (manifest["format"] != "forge-project" || manifest["version"].toInt() != 1) return fail(QObject::tr("不支持的工程版本"));
     const bool map = manifest["sourceKind"] == "archive";
     if (!map && manifest["sourceKind"] != "directory") return fail(QObject::tr("工程来源类型不正确"));
-    auto extraction = std::make_unique<QTemporaryDir>(QDir::tempPath() + "/ForgeProject-XXXXXX");
+    auto extraction = std::make_unique<QTemporaryDir>(QtCommon::TemporaryFolderTemplate(QtCommon::kProjectFolderPrefix));
     if (!extraction->isValid()) return fail(QObject::tr("不能创建独立恢复目录"));
     const auto root = std::filesystem::path(extraction->path().toStdWString());
     QSet<QString> ownedImportMembers;

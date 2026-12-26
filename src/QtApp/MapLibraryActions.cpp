@@ -3,6 +3,7 @@
 #include "../QtCommon/MapLibrary.h"
 #include "MapBackupMigrationService.h"
 #include "RecoveryPoints.h"
+#include "TemporaryLeftovers.h"
 #include "War3MapCore/ApplicationPaths.h"
 #include "War3MapCore/Feedback/RunLog.h"
 
@@ -28,8 +29,8 @@ void MainWindow::PrepareMapLibrary() {
             static_cast<std::size_t>(valid && limit >= 0 && limit <= 1000 ? limit : 10), {}});
 }
 
-// 异常退出留下、一直没人恢复的恢复点。测试用的设置档不知道作者那边正提示着哪一个，不清。
-void MainWindow::SweepOldRecoveryPoints() {
+// 异常退出留下的：一直没人恢复的恢复点，和临时文件夹里解出来的地图数据。测试用的设置档不知道作者那边正提示着哪一个，不清。
+void MainWindow::SweepAbnormalExitLeftovers() {
     if (!EditorSettingsProfile().empty()) return;
     auto* worker = QThread::create([folders = QStringList{QtProject::RecoveryFolder(), QtProject::FormerRecoveryFolder()},
         // 下次还会提示的那一个，放多久都不清
@@ -38,6 +39,9 @@ void MainWindow::SweepOldRecoveryPoints() {
         int removed = 0;
         for (const auto& folder : folders) removed += QtProject::RemoveOldRecoveryPoints(folder, keep, QDateTime::currentDateTime());
         if (removed) RunLog::Info("恢复", "清掉 " + std::to_string(removed) + " 个放了三十天的恢复工程");
+        // 别的窗口开着时，临时文件夹里的可能是它正在用的，等下次
+        removed = QtProject::AnotherEditorRunning() ? 0 : QtProject::RemoveTemporaryLeftovers(QDir::tempPath(), QDateTime::currentDateTime());
+        if (removed) RunLog::Info("恢复", "清掉临时文件夹里 " + std::to_string(removed) + " 个以前留下的文件夹");
     });
     connect(worker, &QThread::finished, worker, &QObject::deleteLater);
     worker->start(QThread::LowestPriority);

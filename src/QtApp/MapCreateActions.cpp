@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "AppHelpers.h"
+#include "../QtCommon/TemporaryFolders.h"
 #include "War3MapCore/Services/MapCreateService.h"
 
 #include <QDialog>
@@ -124,7 +125,7 @@ void MainWindow::RunMapCreate(War3Map::Services::MapCreateOptions options, const
     request.options = std::move(options);
     request.target = std::filesystem::path(output.toStdWString());
     request.workspace = std::filesystem::temp_directory_path() /
-        (L"War3MapEditor-create-" + QUuid::createUuid().toString(QUuid::WithoutBraces).toStdWString());
+        (QLatin1String(War3Map::QtCommon::kNewMapFolderPrefix) + QUuid::createUuid().toString(QUuid::WithoutBraces)).toStdWString();
     request.toolRoot = CreationToolRoot(*project_);
     request.gameRoot = project_->war3GameRoot_;
     War3Map::Result<War3Map::Services::MapCreateReceipt> result;

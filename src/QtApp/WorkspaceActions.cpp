@@ -4,6 +4,7 @@
 #include "AppHelpers.h"
 #include "../QtCommon/DiagnosticTimings.h"
 #include "../QtCommon/OwnedWork.h"
+#include "../QtCommon/TemporaryFolders.h"
 #include "AssetsModule.h"
 #include "ObjectModule.h"
 #include "TriggerModule.h"
@@ -275,8 +276,7 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
         }
 
         // 源归档只读：提取到临时工作目录后走标准目录管线。
-        auto workspace = std::make_unique<QTemporaryDir>(
-            QDir::temp().filePath(QStringLiteral("War3MapEditor64-map-XXXXXX")));
+        auto workspace = std::make_unique<QTemporaryDir>(War3Map::QtCommon::TemporaryFolderTemplate(War3Map::QtCommon::kMapFolderPrefix));
         if (!workspace->isValid()) {
             result.diagnostics.push_back({War3Map::DiagnosticSeverity::Error, "地图", "MAP_WORKSPACE_CREATE_FAILED",
                 "无法创建独立地图工作目录，当前编辑保持不变：" + workspace->errorString().toStdString()});
