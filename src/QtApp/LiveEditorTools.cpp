@@ -2643,6 +2643,10 @@ private:
                 const auto extension = QString::fromStdWString(path.extension().wstring()).toLower();
                 if (!path.is_absolute() || (extension != QStringLiteral(".w3x") && extension != QStringLiteral(".w3m")))
                     return Mcp::Failure("LIVE_EDITOR_SAVE_PATH", "另存地图须使用完整的 .w3x/.w3m 路径。");
+                const auto parent = path.parent_path();
+                if (parent.empty() || !std::filesystem::is_directory(parent, error) || error)
+                    return Mcp::Failure("LIVE_EDITOR_SAVE_PATH", "另存目标所在目录不存在或无法访问；请改用已存在的目录，或先创建目录后再保存。");
+                error.clear();
                 if (std::filesystem::exists(path, error) || error)
                     return Mcp::Failure("LIVE_EDITOR_SAVE_PATH", "另存目标已存在或无法确认；请使用新的独立路径。");
             }

@@ -1303,6 +1303,15 @@ void LiveEditorToolsTests::HostSaveMustProduceActualOutput() {
     QCOMPARE(item.value("after").toObject().value("sha256"), saved.value("sha256"));
     QCOMPARE(item.value("target"), saved.value("path"));
     QCOMPARE(ErrorCode(f.tools->Invoke("editor_save_map", request)), QStringLiteral("LIVE_EDITOR_SAVE_PATH"));
+    // 另存路径的父目录不存在或不是目录时，直接在工具入口拒绝，不触发宿主保存与界面失败弹窗。
+    auto missingParent = f.Context(); missingParent.insert("path", f.outputs.filePath("missing-dir/candidate.w3x"));
+    const auto missingParentResult = f.tools->Invoke("editor_save_map", missingParent);
+    QCOMPARE(ErrorCode(missingParentResult), QStringLiteral("LIVE_EDITOR_SAVE_PATH"));
+    QVERIFY(QJsonDocument(missingParentResult).toJson().contains("所在目录不存在"));
+    auto fileParent = f.Context(); fileParent.insert("path", f.outputs.filePath("candidate.w3x/nested.w3x"));
+    const auto fileParentResult = f.tools->Invoke("editor_save_map", fileParent);
+    QCOMPARE(ErrorCode(fileParentResult), QStringLiteral("LIVE_EDITOR_SAVE_PATH"));
+    QVERIFY(QJsonDocument(fileParentResult).toJson().contains("所在目录不存在"));
     request = f.Context(); request.insert("in_place", true);
     QCOMPARE(ErrorCode(f.tools->Invoke("editor_save_map", request)), QStringLiteral("LIVE_EDITOR_SAVE_PATH"));
     QCOMPARE(calls, 1); QCOMPARE(f.Fingerprint(), original);
