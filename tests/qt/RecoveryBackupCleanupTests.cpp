@@ -289,6 +289,19 @@ void RecoveryBackupCleanupTests::AnotherCopyOfTheProgramIsNoticed() {
     QVERIFY(War3Map::QtProject::AnotherEditorRunning());
     other.kill(); QVERIFY(other.waitForFinished());
     QTRY_VERIFY(!War3Map::QtProject::AnotherEditorRunning());
+    // 改过名字的，靠它自己留的记号认出来；自己的不算别人
+    War3Map::QtProject::MarkEditorRunning();
+    QVERIFY(!War3Map::QtProject::AnotherEditorRunning());
+    const auto renamed = directory.filePath("renamed.exe");
+    QVERIFY(QFile::copy(qEnvironmentVariable("SystemRoot") + "/System32/PING.EXE", renamed));
+    other.start(renamed, {"-n", "60", "127.0.0.1"}); QVERIFY(other.waitForStarted());
+    QVERIFY(!War3Map::QtProject::AnotherEditorRunning());
+    const HANDLE mark = CreateEventW(nullptr, TRUE, FALSE, (War3Map::QtProject::kEditorMark + std::to_wstring(other.processId())).c_str());
+    QVERIFY(mark);
+    QVERIFY(War3Map::QtProject::AnotherEditorRunning());
+    CloseHandle(mark);
+    QVERIFY(!War3Map::QtProject::AnotherEditorRunning());
+    other.kill(); QVERIFY(other.waitForFinished());
 }
 
 QTEST_GUILESS_MAIN(RecoveryBackupCleanupTests)

@@ -34,6 +34,7 @@ void MainWindow::PrepareMapLibrary() {
 // 以前留下、没人用了的：一直没人恢复的恢复点，异常退出时临时文件夹里解出来的地图数据，助手每一轮的任务记录。
 // 测试用的设置档不知道作者那边正提示着哪一个恢复点，不清。
 void MainWindow::SweepOldLeftovers() {
+    QtProject::MarkEditorRunning();
     if (!EditorSettingsProfile().empty()) return;
     auto* worker = QThread::create([folders = QStringList{QtProject::RecoveryFolder(), QtProject::FormerRecoveryFolder()},
         // 下次还会提示的那一个，放多久都不清

@@ -36,6 +36,14 @@ int RemoveFolders(const QString& root, const QRegularExpression& name, const QDa
     }
     return removed;
 }
+
+std::wstring MarkOf(DWORD process) { return kEditorMark + std::to_wstring(process); }
+bool Marked(DWORD process) {
+    const HANDLE mark = OpenEventW(SYNCHRONIZE, FALSE, MarkOf(process).c_str());
+    if (!mark) return GetLastError() == ERROR_ACCESS_DENIED; // 以管理员身份开着的
+    CloseHandle(mark);
+    return true;
+}
 } // namespace
 
 int RemoveTemporaryLeftovers(const QString& temporaryRoot, const QDateTime& now) {
@@ -53,6 +61,10 @@ int RemoveTemporaryLeftovers(const QString& temporaryRoot, const QDateTime& now)
         + RemoveFolders(QDir(temporaryRoot).filePath(QStringLiteral("War3MapEditor/script-build")), script, now.addDays(-kScriptDays));
 }
 
+void MarkEditorRunning() {
+    [[maybe_unused]] static const HANDLE mark = CreateEventW(nullptr, TRUE, FALSE, MarkOf(GetCurrentProcessId()).c_str());
+}
+
 bool AnotherEditorRunning() {
     const auto own = QFileInfo(QCoreApplication::applicationFilePath()).fileName().toStdWString();
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -64,7 +76,7 @@ bool AnotherEditorRunning() {
     if (!more) return true;
     for (; more; more = Process32NextW(snapshot, &entry))
         if (entry.th32ProcessID != GetCurrentProcessId()
-            && CompareStringOrdinal(entry.szExeFile, -1, own.c_str(), -1, TRUE) == CSTR_EQUAL) return true;
+            && (CompareStringOrdinal(entry.szExeFile, -1, own.c_str(), -1, TRUE) == CSTR_EQUAL || Marked(entry.th32ProcessID))) return true;
     return false;
 }
 
