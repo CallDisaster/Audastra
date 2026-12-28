@@ -608,6 +608,10 @@ Result<std::string> AddCreatedObject(const ObjectCommandContext& context, LniObj
     if (!base.Succeeded()) return CopyFailure<std::string>(base);
     if (!base.value->base->nativeOverridesSupported)
         return Fail<std::string>("OBJECT_CATALOG_READ_ONLY", "基础对象来自地图或战役 SLK/profile，当前只支持读取，未创建或复制对象。");
+    const auto shared = SharesIdsWith(context.type);
+    const auto taken = [&](const std::string& candidate) {
+        return Exists(context, context.type, candidate) || (shared && Exists(context, *shared, candidate));
+    };
     std::string id = requestedId.value_or("");
     if (!requestedId) {
         constexpr std::string_view alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -615,13 +619,15 @@ Result<std::string> AddCreatedObject(const ObjectCommandContext& context, LniObj
             std::string candidate(4, '0'); candidate[0] = FirstLetterOfNew(context.type, baseId);
             auto value = counter;
             for (std::size_t i = 4; i > 1; --i) { candidate[i - 1] = alphabet[value % 36]; value /= 36; }
-            if (!Exists(context, context.type, candidate)) { id = std::move(candidate); ++counter; break; }
+            if (!taken(candidate)) { id = std::move(candidate); ++counter; break; }
         }
     }
     if (!ValidId(id) || !std::all_of(id.begin(), id.end(), [](unsigned char c) {
         return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
     })) return Fail<std::string>("OBJECT_NEW_ID_INVALID", "新 id 必须是四位英文字母或数字；自动分配空间可能已满。");
     if (Exists(context, context.type, id)) return Fail<std::string>("OBJECT_ID_EXISTS", "对象 id 已存在：" + id);
+    if (taken(id)) return Fail<std::string>("OBJECT_ID_SHARED", "id " + id
+        + " 已经是另一类对象的：单位和物品、装饰物和可破坏物、技能和魔法效果各用同一套编号，重号时游戏或脚本分不出是哪一个。请换一个。");
     // 来源可能就在 after 里（批量新建）：先取出需要的内容，新增对象后旧指针不再使用。
     const auto* source = context.document ? context.document->FindObject({context.type, baseId}) : nullptr;
     const bool cloneCustom = source && source->parentRawcode;

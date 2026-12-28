@@ -76,6 +76,27 @@ void NewBuffsNeverShareIdsWithAbilities() {
     const auto batch = PlanObjectCreationBatch(fixture.Context(ObjectType::Buff), requests); // B001 是原版的
     Require(batch.Succeeded() && batch.value->createdIds == std::vector<std::string>{"B002", "X001"}, "batches use the same letters");
 }
+void NewIdsAvoidTheKindThatSharesThem() {
+    // 图里有个编号 B000 的装饰物：新建可破坏物不能再给 B000，地图里摆着的只记编号。另外两对也一样。
+    ObjectCommandsFixture fixture;
+    struct Pair { ObjectType first; const char* base; const char* id; ObjectType second; const char* otherBase; const char* next; };
+    for (const auto& pair : {Pair{ObjectType::Doodad, "D001", "B000", ObjectType::Destructable, "b001", "B001"},
+             Pair{ObjectType::Destructable, "b001", "D000", ObjectType::Doodad, "D001", "D002"}, // D001 是原版的
+             Pair{ObjectType::Unit, "u001", "I000", ObjectType::Item, "i001", "I001"}, Pair{ObjectType::Item, "i001", "u000", ObjectType::Unit, "u001", "u002"},
+             Pair{ObjectType::Ability, "A001", "B000", ObjectType::Buff, "B001", "B002"}, Pair{ObjectType::Buff, "B001", "A000", ObjectType::Ability, "A001", "A002"}}) {
+        const auto first = PlanObjectCreation(fixture.Context(pair.first), pair.base, std::string(pair.id), {});
+        Require(first.Succeeded(), "the first kind takes the id");
+        *fixture.documents[static_cast<std::size_t>(pair.first)] = first.value->after;
+        const auto other = PlanObjectCreation(fixture.Context(pair.second), pair.otherBase, {}, {});
+        Require(other.Succeeded() && other.value->subject.rawcode == pair.next, "the other kind starts with the next free one");
+        const std::vector<ObjectCreationRequest> requests{{pair.otherBase, {}, {}}};
+        const auto batch = PlanObjectCreationBatch(fixture.Context(pair.second), requests);
+        Require(batch.Succeeded() && batch.value->createdIds.front() == pair.next, "batches do the same");
+        const auto same = PlanObjectCreation(fixture.Context(pair.second), pair.otherBase, std::string(pair.id), {});
+        Require(!same.Succeeded() && same.diagnostics.front().code == "OBJECT_ID_SHARED", "and an id written by hand is refused");
+        fixture.documents[static_cast<std::size_t>(pair.first)] = std::make_unique<LniObjectDocument>(first.value->before);
+    }
+}
 void ListedNamesAreTheEditorsAndTheirOwn() {
     // name 是物体自己的名字，编辑器里显示的（专名、后缀）另给；新建时写的是自己的名字。
     ObjectCommandsFixture fixture(false, false, true);
@@ -484,7 +505,7 @@ void CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly() {
 }
 }
 int main() {
-    try { AllKindsReadCreateAndRoundtrip(); ListedNamesAreTheEditorsAndTheirOwn(); DoodadColoursPerVariation(); NewBuffsNeverShareIdsWithAbilities(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); FieldsWithoutAValue(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
+    try { AllKindsReadCreateAndRoundtrip(); ListedNamesAreTheEditorsAndTheirOwn(); DoodadColoursPerVariation(); NewBuffsNeverShareIdsWithAbilities(); NewIdsAvoidTheKindThatSharesThem(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); FieldsWithoutAValue(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
         std::cout << "ObjectCommands tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "ObjectCommands test failure: " << error.what() << '\n'; return 1; }
 }

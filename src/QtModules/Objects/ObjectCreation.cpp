@@ -143,19 +143,25 @@ void ObjectModule::CommitObjectCreation(int index, LniObjectDocument next,
         std::move(next), label, [this, index, rawcode]() { RefreshObjectDocument(index, rawcode); }));
 }
 
+bool ObjectModule::ObjectIdTaken(ObjectType type, const std::string& id, const LniObjectDocument* occupied) const {
+    const auto used = [&](ObjectType kind, const LniObjectDocument* document) {
+        return (project_->standardCatalog_ && project_->standardCatalog_->Find(kind, id)) || (document && document->FindObject({kind, id}));
+    };
+    const auto own = [&](ObjectType kind) { return project_->objectDocuments_[static_cast<std::size_t>(kind)].get(); };
+    const auto shared = SharesIdsWith(type);
+    return used(type, occupied ? occupied : own(type)) || (shared && used(*shared, own(*shared)));
+}
+
 QString ObjectModule::SuggestObjectId(int index, const QString& baseRawcode,
     const LniObjectDocument* occupied) const {
     const auto type = static_cast<ObjectType>(index);
-    const auto* document = occupied ? occupied : project_->objectDocuments_[index].get();
     const QChar prefix = QLatin1Char(FirstLetterOfNew(type, baseRawcode.toStdString()));
     // 联机时每个席位从自己的一段开始找，同时新建也拿不到同一个编号。
     constexpr int kCodes = 36 * 36 * 36, kSeatCodes = 36 * 36;
     const int first = project_->RoomSeat() ? (project_->RoomSeat() - 1) % 36 * kSeatCodes : 0;
     for (int counter = 0; counter < kCodes; ++counter) {
         const auto candidate = prefix + QString::number((first + counter) % kCodes, 36).toUpper().rightJustified(3, QChar('0'));
-        if (project_->standardCatalog_ && project_->standardCatalog_->Find(type, candidate.toStdString())) continue;
-        if (document && document->FindObject({type, candidate.toStdString()})) continue;
-        return candidate;
+        if (!ObjectIdTaken(type, candidate.toStdString(), occupied)) return candidate;
     }
     return {};
 }
@@ -166,7 +172,7 @@ bool ObjectModule::CreateObjectFromBase(int index, const QString& baseRawcode,
     const auto type = static_cast<ObjectType>(index);
     const auto* base = project_->standardCatalog_->Find(type, baseRawcode.toStdString());
     if (!WritableBase(*project_, type, baseRawcode.toStdString())) return false;
-    if (!base || project_->standardCatalog_->Find(type, rawcode.toStdString()) || !EnsureObjectDocument(index)) return false;
+    if (!base || ObjectIdTaken(type, rawcode.toStdString()) || !EnsureObjectDocument(index)) return false;
     auto next = *project_->objectDocuments_[index];
     const auto added = next.AddObject(rawcode.toStdString(), baseRawcode.toStdString());
     if (!added.Succeeded()) return false;
@@ -193,8 +199,7 @@ bool ObjectModule::CloneCustomObject(int index, const QString& sourceRawcode,
     if (newRawcode.size() != 4 || !newRawcode.contains(QRegularExpression(QStringLiteral("^[A-Za-z0-9]{4}$"))))
         return false;
     const auto type = static_cast<ObjectType>(index);
-    if (project_->standardCatalog_->Find(type, newRawcode.toStdString()) || !EnsureObjectDocument(index))
-        return false;
+    if (ObjectIdTaken(type, newRawcode.toStdString()) || !EnsureObjectDocument(index)) return false;
     const ObjectKey source{type, sourceRawcode.toStdString()};
     if (!WritableBase(*project_, type, source.rawcode)) return false;
     const auto* original = project_->objectDocuments_[index]->FindObject(source);
@@ -402,8 +407,11 @@ void ObjectModule::CreateNewCustomObject() {
                 if (!rawcode->hasAcceptableInput() || name->text().trimmed().isEmpty()) {
                     error->setText(tr("填写名称和四位字母数字 ID")); return;
                 }
+                if (ObjectIdTaken(static_cast<ObjectType>(typeAtOpen), rawcode->text().toStdString())) {
+                    error->setText(tr("ID %1 已经有物体在用，请换一个").arg(rawcode->text())); return;
+                }
                 if (!CreateObjectFromBase(typeAtOpen, entry.id, rawcode->text(), name->text())) {
-                    error->setText(tr("无法创建：检查 ID 是否重复，以及名称字段定义是否可用")); return;
+                    error->setText(tr("无法创建，请看错误列表")); return;
                 }
                 dialog.accept();
             });

@@ -6,7 +6,7 @@
 #include <optional>
 #include <string_view>
 
-// 新建自定义物体时，起的名字写进哪个字段、新编号用什么字母开头：和原版编辑器一样。
+// 新建自定义物体时，起的名字写进哪个字段、新编号用什么字母开头：和原版编辑器一样；新编号还要避开谁。
 // 界面、批量导入和 Agent 工具共用。
 namespace War3Map::ObjectData {
 
@@ -31,6 +31,20 @@ struct NewObjectNameField {
     case ObjectType::Doodad: return 'D';
     case ObjectType::Destructable: return 'B';
     default: return baseId.empty() ? 'X' : baseId.front();
+    }
+}
+
+// 和这一类共用编号的另一类，新编号要两边都没有用过：地图里摆着的单位和物品、装饰物和可破坏物只记编号，
+// 重号时游戏分不出摆的是哪一个；脚本里技能和魔法效果用的也是同一种编号。
+[[nodiscard]] constexpr std::optional<ObjectType> SharesIdsWith(ObjectType type) noexcept {
+    switch (type) {
+    case ObjectType::Unit: return ObjectType::Item;
+    case ObjectType::Item: return ObjectType::Unit;
+    case ObjectType::Destructable: return ObjectType::Doodad;
+    case ObjectType::Doodad: return ObjectType::Destructable;
+    case ObjectType::Ability: return ObjectType::Buff;
+    case ObjectType::Buff: return ObjectType::Ability;
+    default: return std::nullopt;
     }
 }
 

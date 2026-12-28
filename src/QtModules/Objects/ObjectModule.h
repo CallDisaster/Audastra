@@ -180,6 +180,9 @@ private:
     void RefreshObjectDocument(int typeIndex, const QString& preferredRawcode);
     void CommitObjectCreation(int typeIndex, ObjectData::LniObjectDocument next,
         const QString& rawcode, const QString& label);
+    // 这个编号已经有人用：同一类的，或者共用编号的另一类的（NewObjectRules.h）。occupied 的意思见下面。
+    [[nodiscard]] bool ObjectIdTaken(ObjectData::ObjectType type, const std::string& id,
+        const ObjectData::LniObjectDocument* occupied = nullptr) const;
     // occupied 非空时按该候选文档查重（批量复制时已分配的新 ID 不会重复给出）。
     [[nodiscard]] QString SuggestObjectId(int typeIndex, const QString& baseRawcode,
         const ObjectData::LniObjectDocument* occupied = nullptr) const;

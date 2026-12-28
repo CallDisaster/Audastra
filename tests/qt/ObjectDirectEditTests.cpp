@@ -653,6 +653,12 @@ void ObjectDirectEditTests::NewObjectsAreNamedLikeInTheWorldEditor() {
     // 照 A 开头的魔法效果新建，编号也是 B 开头，不和技能重号。B001 是原版的。
     QCOMPARE(module.SuggestObjectId(static_cast<int>(ObjectType::Buff), QStringLiteral("AEsd")), QStringLiteral("B002"));
     QCOMPARE(module.SuggestObjectId(static_cast<int>(ObjectType::Buff), QStringLiteral("XHbz")), QStringLiteral("X000"));
+    // 装饰物和可破坏物共用一套编号：有了编号 B001 的装饰物，可破坏物就不能再用它。
+    constexpr int doodads = static_cast<int>(ObjectType::Doodad), destructables = static_cast<int>(ObjectType::Destructable);
+    QVERIFY(module.CreateObjectFromBase(doodads, QStringLiteral("D001"), QStringLiteral("B001"), name));
+    QCOMPARE(module.SuggestObjectId(destructables, QStringLiteral("b001")), QStringLiteral("B002"));
+    QVERIFY(!module.CreateObjectFromBase(destructables, QStringLiteral("b001"), QStringLiteral("B001"), name));
+    QVERIFY(!module.CloneCustomObject(destructables, QStringLiteral("B000"), QStringLiteral("B001")));
 }
 
 // 目录里显示的是专名和后缀时，按物体自己的名字也搜得到；照它新建，名字框里是它自己的名字。
