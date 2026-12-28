@@ -7,6 +7,7 @@
 #include "War3MapCore/Feedback/Evidence.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/IO/WriteAccess.h"
 #include "War3MapCore/Services/MapTestWorkspace.h"
 #include "War3MapCore/VerifiedFile.h"
 #include "War3MapCore/Runtime/RuntimeTestEvidence.h"
@@ -727,7 +728,7 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
     };
     auto directory = plan.workingDirectory;
     if (!holdDirectory(directory))
-        return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_COPY_DIRECTORY", "游戏目录无法取得原目录租约，测试尚未启动。");
+        return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_COPY_DIRECTORY", "游戏目录打不开，测试没有启动。\n" + IO::PathUtf8(directory));
     std::size_t components = 0;
     for (const auto& component : relative) {
         auto name = component.wstring(); for (auto& c : name) if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
@@ -735,10 +736,15 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
             || (components == 2 && name != L"audastra"))
             return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_COPY_DIRECTORY", "测试复制目录不属于安全的Maps子目录。");
         directory /= component;
-        if (!CreateDirectoryW(directory.c_str(), nullptr) && (components == 3 || GetLastError() != ERROR_ALREADY_EXISTS))
-            return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_COPY_DIRECTORY", "测试复制父目录无法创建，测试尚未启动。");
+        if (!CreateDirectoryW(directory.c_str(), nullptr)) {
+            const auto error = GetLastError();
+            if (components == 3 || error != ERROR_ALREADY_EXISTS)
+                return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_COPY_DIRECTORY",
+                    IO::CannotWriteText("测试没有启动，在游戏目录里建不了放测试地图的文件夹", directory, error));
+        }
         if (components < 3 && !holdDirectory(directory))
-            return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_COPY_DIRECTORY", "测试复制父目录含重解析点或身份不可确认，测试尚未启动。");
+            return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_COPY_DIRECTORY",
+                "测试没有启动：游戏目录里的这一项打不开，或者不是普通文件夹（是文件、快捷方式或链接）。\n" + IO::PathUtf8(directory));
     }
     if (components != 3 || plan.gameMapCopy.filename() != L"test.w3x" && plan.gameMapCopy.filename() != L"test.w3m")
         return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_COPY_DIRECTORY", "测试副本路径不是本次独占的Maps/Audastra任务。");
@@ -747,7 +753,8 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
     state->mapFiles = *frozen.value;
     // CREATE_NEW等价的CopyFile(TRUE)拒绝覆盖；复制后冻结原文件身份并核对SHA。
     if (!CopyFileW(plan.testMap.c_str(), plan.gameMapCopy.c_str(), TRUE))
-        return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_SHORT_COPY", "短路径测试副本复制失败，原图保持不变。");
+        return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_SHORT_COPY",
+            IO::CannotWriteText("测试没有启动，测试地图放不进游戏目录", plan.gameMapCopy, GetLastError()));
     const auto captured = state->mapFiles->Refresh();
     if (!captured.Succeeded()) { Result<MapTestLaunchReceipt> result; result.diagnostics = captured.diagnostics; return result; }
     struct UnstartedCopy {

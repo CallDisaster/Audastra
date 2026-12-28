@@ -1,10 +1,13 @@
 #include "War3MapCore/Script/MapTestToolchain.h"
 #include "War3MapCore/Services/LuaTestMailboxSession.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/IO/PathText.h"
+#include "War3MapCore/IO/WriteAccess.h"
 #include "../../src/ScriptBuild/MapTestLaunchInternal.h"
 #include "War3MapCore/Runtime/WindowTestInputProtocol.h"
 
 #include <windows.h>
+#include <aclapi.h>
 
 #include <filesystem>
 #include <cstring>
@@ -55,6 +58,40 @@ void WaitTerminal(const std::shared_ptr<Script::MapTestLaunchLease>& lease, DWOR
     while (lease->IsActive() && GetTickCount64() - start < timeout) Sleep(20);
     Require(!lease->IsActive(), "job empty and complete original process handles signaled");
 }
+// 这个目录里不让建东西，离开时还原。
+struct Locked {
+    std::filesystem::path path;
+    PACL before = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    explicit Locked(std::filesystem::path folder) : path(std::move(folder)) {
+        // 管理员远程登录时“还原文件”这项特权是打开的，开着它建文件夹不看权限。
+        HANDLE token = nullptr;
+        TOKEN_PRIVILEGES restore{1, {{{}, 0}}};
+        Require(OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token) != FALSE
+            && LookupPrivilegeValueW(nullptr, L"SeRestorePrivilege", &restore.Privileges[0].Luid) != FALSE
+            && AdjustTokenPrivileges(token, FALSE, &restore, 0, nullptr, nullptr) != FALSE, "give up the restore privilege");
+        CloseHandle(token);
+        auto name = path.wstring();
+        Require(GetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &before, nullptr, &descriptor) == ERROR_SUCCESS,
+            "read the fixture folder's access list");
+        EXPLICIT_ACCESSW deny{};
+        deny.grfAccessPermissions = FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY;
+        deny.grfAccessMode = DENY_ACCESS;
+        deny.Trustee.TrusteeForm = TRUSTEE_IS_NAME;
+        wchar_t user[] = L"CURRENT_USER";
+        deny.Trustee.ptstrName = user;
+        PACL after = nullptr;
+        Require(SetEntriesInAclW(1, &deny, before, &after) == ERROR_SUCCESS
+            && SetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, after, nullptr) == ERROR_SUCCESS,
+            "deny writes in the fixture folder");
+        LocalFree(after);
+    }
+    ~Locked() {
+        auto name = path.wstring();
+        SetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, before, nullptr);
+        LocalFree(descriptor);
+    }
+};
 struct Temp {
     std::filesystem::path root = std::filesystem::temp_directory_path() / ("forge-job-fixture-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64()));
     Temp() { Require(std::filesystem::create_directory(root), "new owned fixture directory"); }
@@ -101,6 +138,30 @@ int wmain(int argc, wchar_t** argv) {
         const auto task = [&](const char* token) { return plan.workingDirectory / "Maps/Audastra" / token / "test.w3x"; };
         plan.gameMapCopy = task("first");
         if (!windowOnly) {
+        // 写不进游戏目录：写明原因和是哪个文件夹。路径在最后一行，上报时清掉它不会带走别的字。
+        {
+            auto locked = plan; locked.workingDirectory = temp.root / L"写不了的游戏";
+            Require(std::filesystem::create_directory(locked.workingDirectory), "locked fixture game directory");
+            locked.gameMapCopy = locked.workingDirectory / "Maps/Audastra/first/test.w3x";
+            const Locked guard(locked.workingDirectory);
+            const auto refused = Script::detail::LaunchVerifiedMapTestPlan(locked);
+            Require(Code(refused, "MAP_TEST_COPY_DIRECTORY"), "a game folder without write access refuses the launch");
+            const auto& text = refused.diagnostics.front().message;
+            Require(text.find("没有写入权限") != std::string::npos
+                && text.ends_with("\n" + IO::PathUtf8(locked.workingDirectory / "Maps")), "the refusal names the reason and the folder");
+        }
+        {
+            auto blocked = plan; blocked.workingDirectory = temp.root / "blocked-game";
+            Require(std::filesystem::create_directory(blocked.workingDirectory), "blocked fixture game directory");
+            WriteNew(blocked.workingDirectory / "Maps", "a file where the maps folder belongs");
+            blocked.gameMapCopy = blocked.workingDirectory / "Maps/Audastra/first/test.w3x";
+            const auto refused = Script::detail::LaunchVerifiedMapTestPlan(blocked);
+            Require(Code(refused, "MAP_TEST_COPY_DIRECTORY") && refused.diagnostics.front().message.find("不是普通文件夹") != std::string::npos
+                && refused.diagnostics.front().message.ends_with("Maps"), "a file in place of a folder is named");
+        }
+        Require(IO::CannotWriteText("存不了", "x", ERROR_DISK_FULL) == "存不了：磁盘满了。请先腾出一些空间。\nx"
+            && IO::CannotWriteText("存不了", "x", 1234).find("1234") != std::string::npos, "known reasons are written out, others keep their number");
+        Require(!IO::RunsRestricted(), "a normally started program is not restricted");
         const auto firstMarker = temp.root / "first-child-ended";
         plan.arguments = {L"--parent", firstMarker.wstring(), L"1200"};
         auto first = Script::detail::LaunchVerifiedMapTestPlan(plan); Success(first, "trusted console fixture launch");

@@ -25,37 +25,37 @@ namespace {
 namespace fs = std::filesystem;
 using Rows = std::vector<std::pair<std::string, std::string>>;
 
-// 目录是否存在，以及能认出的形态（YDWE 六件套 / KKWE 插件配置）。
+// 目录是否存在，以及能认出的形态（YDWE 六件套 / KKWE 插件配置）。目录放在最后：上报时清掉路径，会把它后面的字一起清掉。
 std::string DirectoryState(const QString& text) {
     if (text.trimmed().isEmpty()) return "未设置";
     const fs::path path(text.trimmed().toStdWString());
     std::error_code error;
-    if (!fs::is_directory(path, error)) return text.toStdString() + "（不存在）";
+    if (!fs::is_directory(path, error)) return "不存在：" + text.toStdString();
     auto root = path;
     const auto leaf = QString::fromStdWString(root.filename().wstring()).toLower();
     if (leaf == QLatin1String("ui")) root = root.parent_path();
     const auto has = [&](const wchar_t* relative) { return fs::exists(root / relative, error); };
     std::string kind;
     // 同时有 YDWE 的 lua53.dll 与 KKWE 的 luacore.dll，多半是两种编辑器的文件混放，测试时会对不上。
-    if (has(L"bin/lua53.dll") && has(L"bin/luacore.dll")) kind = "，YDWE 与 KKWE 文件混放";
-    else if (has(L"bin/lua53.dll") && has(L"plugin/warcraft3/yd_jass_api.dll")) kind = "，YDWE 运行库";
-    else if (has(L"bin/ydbase.dll") && has(L"plugin/warcraft3")) kind = "，KKWE 运行库";
-    else if (has(L"lua53.dll") && has(L"yd_jass_api.dll")) kind = "，独立六件套运行库";
-    return text.toStdString() + kind;
+    if (has(L"bin/lua53.dll") && has(L"bin/luacore.dll")) kind = "YDWE 与 KKWE 文件混放：";
+    else if (has(L"bin/lua53.dll") && has(L"plugin/warcraft3/yd_jass_api.dll")) kind = "YDWE 运行库：";
+    else if (has(L"bin/ydbase.dll") && has(L"plugin/warcraft3")) kind = "KKWE 运行库：";
+    else if (has(L"lua53.dll") && has(L"yd_jass_api.dll")) kind = "独立六件套运行库：";
+    return kind + text.toStdString();
 }
 
 std::string GameState(const QString& text) {
     if (text.trimmed().isEmpty()) return "未设置";
     const fs::path path(text.trimmed().toStdWString());
     std::error_code error;
-    if (!fs::is_directory(path, error)) return text.toStdString() + "（不存在）";
-    std::string state = text.toStdString();
+    if (!fs::is_directory(path, error)) return "不存在：" + text.toStdString();
+    std::string state;
     for (const auto* name : {L"war3.exe", L"Game.dll"}) {
         const auto version = War3Map::QtFeedback::FileVersion(path / name);
-        state += "；" + War3Map::IO::PathUtf8(fs::path(name)) + " " + (version.isEmpty()
-            ? (fs::exists(path / name, error) ? std::string("无版本信息") : std::string("缺失")) : version.toStdString());
+        state += War3Map::IO::PathUtf8(fs::path(name)) + " " + (version.isEmpty()
+            ? (fs::exists(path / name, error) ? std::string("无版本信息") : std::string("缺失")) : version.toStdString()) + "；";
     }
-    return state;
+    return state + text.toStdString();
 }
 
 } // namespace

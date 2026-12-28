@@ -283,7 +283,8 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
         const auto version = QtFeedback::FileVersion(request.gameRoot / L"Game.dll");
         War3Map::RunLog::Info("测试", "开始准备：" + War3Map::IO::PathUtf8(project_->sourceArchivePath_)
             + (rebuildScript ? "（图里没有能开局的脚本，测试副本重建一份）" : snapshot ? "（含未保存修改，先生成测试副本）" : "") + "\n游戏目录 " + War3Map::IO::PathUtf8(request.gameRoot)
-            + (version.isEmpty() ? std::string() : "（Game.dll " + version.toStdString() + "）")
+            // 版本单独一行：上报时清掉路径，会把同一行后面的字一起清掉。
+            + "\nGame.dll " + (version.isEmpty() ? std::string("没有版本信息") : version.toStdString())
             + "\nYDWE / KKWE 目录 " + (request.runtimeYdweRoot.empty() ? std::string("未设置") : War3Map::IO::PathUtf8(request.runtimeYdweRoot))
             + "\n运行库目录 " + (request.runtimeRoot.empty() ? std::string("未设置") : War3Map::IO::PathUtf8(request.runtimeRoot))
             + "\n外部依赖目录 " + War3Map::IO::PathUtf8(request.externalDependenciesDirectory)

@@ -5,12 +5,14 @@
 
 #include "EditorPluginReliability.h"
 #include "../QtCommon/DiagnosticArea.h"
+#include "../QtCommon/SettingsWriteCheck.h"
 #include "Icons/SvgIcons.h"
 #include "Widgets/NotificationStack.h"
 #include "Widgets/PlainToolTip.h"
 #include "WorldModule.h"
 #include "WorldRenderAdapter.h"
 #include "War3MapCore/Feedback/RunLog.h"
+#include "War3MapCore/IO/WriteAccess.h"
 
 #include <QDockWidget>
 #include <QFontMetrics>
@@ -183,6 +185,19 @@ void MainWindow::SetupNotifications() {
         return CommandExecution{};
     };
     (void)commandRegistry_.Register(std::move(restart));
+
+    // 设置写不进去：多半是被别的程序带着受限的权限打开的。先说清楚，不然后面测试、恢复点、设置会一个个报错。
+    if (!War3Map::QtCommon::CanStoreSettings()) {
+        War3Map::Plugins::NotificationPost post;
+        post.source = "app";
+        post.key = "app.cannot-write";
+        post.level = NotificationLevel::Warning;
+        post.title = tr("编辑器没有写入权限").toStdString();
+        post.text = (War3Map::IO::RunsRestricted()
+            ? tr("它是由别的程序（例如 AI 工具）在受限的环境里打开的，设置和恢复点存不下来，地图也测试不了。请关掉它，自己双击打开 Audastra。")
+            : tr("设置存不下来，恢复点和地图测试可能也不能用。请检查这个 Windows 账户能不能写自己的用户目录。")).toStdString();
+        PostNotification(post);
+    }
 
     // 上次运行 Vulkan 渲染后端崩溃，本次世界页已改用 D3D11：本次运行里不再在运行时换回 Vulkan（渲染会话 12-09）。
     if (War3Map::QtApp::PluginRenderBackendFellBack("vulkan")) {

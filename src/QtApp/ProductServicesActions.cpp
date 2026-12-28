@@ -105,8 +105,8 @@ void MainWindow::SetupProductServices() {
             QSettings current;
             current.setValue(QStringLiteral("feedback/lastSentUnixSeconds"), time);
             current.sync();
-            if (current.status() != QSettings::NoError)
-                AddDiagnostic(tr("错误"), tr("反馈"), QStringLiteral("FEEDBACK_SETTINGS_IO"), tr("最近上报时间未能写入本机设置。"));
+            // 只是记不下时间，不用作者处理：只写运行日志，不列进错误。
+            if (current.status() != QSettings::NoError) War3Map::RunLog::Warning("反馈", "最近上报时间没有存进本机设置。");
         });
         connect(feedbackClient_, &War3Map::QtFeedback::FeedbackClient::OperationFinished, this,
             [this](quint64 request, bool success, const QString& message) {
