@@ -467,6 +467,8 @@ struct RunReceipt {
         json += ",\"runtimeMode\":" + Json(modeName);
         json += ",\"backgroundPlay\":" + std::string(flag(evidence && evidence->backgroundPlay));
         json += ",\"backgroundPlayInstalled\":" + std::string(flag(evidence && evidence->backgroundPlayInstalled));
+        json += ",\"besideOthers\":" + std::string(flag(evidence && evidence->besideOthers));
+        json += ",\"besideOthersInstalled\":" + std::string(flag(evidence && evidence->besideOthersInstalled));
         json += ",\"windowCloak\":" + std::string(flag(evidence && evidence->cloakWindow));
         json += ",\"windowCloakInstalled\":" + std::string(flag(evidence && evidence->cloakWindowInstalled));
         json += ",\"cloakedWindows\":" + std::to_string(evidence ? evidence->cloakedWindows : 0);
@@ -615,7 +617,7 @@ int Run(int argc, wchar_t** argv) {
     if (argc < 11 || argc % 2 != 1) {
         std::fputs("Required: --game --map --runtime --bootstrap --receipt [--runtime-layout flat|ydwe-tree"
             "|plugin-config --runtime-module -|i|l|il|<bin\\x.dll or plugin\\warcraft3\\x.dll> ...]"
-            " | --runtime-mode bare (no --runtime) [--background-play enabled] [--game-nosound enabled] [--window-cloak enabled]"
+            " | --runtime-mode bare (no --runtime) [--background-play enabled] [--beside-others enabled] [--game-nosound enabled] [--window-cloak enabled]"
             " [--game-window borderless|fullscreen] [--game-renderer opengl] [--cursor-lock enabled]"
             " [--match-window <window> ...]\n", stderr);
         return 64;
@@ -625,7 +627,7 @@ int Run(int argc, wchar_t** argv) {
     RuntimeLayout layout = RuntimeLayout::Flat;
     bool layoutSpecified = false;
     RuntimeMode mode = RuntimeMode::ExternalYdwe;
-    bool modeSpecified = false, hotReload = false, backgroundPlay = false, noSound = false, windowCloak = false;
+    bool modeSpecified = false, hotReload = false, backgroundPlay = false, besideOthers = false, noSound = false, windowCloak = false;
     // 显示设置：省略即窗口化、Direct3D、不限制鼠标。
     std::wstring gameWindow;
     bool openGl = false, cursorLock = false;
@@ -676,6 +678,10 @@ int Run(int argc, wchar_t** argv) {
         else if (key == L"--background-play" && !backgroundPlay) {
             if (std::wstring_view(argv[index + 1]) != L"enabled") return 64;
             backgroundPlay = true;
+        }
+        else if (key == L"--beside-others" && !besideOthers) {
+            if (std::wstring_view(argv[index + 1]) != L"enabled") return 64;
+            besideOthers = true;
         }
         else if (key == L"--game-nosound" && !noSound) {
             if (std::wstring_view(argv[index + 1]) != L"enabled") return 64;
@@ -798,7 +804,7 @@ int Run(int argc, wchar_t** argv) {
     // 显示设置只给作者看着的测试：不与隐身窗口、探针或无人值守观察窗口同用。
     if ((!gameWindow.empty() || openGl || cursorLock) && (windowCloak || probe || !ownedWindowPolicy.empty())) return 64;
     // 多开的窗口自己定位置、自己管前后台；观察期限、热重载和探针只看一个游戏。
-    if (match && (backgroundPlay || noSound || windowCloak || cursorLock || !gameWindow.empty() || probe || ownedTimeout || hotReload || !ownedMailboxHandle.empty())) return 64;
+    if (match && (backgroundPlay || besideOthers || noSound || windowCloak || cursorLock || !gameWindow.empty() || probe || ownedTimeout || hotReload || !ownedMailboxHandle.empty())) return 64;
     const bool borderless = gameWindow == L"borderless";
     game = game.lexically_normal(); runtime = runtime.lexically_normal(); bootstrap = bootstrap.lexically_normal();
     Handle output(CreateFileW(receiptPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
@@ -872,6 +878,7 @@ int Run(int argc, wchar_t** argv) {
     shared->runtimeLayout = layout;
     shared->runtimeMode = mode;
     shared->backgroundPlay = backgroundPlay ? 1 : 0;
+    shared->besideOthers = besideOthers ? 1 : 0;
     shared->cloakWindow = windowCloak ? 1 : 0;
     shared->muteSound = noSound ? 1 : 0;
     shared->gameWindowMode = borderless ? 1 : gameWindow == L"fullscreen" ? 2 : 0;
@@ -1114,7 +1121,8 @@ int Run(int argc, wchar_t** argv) {
         MemoryBarrier();
         if (shared->failed) return abort("bootstrap-reported-failure", shared->errorWin32);
         if (shared->hookInstalled && shared->gameObserved && shared->runtimeInitialized
-            && (!backgroundPlay || shared->backgroundPlayInstalled) && (!windowCloak || shared->cloakWindowInstalled)
+            && (!backgroundPlay || shared->backgroundPlayInstalled) && (!besideOthers || shared->besideOthersInstalled)
+            && (!windowCloak || shared->cloakWindowInstalled)
             && (!noSound || shared->muteSoundInstalled) && (!borderless || shared->borderlessWindowInstalled)
             && (!cursorLock || shared->cursorLockInstalled) && (!match || shared->matchWindowInstalled)) break;
         const auto terminal = WaitForSingleObject(target.value, 50);
@@ -1163,7 +1171,8 @@ int Run(int argc, wchar_t** argv) {
     if (WaitForSingleObject(target.value, INFINITE) != WAIT_OBJECT_0 || !GetExitCodeProcess(target.value, &result.gameExit)) return fail("game-terminal-query");
     MemoryBarrier();
     if (shared->failed || !shared->hookInstalled || !shared->gameObserved || !shared->runtimeInitialized
-        || (backgroundPlay && !shared->backgroundPlayInstalled) || (windowCloak && !shared->cloakWindowInstalled)
+        || (backgroundPlay && !shared->backgroundPlayInstalled) || (besideOthers && !shared->besideOthersInstalled)
+        || (windowCloak && !shared->cloakWindowInstalled)
         || (noSound && !shared->muteSoundInstalled) || (borderless && !shared->borderlessWindowInstalled)
         || (cursorLock && !shared->cursorLockInstalled) || (match && !shared->matchWindowInstalled)) {
         if (!shared->failed) { result.stage = "runtime-initialization-unconfirmed"; result.error = ERROR_INVALID_DATA; }

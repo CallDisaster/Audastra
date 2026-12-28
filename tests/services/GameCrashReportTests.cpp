@@ -136,6 +136,11 @@ void FindsTheNewestOneOfThisRun() {
     const auto found = Script::FindGameCrashReport(root, start);
     Require(found && found->file.filename() == "2026-01-02 03.04.05 Crash.txt" && found->stack.size() == 2, "the newest report of the run");
     Require(found->Lines().starts_with("2026-01-02 03.04.05 Crash.txt\nException: "), "the log names the file");
+    // 同一个游戏目录里还开着别的一局时，按打的是哪张图认；没有写的说不准，照旧算这一局的。
+    Require(found->map == "Maps\\test.w3x" && found->Lines().find("Maps") == std::string::npos, "the map is known but stays out of the log");
+    Require(Script::FindGameCrashReport(root, start, "maps/Test.w3x")->file == found->file, "the report of this map");
+    const auto other = Script::FindGameCrashReport(root, start, "Maps/Audastra/0123456789abcdef/test.w3x");
+    Require(other && other->file.filename() == "2026-01-02 03.04.00 Crash.txt" && other->map.empty(), "the report of another map is somebody else's");
     std::error_code ignored; std::filesystem::remove_all(root, ignored);
 }
 }

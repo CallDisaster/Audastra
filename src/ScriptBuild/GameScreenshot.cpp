@@ -133,7 +133,7 @@ Result<VerifiedScreenshot> QualifyGameScreenshot(void* processHandle, std::uintp
 }
 
 Result<std::filesystem::path> CollectNativeGameScreenshot(const std::filesystem::path& directory,
-    std::uint32_t timeoutMs, const std::function<Status()>& request) {
+    std::uint32_t timeoutMs, const std::function<Result<ScreenshotSent>()>& request) {
 #ifdef _WIN32
     std::error_code ec;
     std::filesystem::create_directories(directory, ec);
@@ -142,8 +142,10 @@ Result<std::filesystem::path> CollectNativeGameScreenshot(const std::filesystem:
         return Fail("MAP_TEST_SCREENSHOT_DIRECTORY", "截图目录不可确认或是重解析点。");
     const auto before = Screenshots(directory);
     const auto sent = request();
-    if (!sent.Succeeded()) return {std::nullopt, sent.diagnostics};
+    if (!sent.Succeeded() || !sent.value) return {std::nullopt, sent.diagnostics};
+    const ULONGLONG settle = sent.value->shared ? 500 : 0;
     const auto started = GetTickCount64();
+    ULONGLONG seen = 0;
     do {
         std::optional<std::filesystem::path> completed;
         for (const auto& name : Screenshots(directory)) {
@@ -155,19 +157,20 @@ Result<std::filesystem::path> CollectNativeGameScreenshot(const std::filesystem:
             bool valid = GetFileInformationByHandle(file, &info) && !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
                 && ReadFile(file, header.data(), static_cast<DWORD>(header.size()), &count, nullptr) && count == header.size()
                 && header[1] == 0 && header[2] == 2 && (header[16] == 24 || header[16] == 32);
-            const auto width = static_cast<unsigned>(header[12]) + 256u * header[13];
-            const auto height = static_cast<unsigned>(header[14]) + 256u * header[15];
+            const auto width = header[12] + 256 * header[13], height = header[14] + 256 * header[15];
             const auto bytes = (static_cast<std::uint64_t>(info.nFileSizeHigh) << 32) + info.nFileSizeLow;
             valid = valid && width && height && width <= 16384 && height <= 16384 && bytes <= 256u * 1024u * 1024u
                 && bytes >= 18u + header[0] + static_cast<std::uint64_t>(width) * height * (header[16] / 8);
             CloseHandle(file);
             if (!valid) continue;
+            if (sent.value->shared && (width != sent.value->width || height != sent.value->height)) continue; // 别的魔兽存的
             if (completed) return Fail("MAP_TEST_SCREENSHOT_AMBIGUOUS", "本次请求产生多张新截图，未选择其中一张冒充确定帧。");
             completed = path;
         }
-        if (completed) return Result<std::filesystem::path>::Success(*completed);
+        if (completed && !seen) seen = GetTickCount64();
+        if (completed && GetTickCount64() - seen >= settle) return Result<std::filesystem::path>::Success(*completed);
         Sleep(25);
-    } while (GetTickCount64() - started < timeoutMs);
+    } while (GetTickCount64() - started < timeoutMs + settle);
     return Fail("MAP_TEST_SCREENSHOT_TIMEOUT", "游戏已收到本次原生截图键，但没有写出可确认的新TGA。");
 #else
     (void)directory;(void)timeoutMs;(void)request;
@@ -176,23 +179,24 @@ Result<std::filesystem::path> CollectNativeGameScreenshot(const std::filesystem:
 }
 
 Result<std::filesystem::path> RequestGameKeyScreenshot(const std::filesystem::path& gameRoot,
-    std::uint32_t timeoutMs, const std::function<Result<std::uint32_t>()>& request) {
+    std::uint32_t timeoutMs, const std::function<Result<MapTestInputReceipt>()>& request) {
 #ifdef _WIN32
     const auto image = OpenScreenshotImage(gameRoot / L"Game.dll");
     if (!image.Succeeded()) return {std::nullopt, image.diagnostics};
-    auto result = CollectNativeGameScreenshot(gameRoot / L"Screenshots", timeoutMs, [&]() -> Status {
+    bool shared = false;
+    auto result = CollectNativeGameScreenshot(gameRoot / L"Screenshots", timeoutMs, [&]() -> Result<ScreenshotSent> {
     const auto sent = request();
-    if (!sent.Succeeded()) return sent.diagnostics.empty()
-        ? Status::Failure("Map.Test", "MAP_TEST_SCREENSHOT_INPUT", "截图键没有可确认的发送结果。") : Status{sent.diagnostics};
+    if (!sent.Succeeded() || !sent.value) return sent.diagnostics.empty()
+        ? Fail<ScreenshotSent>("MAP_TEST_SCREENSHOT_INPUT", "截图键没有可确认的发送结果。") : Result<ScreenshotSent>{std::nullopt, sent.diagnostics};
     const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snapshot == INVALID_HANDLE_VALUE) return Status::Failure("Map.Test", "MAP_TEST_SCREENSHOT_PROCESS_QUERY", "无法确认截图目录是否只有一个游戏写入者。");
+    if (snapshot == INVALID_HANDLE_VALUE) return Fail<ScreenshotSent>("MAP_TEST_SCREENSHOT_PROCESS_QUERY", "无法确认截图目录是否只有一个游戏写入者。");
     struct Snapshot { HANDLE value; ~Snapshot() { CloseHandle(value); } } processSnapshot{snapshot};
     PROCESSENTRY32W entry{}; entry.dwSize = sizeof(entry); std::vector<ScreenshotWriter> writers;
     bool complete = Process32FirstW(snapshot, &entry) != FALSE;
     if (complete) do {
         if (CompareStringOrdinal(entry.szExeFile, -1, L"war3.exe", -1, TRUE) != CSTR_EQUAL) continue;
         // 本进程已由发送者持有的原句柄验证；不能再依赖后来被拒绝的新OpenProcess。
-        if (entry.th32ProcessID == *sent.value) { writers.push_back({entry.th32ProcessID,false,false}); continue; }
+        if (entry.th32ProcessID == sent.value->processId) { writers.push_back({entry.th32ProcessID,false,false}); continue; }
         const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
         std::array<wchar_t,32768> path{}; DWORD length = static_cast<DWORD>(path.size());
         const bool read = process && QueryFullProcessImageNameW(process, 0, path.data(), &length);
@@ -201,10 +205,14 @@ Result<std::filesystem::path> RequestGameKeyScreenshot(const std::filesystem::pa
             (gameRoot / L"war3.exe").c_str(), -1, TRUE) == CSTR_EQUAL});
     } while (Process32NextW(snapshot, &entry));
     if (complete && GetLastError() != ERROR_NO_MORE_FILES) complete = false;
-    return VerifyNativeScreenshotWriters(*sent.value, complete, writers);
+    const auto others = OtherScreenshotWriters(sent.value->processId, complete, writers);
+    if (!others.Succeeded()) return {std::nullopt, others.diagnostics};
+    shared = *others.value;
+    return Result<ScreenshotSent>::Success({sent.value->width, sent.value->height, shared});
     });
     if (result.Succeeded()) result.diagnostics.push_back({DiagnosticSeverity::Info, "Map.Test", "MAP_TEST_SCREENSHOT_NATIVE_KEY",
-        "经本次进程/创建时间/Job/窗口输入租约发送原生截图键，采集游戏新写TGA；未请求进程内存权限。", {}});
+        std::string("经本次进程/创建时间/Job/窗口输入租约发送原生截图键，采集游戏新写TGA；未请求进程内存权限。")
+            + (shared ? "同一个游戏目录里还有别的魔兽在跑，这一张按画面大小认出来。" : ""), {}});
     return result;
 #else
     (void)gameRoot;(void)timeoutMs;(void)request;
@@ -212,16 +220,15 @@ Result<std::filesystem::path> RequestGameKeyScreenshot(const std::filesystem::pa
 #endif
 }
 
-Status VerifyNativeScreenshotWriters(std::uint32_t originalProcessId, bool complete, std::span<const ScreenshotWriter> writers) {
-    unsigned original = 0, others = 0;
+Result<bool> OtherScreenshotWriters(std::uint32_t originalProcessId, bool complete, std::span<const ScreenshotWriter> writers) {
+    unsigned original = 0;
+    bool others = !complete;
     for (const auto& writer : writers) {
         if (writer.processId == originalProcessId) ++original;
-        else if (!writer.querySucceeded) complete = false;
-        else if (writer.sameImage) ++others;
+        else if (!writer.querySucceeded || writer.sameImage) others = true;
     }
-    if (!originalProcessId || !complete || original != 1 || others)
-        return Status::Failure("Map.Test", "MAP_TEST_SCREENSHOT_AMBIGUOUS", "同一游戏目录的截图写入进程不唯一或来源不可读，未采集。");
-    return Status::Ok();
+    if (!originalProcessId || original != 1) return Fail<bool>("MAP_TEST_SCREENSHOT_NO_GAME", "发完截图键以后，本次测试的游戏进程已经不在了。");
+    return Result<bool>::Success(others);
 }
 
 Result<std::filesystem::path> RequestGameScreenshot(void* processHandle, const std::filesystem::path& gameRoot, std::uint32_t timeoutMs) {

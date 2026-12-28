@@ -329,7 +329,9 @@ Result<MapTestLaunchPlan> BuildMapTestLaunchPlan(const MapTestArtifact& artifact
     };
     // 失焦时游戏自己会暂停，后台测试要接住那一处。作者看得见的测试接不上就照常启动，看不见的必须接上。
     const bool background = artifact.backgroundPlay || artifact.cloakedWindow;
-    const auto unusable = background ? Unusable(game / L"Game.dll", "助手在后台测试（不弹出窗口）", [](const Runtime::LaidOutImage& image) {
+    bool besideOthers = false; // 作者自己开着魔兽时，看不见的测试照样能跑；认不出要接的几处就照旧一次开一个
+    const auto unusable = background ? Unusable(game / L"Game.dll", "助手在后台测试（不弹出窗口）", [&](const Runtime::LaidOutImage& image) {
+        besideOthers = Runtime::FindGameLayout(image.bytes, image.base).layout.has_value();
         return std::string(Runtime::FindPauseGame(image.bytes, image.base) ? "" : "找不到暂停游戏的地方"); }) : std::string();
     if (artifact.cloakedWindow && !unusable.empty())
         return Fail<MapTestLaunchPlan>("MAP_TEST_CLOAK_UNSUPPORTED", unusable + "也可以请作者自己按 F9 测。");
@@ -346,6 +348,7 @@ Result<MapTestLaunchPlan> BuildMapTestLaunchPlan(const MapTestArtifact& artifact
     if (plan.match && (artifact.hiddenDesktop || artifact.backgroundPlay || artifact.cloakedWindow || artifact.enableLuaHotReload))
         return Fail<MapTestLaunchPlan>("MAP_TEST_MATCH_OPTIONS", "多开测试不能和后台测试、热重载一起用。");
     const bool silent = artifact.hiddenDesktop || plan.cloakedWindow;
+    plan.besideOthers = silent && plan.backgroundPlay && besideOthers;
     // 窗口方式只用于作者看着的测试；看不见的测试一律普通窗口、不限制鼠标、默认渲染。
     plan.display = silent ? MapTestDisplay{} : artifact.display;
     // 几个窗口要一起看：不铺满屏幕，也不把鼠标关在其中一个里。
@@ -429,6 +432,7 @@ Result<MapTestLaunchPlan> BuildMapTestLaunchPlan(const MapTestArtifact& artifact
             plan.arguments.insert(plan.arguments.end(), {L"--legacy-plugin", sha + L"|" + id + L"|" + file.path.wstring()});
         }
         if (plan.backgroundPlay) plan.arguments.insert(plan.arguments.end(), {L"--background-play", L"enabled"});
+        if (plan.besideOthers) plan.arguments.insert(plan.arguments.end(), {L"--beside-others", L"enabled"});
         if (plan.cloakedWindow) plan.arguments.insert(plan.arguments.end(), {L"--window-cloak", L"enabled"});
         // 看不见的后台测试不出声。经典 1.27a 不认 -nosound（会连带丢掉 -loadfile），
         // 静音只能经启动器在游戏进程内完成；直接启动的不可见桌面测试无法静音。

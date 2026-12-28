@@ -125,6 +125,15 @@ void InstallBackgroundPlay(HMODULE game) {
     if (!GameTest::InstallBackgroundPlay(game, *pause, error)) Fail("background-play-install", ERROR_INVALID_DATA);
     InterlockedExchange(&evidence->backgroundPlayInstalled, 1);
 }
+// 看不见的测试和别的魔兽并排开：作者自己的那个照常玩，设置和录像都不碰。编辑器启动前看过位置找得到，这里找不到就结束这次测试。
+void InstallBesideOthers(HMODULE game) {
+    const MappedGame mapped(game);
+    const auto found = War3Map::Runtime::FindGameLayout(mapped.image, mapped.base);
+    if (!found.layout) Fail("beside-others-game-identity", ERROR_BAD_EXE_FORMAT);
+    std::string error;
+    if (!GameTest::InstallBesideOthers(game, *found.layout, error)) Fail("beside-others-install", ERROR_INVALID_DATA);
+    InterlockedExchange(&evidence->besideOthersInstalled, 1);
+}
 // 窗口隐身要在游戏建窗口之前装好；装不上就结束这次测试，不让窗口露在用户桌面上。
 void InstallCloakedWindow() {
     std::string error;
@@ -259,6 +268,7 @@ void ObserveModule(HMODULE loaded, bool requestedGame) {
         if (evidence->cloakWindow) InstallCloakedWindow();
         if (evidence->muteSound) InstallMutedSound();
         if (evidence->backgroundPlay) InstallBackgroundPlay(loaded);
+        if (evidence->besideOthers) InstallBesideOthers(loaded);
         if (evidence->gameWindowMode == 1 || evidence->cursorLock) InstallWindowMode();
         if (evidence->matchWindow) InstallMatchWindow(loaded);
         if (evidence->runtimeMode == RuntimeMode::ExternalYdwe) {

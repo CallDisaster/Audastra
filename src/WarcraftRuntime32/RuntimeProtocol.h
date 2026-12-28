@@ -9,7 +9,7 @@
 
 namespace Audastra::Runtime32 {
 inline constexpr std::uint32_t kMagic = 0x41555254;
-inline constexpr std::uint32_t kVersion = 15;
+inline constexpr std::uint32_t kVersion = 16;
 inline constexpr DWORD kRuntimeFailure = 0xA001;
 inline constexpr std::size_t kPathCapacity = 4096;
 inline constexpr std::size_t kLuaProbePayloadCapacity = 512 * 1024;
@@ -99,6 +99,9 @@ struct SharedEvidence {
     // 测试会话要求游戏失焦后照常运行；bootstrap 核对 1.27a 后安装钩子并置 Installed。
     LONG backgroundPlay = 0;
     LONG backgroundPlayInstalled = 0;
+    // 和别的魔兽并排开：不占“已经开着一个”的位置，设置不写回注册表，录像不落盘。
+    LONG besideOthers = 0;
+    LONG besideOthersInstalled = 0;
     // 测试窗口隐身：留在用户桌面上照常绘制，但看不见、不进任务栏、不激活。
     LONG cloakWindow = 0;
     LONG cloakWindowInstalled = 0;

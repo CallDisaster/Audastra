@@ -3,6 +3,7 @@
 #include "War3MapCore/IO/SharedFile.h"
 #include "War3MapCore/Services/MapTestWorkspace.h"
 #include "War3MapCore/VerifiedFile.h"
+#include "../support/GameFile.h"
 #include "Game127File.h"
 #include "VersionedGameFile.h"
 
@@ -126,6 +127,16 @@ void CopyAndPlanKeepSource() {
     Require(cloaked.Succeeded() && cloaked.value->backgroundPlay && cloaked.value->cloakedWindow && !cloaked.value->hiddenDesktop
         && std::ranges::count(cloaked.value->arguments, L"--window-cloak") == 1 && std::ranges::count(cloaked.value->arguments, L"--background-play") == 1,
         "other game versions run unseen as well");
+    // 要接的几处都找得到时，看不见的测试和作者自己开着的魔兽并排开；看得见的测试照旧一次开一个。
+    Require(!cloaked.value->besideOthers && std::ranges::count(cloaked.value->arguments, L"--beside-others") == 0, "without the other places only one game runs");
+    auto whole = GameFile::GameWithPause(); whole.SetVersion(26, 0, 6401);
+    Write(f.game / "Game.dll", whole.Text());
+    const auto beside = BuildMapTestLaunchPlan(hidden);
+    Require(beside.Succeeded() && beside.value->cloakedWindow && beside.value->besideOthers && std::ranges::count(beside.value->arguments, L"--beside-others") == 1,
+        "an unseen test runs beside the author's own game");
+    hidden.cloakedWindow = hidden.hiddenDesktop = false;
+    const auto watched = BuildMapTestLaunchPlan(hidden);
+    Require(watched.Succeeded() && watched.value->backgroundPlay && !watched.value->besideOthers, "a test the author watches is the only game");
     Write(f.game / "Game.dll");
     const auto secondArtifact = PrepareMapTest(f.Request("prepared-second")); Require(secondArtifact.Succeeded(), "prepare second independent task");
     const auto second = BuildMapTestLaunchPlan(*secondArtifact.value);
@@ -212,6 +223,9 @@ void MatchWindowsJoinThePlan() {
     const auto other = CheckMatchGame(f.game / "Game.dll");
     Require(Code(other, "MAP_TEST_MATCH_GAME") && other.diagnostics.back().message.find("1.22 到 1.27") != std::string::npos
         && other.diagnostics.back().message.find("设置里选的是 ") != std::string::npos, "another version is named in the message");
+    auto whole = GameFile::Game(); whole.SetVersion(24, 4, 6387);
+    Write(f.game / "Game.dll", whole.Text());
+    Require(CheckMatchGame(f.game / "Game.dll").Succeeded(), "a game with every place can be opened several times");
 #endif
     MapTestLaunchPlan plan;
     plan.arguments = {L"--runtime-mode", L"bare"};

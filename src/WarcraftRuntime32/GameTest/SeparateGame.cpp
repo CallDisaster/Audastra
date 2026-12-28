@@ -86,6 +86,11 @@ HMODULE WINAPI LoadSystemGraphics(LPCSTR name) {
     return originalLoad(name);
 }
 
+bool CannotReplace(std::string& error) {
+    error = "换不了 Game.dll 导入的函数：" + std::to_string(GetLastError());
+    return false;
+}
+
 void Rename(std::uint32_t pointer, const char* text) { *reinterpret_cast<const char**>(gameBase + pointer) = text; }
 
 // 联网的函数从哪个库导入，1.27 和以前的不一样，编号相同。
@@ -96,29 +101,31 @@ template<class Function> bool ReplaceSocketImport(HMODULE game, WORD ordinal, Fu
 
 } // namespace
 
-bool InstallSeparateGame(HMODULE game, const War3Map::Runtime::GameLayout& layout, const SeparateGameOptions& options, std::string& error) {
+bool InstallBesideOthers(HMODULE game, const War3Map::Runtime::GameLayout& layout, std::string& error) {
     if (installed.exchange(true)) { error = "这个测试窗口已经和别的分开。"; return false; }
-    settings = options;
     gameBase = reinterpret_cast<std::uintptr_t>(game);
-    sizeLimits = layout.sizeLimits;
     SaveDataFunction data = nullptr;
     SaveFunction text = nullptr, number = nullptr;
     if (!ReplaceImport(game, "KERNEL32.dll", "CreateEventA", &OwnEvent, originalCreateEvent)
-        || !ShortenIdleSleep(game, 20)
-        || !ReplaceImport(game, "Storm.dll", MAKEINTRESOURCEA(422), &LoadText, originalLoadText)
-        || !ReplaceImport(game, "Storm.dll", MAKEINTRESOURCEA(423), &LoadValue, originalLoadValue)
         || !ReplaceImport(game, "Storm.dll", MAKEINTRESOURCEA(424), &KeepData, data)
         || !ReplaceImport(game, "Storm.dll", MAKEINTRESOURCEA(425), &Keep, text)
-        || !ReplaceImport(game, "Storm.dll", MAKEINTRESOURCEA(426), &Keep, number)
-        || !ReplaceSocketImport(game, 2, &BindLoopback, originalBind)
-        || !ReplaceSocketImport(game, 20, &KeepQuiet, originalSendTo)
-        || (options.systemGraphics && !ReplaceImport(game, "KERNEL32.dll", "LoadLibraryA", &LoadSystemGraphics, originalLoad))) {
-        error = "换不了 Game.dll 导入的函数：" + std::to_string(GetLastError());
-        return false;
-    }
+        || !ReplaceImport(game, "Storm.dll", MAKEINTRESOURCEA(426), &Keep, number)) return CannotReplace(error);
     // 第二个名字指向一个不存在的文件：一局结束时游戏删它、再把空设备改名成它，两步都落空。
     Rename(layout.replayDraft, "NUL");
     Rename(layout.replayFinal, "Replay\\AudastraTest.tmp");
+    return true;
+}
+
+bool InstallSeparateGame(HMODULE game, const War3Map::Runtime::GameLayout& layout, const SeparateGameOptions& options, std::string& error) {
+    settings = options;
+    sizeLimits = layout.sizeLimits;
+    if (!InstallBesideOthers(game, layout, error)) return false;
+    if (!ShortenIdleSleep(game, 20)
+        || !ReplaceImport(game, "Storm.dll", MAKEINTRESOURCEA(422), &LoadText, originalLoadText)
+        || !ReplaceImport(game, "Storm.dll", MAKEINTRESOURCEA(423), &LoadValue, originalLoadValue)
+        || !ReplaceSocketImport(game, 2, &BindLoopback, originalBind)
+        || !ReplaceSocketImport(game, 20, &KeepQuiet, originalSendTo)
+        || (options.systemGraphics && !ReplaceImport(game, "KERNEL32.dll", "LoadLibraryA", &LoadSystemGraphics, originalLoad))) return CannotReplace(error);
     return true;
 }
 

@@ -180,6 +180,8 @@ struct MapTestLaunchPlan {
     bool backgroundPlay = false;
     // 启动器在游戏建窗口前挂上窗口隐身；这时不再建不可见桌面。
     bool cloakedWindow = false;
+    // 看不见的测试和别的魔兽并排开：不占“只能开一个”的位置，不写设置和录像。Game.dll 里要接的几处找得到才有。
+    bool besideOthers = false;
     // 几个窗口打一局；窗口的参数由 AddMapTestMatchWindows 补进 arguments，之后 matchWindows 是窗口个数。
     bool match = false;
     std::size_t matchWindows = 0;

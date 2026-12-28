@@ -310,12 +310,12 @@ void Case(const std::filesystem::path& base, const std::filesystem::path& launch
     CleanupOwned(base, work, ownedFiles, layout);
     std::cout << "PASS " << name << " (receipt in owned task directory)\n";
 }
-// 裸模式：不加载扩展运行库，只装测试钩子。原创 Game.dll 不是 1.27a，后台运行钩子必须拒绝安装；
+// 裸模式：不加载扩展运行库，只装测试钩子。原创 Game.dll 里没有要接的地方，后台运行和“和别的魔兽并排开”都必须拒绝安装；
 // 窗口隐身与游戏版本无关，原创游戏建的顶层窗口必须被隐身、不进任务栏、不激活。
 // 静音同样与版本无关：要求静音时 Miles 替身打开声卡必须失败，没要求时必须照常成功。
 // Display：作者看着的测试的显示设置（无边框窗口化 + OpenGL + 限制鼠标），不带静音。
 // MatchWindows：多开三个窗口，每个窗口一个启动器、一份回执；原创 Game.dll 不是 1.27a，三个都必须拒绝。
-enum class BareHook { None, BackgroundPlay, WindowCloak, Display, MatchWindows };
+enum class BareHook { None, BackgroundPlay, BesideOthers, WindowCloak, Display, MatchWindows };
 std::wstring MatchWindowArgument(std::string name) {
     War3Map::Runtime::MatchWindow window;
     window.name = std::move(name);
@@ -452,6 +452,7 @@ void BareCase(const std::filesystem::path& base, const std::filesystem::path& la
     auto command = prefix;
     if (muted) command += L" --game-nosound enabled";
     if (hook == BareHook::BackgroundPlay) command += L" --background-play enabled";
+    if (hook == BareHook::BesideOthers) command += L" --beside-others enabled";
     if (hook == BareHook::WindowCloak) command += L" --window-cloak enabled";
     if (hook == BareHook::Display) command += L" --game-window borderless --game-renderer opengl --cursor-lock enabled";
     if (hook == BareHook::MatchWindows) command += MatchWindowArgument("one") + MatchWindowArgument("two") + MatchWindowArgument("three");
@@ -485,14 +486,14 @@ void BareCase(const std::filesystem::path& base, const std::filesystem::path& la
         Require(text.find("\"gameWindow\":\"windowed\",\"gameRenderer\":\"game-default\",\"borderlessWindowInstalled\":false") != std::string::npos
             && text.find("\"cursorLock\":false,\"cursorLockInstalled\":false") != std::string::npos,
             "display takeover stays off unless requested");
-    if (hook != BareHook::BackgroundPlay) {
+    if (hook != BareHook::BackgroundPlay && hook != BareHook::BesideOthers) {
         Require(exit == 0, "bare launcher exit (the fake game checked the sound driver state itself)");
         Require(text.find(muted ? "\"gameNoSound\":true,\"gameNoSoundInstalled\":true" : "\"gameNoSound\":false,\"gameNoSoundInstalled\":false")
             != std::string::npos, "mute is installed exactly when requested");
         Require(text.find("\"runtimeInitialized\":true") != std::string::npos && text.find("\"gameObserved\":true") != std::string::npos,
             "bare mode still observes Game.dll before reporting ready");
-        Require(text.find("\"backgroundPlay\":false") != std::string::npos && text.find("\"backgroundPlayInstalled\":false") != std::string::npos,
-            "background play stays off unless requested");
+        Require(text.find("\"backgroundPlay\":false,\"backgroundPlayInstalled\":false,\"besideOthers\":false,\"besideOthersInstalled\":false") != std::string::npos,
+            "background play and running beside other games stay off unless requested");
         if (hook == BareHook::WindowCloak)
             Require(text.find("\"windowCloak\":true") != std::string::npos && text.find("\"windowCloakInstalled\":true") != std::string::npos
                 && text.find("\"cloakedWindows\":1") != std::string::npos, "the game's top-level window was cloaked before it showed");
@@ -500,10 +501,11 @@ void BareCase(const std::filesystem::path& base, const std::filesystem::path& la
             Require(text.find("\"windowCloak\":false") != std::string::npos && text.find("\"cloakedWindows\":0") != std::string::npos,
                 "window cloak stays off unless requested");
     } else {
-        Require(exit != 0, "background play on a non-1.27a Game.dll must fail");
-        Require(text.find("background-play-game-identity") != std::string::npos, "identity mismatch is reported at its own stage");
-        Require(text.find("\"backgroundPlay\":true") != std::string::npos && text.find("\"backgroundPlayInstalled\":false") != std::string::npos,
-            "no false background play success");
+        const bool beside = hook == BareHook::BesideOthers;
+        Require(exit != 0, "a hook which needs places of the original Game.dll must fail");
+        Require(text.find(beside ? "beside-others-game-identity" : "background-play-game-identity") != std::string::npos, "identity mismatch is reported at its own stage");
+        Require(text.find(beside ? "\"besideOthers\":true,\"besideOthersInstalled\":false" : "\"backgroundPlay\":true,\"backgroundPlayInstalled\":false") != std::string::npos,
+            "no false success");
         Require(text.find("\"runtimeInitialized\":false") != std::string::npos, "failed hook keeps the runtime unconfirmed");
     }
     CleanupOwned(base, work, ownedFiles, RuntimeLayout::Flat);
@@ -710,6 +712,7 @@ int wmain(int argc, wchar_t** argv) {
         Case(base, launcher, bootstrap, war3, game, runtime, "plugin-config-escaping-module", false, false, false, false, L"escape", false, RuntimeLayout::PluginConfig);
         BareCase(base, launcher, bootstrap, war3, game, "bare-mode", BareHook::None);
         BareCase(base, launcher, bootstrap, war3, game, "bare-background-play-identity", BareHook::BackgroundPlay);
+        BareCase(base, launcher, bootstrap, war3, game, "bare-beside-others-identity", BareHook::BesideOthers);
         BareCase(base, launcher, bootstrap, war3, game, "bare-window-cloak", BareHook::WindowCloak);
         BareCase(base, launcher, bootstrap, war3, game, "bare-display", BareHook::Display);
         BareCase(base, launcher, bootstrap, war3, game, "bare-match-windows", BareHook::MatchWindows);

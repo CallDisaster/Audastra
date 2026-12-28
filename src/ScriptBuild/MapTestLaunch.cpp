@@ -91,7 +91,7 @@ struct MapTestLaunchLease::Impl {
         return (name.empty() ? std::string("进程") : name) + "（" + std::to_string(id) + "）";
     }
     // 魔兽一启动就看有没有这个事件，有就弹“Warcraft III was unable to initialize.”退出，各个版本都一样。
-    // 已经开着一个时是给作者看的原因，没有时为空。多开测试的窗口各用各的名字，不受它限制。
+    // 已经开着一个时是给作者看的原因，没有时为空。多开测试和看不见的测试各用各的名字，不受它限制。
     static std::string OtherWarcraft() {
         const auto running = OpenEventA(SYNCHRONIZE, FALSE, "Warcraft III Game Application");
         if (!running && GetLastError() != ERROR_ACCESS_DENIED) return {};
@@ -104,7 +104,8 @@ struct MapTestLaunchLease::Impl {
     // 本次启动以后写下的才算；文件时间和 FILETIME 用同一个起点和刻度。
     std::optional<GameCrashReport> Crash() const {
         const auto started = static_cast<std::int64_t>((static_cast<std::uint64_t>(launcherCreated.dwHighDateTime) << 32) | launcherCreated.dwLowDateTime);
-        return FindGameCrashReport(gameImage.parent_path(), std::filesystem::file_time_type(std::filesystem::file_time_type::duration(started)));
+        const auto folder = gameImage.parent_path();
+        return FindGameCrashReport(folder, std::filesystem::file_time_type(std::filesystem::file_time_type::duration(started)), gameMapCopy.lexically_relative(folder));
     }
     static bool ImageMatches(HANDLE handle, const std::filesystem::path& expected) noexcept {
         std::array<wchar_t, 32768> text{}; DWORD length = static_cast<DWORD>(text.size());
@@ -547,11 +548,8 @@ Result<std::filesystem::path> MapTestLaunchLease::RequestGameScreenshot(std::uin
     };
 #ifdef _WIN32
     if (!impl_) return fail("MAP_TEST_SCREENSHOT_ENDED", "测试启动记录无效。");
-    if (impl_->cloaked) return detail::RequestGameKeyScreenshot(impl_->gameImage.parent_path(), timeoutMs, [this] {
-        const auto sent = SendTestInput({MapTestInputKind::Key, 0, 0, {VK_SNAPSHOT}});
-        return sent.Succeeded() ? Result<std::uint32_t>::Success(sent.value->processId)
-            : Result<std::uint32_t>{std::nullopt, sent.diagnostics};
-    });
+    if (impl_->cloaked) return detail::RequestGameKeyScreenshot(impl_->gameImage.parent_path(), timeoutMs,
+        [this] { return SendTestInput({MapTestInputKind::Key, 0, 0, {VK_SNAPSHOT}}); });
     HANDLE process = nullptr;
     {
         std::lock_guard stateLock(impl_->lifecycle);
@@ -734,7 +732,7 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
     const auto digest = Sha256Text(destinationIdentity);
     if (!digest.Succeeded()) { Result<MapTestLaunchReceipt> result; result.diagnostics = digest.diagnostics; return result; }
     std::wstring suffix(digest.value->begin(), digest.value->end());
-    // 同一游戏安装共用命名Job。已捕获进程各持有Job句柄，宿主关闭不杀它们；
+    // 同一游戏安装共用命名Job；和别的魔兽并排开的测试另用一个，作者的测试和它互不相挡。已捕获进程各持有Job句柄，宿主关闭不杀它们；
     // 编辑器退出后不能声称继续观察新后代或证明未知树的终态。
     HANDLE startMutex = CreateMutexW(nullptr, FALSE, (L"Local\\ForgeMapTestStart_" + suffix).c_str());
     if (!startMutex) return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_LAUNCH_MUTEX", "无法建立测试启动互斥，测试尚未启动。");
@@ -746,7 +744,7 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
     state->gameImage = (plan.workingDirectory / L"war3.exe").lexically_normal().make_preferred();
     state->preparedMap = plan.testMap; state->gameMapCopy = plan.gameMapCopy;
     for (int waited = 0;; ++waited) {
-        state->job = CreateJobObjectW(nullptr, (L"Local\\ForgeMapTestGame_" + suffix).c_str());
+        state->job = CreateJobObjectW(nullptr, (L"Local\\ForgeMapTestGame_" + suffix + (plan.besideOthers ? L"_unseen" : L"")).c_str());
         if (!state->job) return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_LAUNCH_JOB", "无法建立游戏测试生命周期Job。");
         if (GetLastError() != ERROR_ALREADY_EXISTS) break;
         // 这个游戏目录里还有一局。游戏都已经关了时，是开它的那个编辑器还在收尾，等它一下。
@@ -757,7 +755,7 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
         CloseHandle(state->job); state->job = nullptr;
         Sleep(100);
     }
-    if (auto why = plan.match ? std::string() : MapTestLaunchLease::Impl::OtherWarcraft(); !why.empty())
+    if (auto why = plan.match || plan.besideOthers ? std::string() : MapTestLaunchLease::Impl::OtherWarcraft(); !why.empty())
         return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_GAME_RUNNING", std::move(why));
     // 持有所选安装的原目录身份。只在Maps/Audastra下创建本轮短路径副本。
     const auto relative = plan.gameMapCopy.parent_path().lexically_relative(plan.workingDirectory);

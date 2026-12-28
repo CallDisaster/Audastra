@@ -5,8 +5,10 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <sstream>
 #include <system_error>
+#include <utility>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -65,6 +67,8 @@ std::optional<GameCrashReport> ParseGameCrashReport(std::string_view text) {
         const auto end = text.find('\n');
         const auto line = Visible(text.substr(0, end));
         text = end == std::string_view::npos ? std::string_view() : text.substr(end + 1);
+        if (constexpr std::string_view played = "Played "; part != Part::Header && report.map.empty() && line.starts_with(played))
+            report.map = line.substr(played.size());
         if (part == Part::Header) {
             if (line.find("encountered a critical error") != std::string::npos) part = Part::Reasons;
         } else if (part == Part::Reasons) {
@@ -85,7 +89,7 @@ std::optional<GameCrashReport> ParseGameCrashReport(std::string_view text) {
 }
 
 std::optional<GameCrashReport> FindGameCrashReport(const std::filesystem::path& gameDirectory,
-    std::filesystem::file_time_type since) {
+    std::filesystem::file_time_type since, const std::filesystem::path& map) {
     std::vector<std::filesystem::path> folders{gameDirectory / "Errors"};
 #ifdef _WIN32
     // 游戏装在 Program Files 里、没有写权限时，Windows 把它写的文件转存到这里。
@@ -93,23 +97,27 @@ std::optional<GameCrashReport> FindGameCrashReport(const std::filesystem::path& 
     if (const auto length = GetEnvironmentVariableW(L"LOCALAPPDATA", local.data(), static_cast<DWORD>(local.size())); length && length < local.size())
         folders.push_back(std::filesystem::path(local.data()) / "VirtualStore" / gameDirectory.relative_path() / "Errors");
 #endif
-    std::filesystem::path newest;
+    std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> written;
     for (const auto& folder : folders) {
         std::error_code error;
         for (std::filesystem::directory_iterator entry(folder, error), end; !error && entry != end; entry.increment(error)) {
             if (!Text::LowerAscii(IO::PathUtf8(entry->path().filename())).ends_with("crash.txt")) continue;
             std::error_code unreadable;
-            const auto written = entry->last_write_time(unreadable);
-            if (unreadable || written < since) continue;
-            newest = entry->path(); since = written;
+            const auto at = entry->last_write_time(unreadable);
+            if (!unreadable && at >= since) written.emplace_back(at, entry->path());
         }
     }
-    if (newest.empty()) return std::nullopt;
-    const auto bytes = IO::ReadFileBytes(newest, kMaximumBytes);
-    if (!bytes.Succeeded() || !bytes.value) return std::nullopt;
-    auto report = ParseGameCrashReport({reinterpret_cast<const char*>(bytes.value->data()), bytes.value->size()});
-    if (report) report->file = std::move(newest);
-    return report;
+    std::ranges::sort(written, std::greater{});
+    const auto ours = Text::LowerAscii(IO::PathUtf8(std::filesystem::path(map).make_preferred()));
+    for (auto& [at, file] : written) {
+        const auto bytes = IO::ReadFileBytes(file, kMaximumBytes);
+        if (!bytes.Succeeded() || !bytes.value) continue;
+        auto report = ParseGameCrashReport({reinterpret_cast<const char*>(bytes.value->data()), bytes.value->size()});
+        if (!report || (!report->map.empty() && !Text::LowerAscii(report->map).ends_with(ours))) continue;
+        report->file = std::move(file);
+        return report;
+    }
+    return std::nullopt;
 }
 
 std::string GameCrashReport::Summary() const {
