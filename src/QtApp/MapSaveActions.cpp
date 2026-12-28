@@ -46,18 +46,21 @@ using War3Map::QtProject::MapSaveJob;
 
 namespace {
 using AppDetail::DiagnosticLines;
-QMessageBox* SaveNotice(QMainWindow& window, bool interactive, bool success, const QString& summary, const QStringList& details,
+// 有了新的结果，还开着的上一个报错就关掉；这不等于作者确认了它。
+void CloseSaveNotice(QMainWindow& window) {
+    auto* previous = window.findChild<QMessageBox*>(QStringLiteral("mapSaveResult"));
+    if (!previous) return;
+    previous->setProperty(War3Map::QtFeedback::ErrorDialogUploadFilter::kOptOutProperty, true);
+    previous->close();
+}
+// 没存成时弹窗说明原因。存好了不弹窗，只在右下角说一声（见 RunMapSave 末尾）。
+QMessageBox* SaveNotice(QMainWindow& window, bool interactive, const QString& summary, const QStringList& details,
     const QStringList& warnings = {}) {
     window.statusBar()->showMessage(summary); // 保留结果，不能一秒后悄然消失。
     if (!interactive) return nullptr;
-    if (auto* previous = window.findChild<QMessageBox*>(QStringLiteral("mapSaveResult"))) {
-        // 换成新的结果，不等于作者确认了上一个报错。
-        previous->setProperty(War3Map::QtFeedback::ErrorDialogUploadFilter::kOptOutProperty, true);
-        previous->close();
-    }
+    CloseSaveNotice(window);
     const auto text = AppDetail::FitNotice(summary, details, warnings);
-    auto* result = new QMessageBox(success ? QMessageBox::Information : QMessageBox::Warning,
-        QObject::tr("地图保存结果"), text.title, QMessageBox::Ok, &window);
+    auto* result = new QMessageBox(QMessageBox::Warning, QObject::tr("地图保存结果"), text.title, QMessageBox::Ok, &window);
     result->setObjectName(QStringLiteral("mapSaveResult"));
     result->setAttribute(Qt::WA_DeleteOnClose);
     result->setTextFormat(Qt::PlainText);
@@ -159,7 +162,7 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
         bool upgrade = false;
         for (int row = firstDiagnostic; row < project_->diagnosticsModel_->rowCount(); ++row)
             upgrade = upgrade || project_->diagnosticsModel_->index(row, 2).data().toString() == QLatin1String("RUNTIME_UPGRADE_REQUIRED");
-        auto* notice = SaveNotice(*this, notify || (background && upgrade), false, failureSummary, details, warnings);
+        auto* notice = SaveNotice(*this, notify || (background && upgrade), failureSummary, details, warnings);
         if (notice && upgrade) ConfigureRuntimeUpgradeNotice(notice, [=, this] {
             if (testSnapshot) {
                 if (RunMapSave(project_->sourceArchivePath_, true, true)) TestMap();
@@ -445,10 +448,13 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
     savedNotice.dismiss();
     NoteMapSaved(saved->target, eventKind, true);
     const QString name = QString::fromStdWString(saved->target.wstring());
+    const bool scriptBehind = !saved->scriptPreserved && !saved->scriptRebuilt && saved->savedTriggerChanges;
     const QString script = saved->scriptPreserved ? tr("改动不影响脚本，沿用原地图脚本")
         : saved->scriptRebuilt ? tr("脚本已重建并通过语法检查")
-        : saved->savedTriggerChanges ? tr("脚本未重建（工具链未就绪，详见诊断）") : tr("脚本未变");
-    QStringList details{tr("文件：%1").arg(name), tr("已写入：%1").arg(ChangedMembers(*job)), script};
+        : scriptBehind ? tr("脚本未重建（工具链未就绪，详见诊断）") : tr("脚本未变");
+    const auto written = tr("已写入：%1").arg(ChangedMembers(*job));
+    QStringList details{tr("文件：%1").arg(name), written, script}, notes; // notes：存好了，但作者要留意
+    if (scriptBehind) notes << script;
     if (job->minimapSave && job->terrainReadbackStatus && job->terrainReadbackStatus->Succeeded()) {
         const auto actualRange = job->minimapSave->Manifest().rangePolicy;
         details << (job->minimapSave->ClassicManifest()
@@ -458,9 +464,10 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
             : tr("已补建源图缺失的地形小地图；阴影和标记没有重建，仍需原版编辑器或游戏验证。"));
     }
     if (!job->modelGameLimitWarnings.empty())
-        details << tr("%1 个模型的几何体超出游戏上限，游戏里这些几何体可能不显示，详见问题列表。")
+        notes << tr("%1 个模型的几何体超出游戏上限，游戏里这些几何体可能不显示，详见问题列表。")
             .arg(static_cast<qulonglong>(job->modelGameLimitWarnings.size()));
-    if (job->strongSignatureDropped) details << tr("原地图带官方签名，签名只对未改动的原图有效，保存的地图不再带签名。");
+    if (job->strongSignatureDropped) notes << tr("原地图带官方签名，签名只对未改动的原图有效，保存的地图不再带签名。");
+    for (const auto& note : std::as_const(notes)) if (!details.contains(note)) details << note;
     if (!saved->backup.empty()) details << (job->inPlaceOptions.keepBackups == 0
         ? tr("原文件备份：%1（不限保留数量）").arg(QString::fromStdWString(saved->backup.wstring()))
         : tr("原文件备份：%1（每张源图保留最近 %2 份）").arg(QString::fromStdWString(saved->backup.wstring()))
@@ -468,7 +475,19 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
     const auto summary = (saved->inPlace ? tr("地图已保存 · %1 秒") : tr("地图已另存为 · %1 秒")).arg(saved->seconds, 0, 'f', 1);
     project_->AddDiagnostic(tr("信息"), tr("地图"), QStringLiteral("MAP_SAVE_COMPLETED"), details.join(QLatin1Char('\n')));
     runLog.Succeeded("；" + details.join(QStringLiteral("；")).toStdString());
-    SaveNotice(*this, notify, true, summary, details);
+    statusBar()->showMessage(summary);
+    if (notify) {
+        // 每存一次都要关一个窗口太打断人：右下角说一声，过一会儿自己消失。全文在错误列表的消息里。
+        CloseSaveNotice(*this);
+        War3Map::Plugins::NotificationPost post;
+        post.source = "save";
+        post.key = "save.done";
+        post.level = notes.isEmpty() ? War3Map::Plugins::NotificationLevel::Info : War3Map::Plugins::NotificationLevel::Warning;
+        post.title = summary.toStdString();
+        post.text = (QStringList(written) + notes).join(QLatin1Char('\n')).toStdString();
+        if (!notes.isEmpty()) post.actions = {{"view.diagnostics", tr("查看错误列表").toStdString()}};
+        PostNotification(post);
+    }
     if ((luaReloadController_ || luaFileReload_) && luaAutoReloadAction_ && luaAutoReloadAction_->isChecked())
         QTimer::singleShot(0, this, [this] { (void)LuaTestReload(true); });
     return true;
@@ -508,11 +527,11 @@ bool MainWindow::SaveOpenMap() {
     if (project_->archiveSession_ == nullptr) {
         // 从展开目录打开时没有地图归档，Ctrl+S 保存工程。
         if (!project_->projectRoot_.empty()) { SaveEditorProject(); return EditsSaved(); }
-        SaveNotice(*this, true, false, tr("没有可保存的地图"), {tr("请先打开地图，或使用另存为指定输出路径。")});
+        SaveNotice(*this, true, tr("没有可保存的地图"), {tr("请先打开地图，或使用另存为指定输出路径。")});
         return false;
     }
     if (project_->MapSourceIsRecoveryCopy()) {
-        SaveNotice(*this, true, false, tr("原地图已变化或找不到，不能直接写回"),
+        SaveNotice(*this, true, tr("原地图已变化或找不到，不能直接写回"),
             {tr("当前编辑来自恢复工程，打开的是临时副本。请在接下来的窗口中选择保存位置；当前编辑保持不变。")});
         return SaveOpenMapAs(War3Map::Services::TerrainMinimapSaveChoice::Automatic);
     }
@@ -521,7 +540,7 @@ bool MainWindow::SaveOpenMap() {
         return RunMapSave({}, true, true, false, false, War3Map::Services::TerrainMinimapSaveChoice::Automatic, false,
             War3Map::Services::MapRuntimeSavePurpose::Normal, MinimapRiskSave::Ask);
     if (!triggersModule_->CommitPendingEdits()) {
-        SaveNotice(*this, true, false, tr("代码草稿未能提交，地图未保存"), {tr("请查看触发器模块中的诊断；当前编辑仍然保留。")});
+        SaveNotice(*this, true, tr("代码草稿未能提交，地图未保存"), {tr("请查看触发器模块中的诊断；当前编辑仍然保留。")});
         return false;
     }
     project_->LuaFolderSource().Refresh();

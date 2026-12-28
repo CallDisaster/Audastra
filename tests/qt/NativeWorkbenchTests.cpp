@@ -6778,6 +6778,12 @@ void NativeWorkbenchTests::LuaMapTargetOnlyInPlaceSaveWritesCopyAndBacksUp() {
     qInfo().noquote() << "Lua in-place entering SaveMapInPlace";
     window.SaveMapInPlace(); // 真正Ctrl+S入口：自有Qt进度框、后台工作线程、自动备份和提交。
     qInfo().noquote() << "Lua in-place returned SaveMapInPlace";
+    // 存好了不弹窗，只在右下角说一声。
+    for (const auto* box : window.findChildren<QMessageBox*>(QStringLiteral("mapSaveResult"))) QVERIFY(!box->isVisible());
+    const auto told = std::ranges::find_if(window.notifications_.Live(), [](const auto& card) { return card.post.source == "save"; });
+    QVERIFY(told != window.notifications_.Live().end());
+    QVERIFY2(QString::fromStdString(told->post.title).startsWith(QStringLiteral("地图已保存")), told->post.title.c_str());
+    QVERIFY2(QString::fromStdString(told->post.text).startsWith(QStringLiteral("已写入：")), told->post.text.c_str());
     ReportMapSaveFixture(QStringLiteral("after-lua-in-place-save"), fixture.path());
     QVERIFY(!window.project_->savingMap_);
     QCOMPARE(window.project_->sourceArchivePath_, copy);
