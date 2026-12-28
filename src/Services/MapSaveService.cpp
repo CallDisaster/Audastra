@@ -264,7 +264,7 @@ void RebuildScript(MapSaveTask& task, const MapSaveService::Progress& progress) 
         for (const auto& member : task.archive->Members()) {
             if (MemberNameIs(member.name, name)) return Result<OriginalNativeView>::Success({true, member.data});
         }
-        if (task.archive->HasOpaqueMembers()) return Result<OriginalNativeView>::Failure(
+        if (task.archive->HasOpaqueMembers() && !task.archive->OpenedDirectoryLacks(name)) return Result<OriginalNativeView>::Failure(
             "MapSaveService", "SAVE_NATIVE_BASELINE_UNCAPTURED",
             "物编成员未列名且没有原始来源捕获，不能当作空祖先：" + std::string(name));
         return Result<OriginalNativeView>::Success({false, {}});

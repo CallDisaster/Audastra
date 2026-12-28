@@ -52,14 +52,10 @@ std::vector<std::byte> ReadAt(HANDLE handle, std::uint64_t at, std::size_t count
         && read == count, "raw comparison read failed");
     return bytes;
 }
-void VerifyAppend(const MpqArchive& before, const MpqArchive& after, HANDLE source, HANDLE target,
+// 没有换的文件可以往前挪，大小、标志和原始字节不能变。
+void VerifyCandidate(const MpqArchive& before, const MpqArchive& after, HANDLE source, HANDLE target,
     const std::vector<MpqStrictFileInfo>& inventory, const std::vector<MpqBuildFile>& edits) {
-    Check(before.ArchivePrefixSize() == after.ArchivePrefixSize(), "archive prefix moved");
-    const auto bh = before.HashTableEntries(), ah = after.HashTableEntries();
-    Check(bh.size() == ah.size(), "hash table size changed");
-    for (std::size_t i = 0; i < bh.size(); ++i) Check(bh[i].name1 == ah[i].name1 && bh[i].name2 == ah[i].name2
-        && bh[i].locale == ah[i].locale && bh[i].platform == ah[i].platform && bh[i].blockIndex == ah[i].blockIndex,
-        "hash table identity changed");
+    Check(before.VerifyOpaquePreservingPatch(after, edits));
     std::set<std::uint32_t> changed;
     for (const auto& edit : edits) {
         auto member = std::find_if(inventory.begin(), inventory.end(), [&](const auto& row) { return Key(row.name) == Key(edit.name); });
@@ -68,21 +64,18 @@ void VerifyAppend(const MpqArchive& before, const MpqArchive& after, HANDLE sour
     }
     const auto bb = before.BlockTableEntries(), ab = after.BlockTableEntries();
     Check(bb.size() == ab.size(), "block table size changed");
-    for (std::size_t i = 0; i < bb.size(); ++i) if (!changed.contains(static_cast<std::uint32_t>(i)))
-        Check(bb[i].filePos == ab[i].filePos && bb[i].fileSize == ab[i].fileSize
-            && bb[i].compressedSize == ab[i].compressedSize && bb[i].flags == ab[i].flags, "unchanged block metadata mismatch");
-    const auto originalSize = before.ArchivePrefixSize() + before.DeclaredArchiveSize();
-    Check(after.ArchivePrefixSize() + after.DeclaredArchiveSize() >= originalSize, "candidate truncated");
-    for (std::uint64_t offset = 0; offset < originalSize;) {
-        const auto count = static_cast<std::size_t>((std::min)(std::uint64_t{1 << 20}, originalSize - offset));
-        const auto a = ReadAt(source, offset, count), b = ReadAt(target, offset, count);
-        for (std::size_t i = 0; i < count; ++i) {
-            const auto at = offset + i, base = before.ArchivePrefixSize();
-            if ((at >= base + 8 && at < base + 12) || (at >= base + 0x14 && at < base + 0x18)) continue;
-            Check(a[i] == b[i], "non-header original archive bytes changed");
+    for (std::size_t i = 0; i < bb.size(); ++i) {
+        if (changed.contains(static_cast<std::uint32_t>(i)) || !(bb[i].flags & kFileExists)) continue;
+        Check(bb[i].fileSize == ab[i].fileSize && bb[i].compressedSize == ab[i].compressedSize && bb[i].flags == ab[i].flags,
+            "unchanged block metadata mismatch");
+        for (std::uint32_t offset = 0; offset < bb[i].compressedSize;) {
+            const auto count = (std::min)(std::uint32_t{1 << 20}, bb[i].compressedSize - offset);
+            Check(ReadAt(source, before.ArchivePrefixSize() + bb[i].filePos + offset, count)
+                == ReadAt(target, after.ArchivePrefixSize() + ab[i].filePos + offset, count), "unchanged file bytes differ");
+            offset += count;
         }
-        offset += count;
     }
+}
 }
 }
 
@@ -153,15 +146,15 @@ int wmain(int argc, wchar_t** argv) {
         }), "strict source contains dependent archive metadata; two-member experiment refuses to drop or stale it");
         Handle output{CreateFileW(targetPath.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr), true};
         Check(output.value != INVALID_HANDLE_VALUE, "exclusive target create failed");
-        // 整归档原字节保留，不按成员读取任何未改导入，即使它有公开名字也不读取原块。
-        Check(archive.WriteOpaquePreservingPatchToHandle(output.value, edits, true));
+        // 没有改的导入原字节照搬，不解码，即使它有公开名字。
+        Check(archive.WriteOpaquePreservingPatchToHandle(output.value, edits, {}, true));
         Check(FlushFileBuffers(output.value) != FALSE, "candidate flush failed");
         auto candidate = Take(MpqArchive::OpenReadOnlyHandle(output.value, targetPath, limits));
-        VerifyAppend(archive, candidate, source.value, output.value, inventory, edits);
+        VerifyCandidate(archive, candidate, source.value, output.value, inventory, edits);
         Check(Take(Sha256Handle(source.value)) == expected, "source changed during experiment");
         const auto resultSha = Take(Sha256Handle(output.value));
         Json result{{"source_sha256", expected}, {"script_sha256", scriptSha}, {"candidate_sha256", resultSha},
-            {"mode", "whole_archive_preserving_append"}, {"experiment_only", true}, {"ai_content_decoded", false},
+            {"mode", "whole_archive_preserving_patch"}, {"experiment_only", true}, {"ai_content_decoded", false},
             {"replacement_members", {"war3map.j", "audastra/runtime/package.json"}}, {"game_qualified", false}};
         // argv[6]是上层要求的明确实验标记，不被解释为文件或执行代码。
         result["marker"] = utf8(argv[6]);

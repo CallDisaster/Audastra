@@ -52,6 +52,7 @@
 #include "EditorPluginReliability.h"
 #include "../support/PluginPackageFixture.h"
 #include "../support/OwnGameFolder.h"
+#include "../support/PlacedArchive.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 #include "AgentWindow.h"
 #include "AgentConversationView.h"
@@ -741,6 +742,7 @@ private slots:
     void ImportsRegisterNativeImportTable();
     void AssetEditsSaveMovesDeletesAndDisabledIcons();
     void SameNamedButtonIconsShareOneDisabledIcon();
+    void DisabledIconsOfMapsWithUnnamedFiles();
     void BuildCheckDoesNotSaveOrClearEdits();
     void TriggerProjectEmbedsDefinitionsAndRefusesUnbuiltScript();
     void LuaMapTargetSavesGuiTriggersAndRebindsCandidate();
@@ -1394,7 +1396,7 @@ void NativeWorkbenchTests::MapsThatCannotBeSavedSaySoWhenOpened() {
 
     QVERIFY(window.OpenMapArchivePath(partly));
     QCOMPARE(window.project_->archiveSession_->OpaqueMemberCount(), std::size_t{1});
-    QCOMPARE(rows(QStringLiteral("有 1 个文件认不出名字")), QStringList{QStringLiteral("警告")});
+    QCOMPARE(rows(QStringLiteral("有 1 个文件认不出名字")), QStringList{QStringLiteral("信息")});
     QVERIFY(rows(QStringLiteral("这张图只能看")).isEmpty());
 }
 
@@ -6355,6 +6357,66 @@ void NativeWorkbenchTests::SameNamedButtonIconsShareOneDisabledIcon() {
             ++disabledEntries;
     QCOMPARE(disabledEntries, 1);
     QVERIFY(project.MissingDisabledIcons().isEmpty());
+}
+
+// 有文件认不出名字的图：暂停图标能加就补，加不进去只提醒，不让保存失败；图里已经有、只是清单没写的不重做。
+void NativeWorkbenchTests::DisabledIconsOfMapsWithUnnamedFiles() {
+    QTemporaryDir fixture;
+    QVERIFY(fixture.isValid());
+    War3Map::Image::DecodedImage picture{4, 4, std::vector<std::byte>(64, std::byte{200})};
+    const auto blp = War3Map::Image::EncodeBlpPaletted(picture);
+    QVERIFY(blp.Succeeded());
+    const std::string icon = "ReplaceableTextures\\CommandButtons\\BTNHero.blp", disabled = "ReplaceableTextures\\CommandButtonsDisabled\\DISBTNHero.blp";
+    std::vector<std::byte> imports{std::byte{1}, {}, {}, {}, std::byte{1}, {}, {}, {}, std::byte{13}};
+    for (const char letter : icon) imports.push_back(static_cast<std::byte>(letter));
+    imports.push_back({});
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    // 打开、保存一张图，返回存出来的文件和“没有补”的提醒条数。hashSlots：文件表有几格；extra：图里有、清单没写的。
+    const auto save = [&](const QString& name, std::uint32_t hashSlots, const std::vector<PlacedArchive::Placed>& extra, bool importsListed) {
+        std::vector<PlacedArchive::Placed> order{{"war3map.w3u", MinimalUnitData(420)}, {"war3map.imp", imports}, {icon, *blp.value}};
+        order.insert(order.end(), extra.begin(), extra.end());
+        order.push_back({"(listfile)", Bytes("war3map.w3u\r\n" + icon + "\r\n" + (importsListed ? "war3map.imp\r\n" : ""))});
+        order.push_back({"#hash"}); order.push_back({"#blocks"});
+        const auto source = PlacedArchive::PlaceArchive(NativePath(fixture.filePath(name)), order, hashSlots);
+        const auto saved = NativePath(fixture.filePath(QStringLiteral("saved-") + name));
+        if (!window.OpenMapArchivePath(source) || window.project_->MissingDisabledIcons() != QStringList{QString::fromStdString(icon)}
+            || !window.SaveMapArchiveToPath(saved)) return std::pair{std::filesystem::path{}, -1};
+        int skipped = 0;
+        const auto* model = window.project_->diagnosticsModel_;
+        for (int row = 0; row < model->rowCount(); ++row) skipped += model->item(row, 2)->text() == QStringLiteral("DISABLED_ICON_NOT_GENERATED");
+        return std::pair{saved, skipped};
+    };
+    const auto read = [](const std::filesystem::path& path, const std::string& name) {
+        auto archive = War3Map::Mpq::MpqArchive::OpenReadOnly(path);
+        auto bytes = archive.value ? archive.value->ReadFile(name) : War3Map::Result<std::vector<std::byte>>{};
+        return bytes.value.value_or(std::vector<std::byte>{});
+    };
+    const PlacedArchive::Placed hidden{"hidden.bin", Bytes("nobody-knows-my-name")};
+    const auto [roomy, none] = save(QStringLiteral("roomy.w3x"), 64, {hidden}, true);
+    QVERIFY(!roomy.empty());
+    QCOMPARE(none, 0);
+    const auto gray = War3Map::Image::DecodeBlp(read(roomy, disabled));
+    QVERIFY(gray.Succeeded() && gray.value->width == 4);
+    QVERIFY(read(roomy, hidden.name) == hidden.data);
+    const auto table = War3Map::Resources::ImportTable::Parse(read(roomy, "war3map.imp"));
+    QVERIFY(table.Succeeded());
+    QCOMPARE(table.value->Entries().size(), std::size_t{2});
+    QVERIFY(window.project_->MissingDisabledIcons().isEmpty());
+
+    const auto [full, once] = save(QStringLiteral("full.w3x"), 16, {hidden}, true);
+    QVERIFY(!full.empty());
+    QCOMPARE(once, 1);
+    QVERIFY(read(full, disabled).empty());
+    const auto [unlisted, again] = save(QStringLiteral("unlisted.w3x"), 64, {hidden}, false);
+    QVERIFY(!unlisted.empty());
+    QCOMPARE(again, 1);
+    QVERIFY(read(unlisted, disabled).empty());
+    QVERIFY(read(unlisted, "war3map.imp") == imports);
+    const PlacedArchive::Placed own{disabled, Bytes("the author's own picture")};
+    const auto [kept, quiet] = save(QStringLiteral("kept.w3x"), 64, {hidden, own}, true);
+    QVERIFY(!kept.empty());
+    QCOMPARE(quiet, 0);
+    QVERIFY(read(kept, disabled) == own.data);
 }
 
 void NativeWorkbenchTests::ImportsRegisterNativeImportTable() {

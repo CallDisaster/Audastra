@@ -181,20 +181,20 @@ public:
     [[nodiscard]] Result<std::vector<MpqStrictFileInfo>> QueryKnownFilesReadOnly(
         std::span<const std::string> names) const;
 
-    // 只换掉清单里已有的几个文件，写到独占打开的候选句柄；不能新增文件或改变清单。
-    // 认不出名字的文件、哈希表和它们前面的内容一个字节不动，只重写末尾那一段：以前存图接在后面的文件、
-    // 这次换掉的文件和块表。换掉的文件照常压缩，所以同一张图存多少次都不会越存越大。
+    // 换、加、删几个文件，写到独占打开的候选句柄；没有动的文件（包括认不出名字的）原始字节照搬。
+    // 只重写归档末尾能重写的那一段，空出来的地方一起收回；说不清是什么的内容、密钥跟着位置走的文件留在原处。
+    // 换的和加的照常压缩，名字变过就重写清单。图里有、清单没写的文件不能换也不能删。
     // allowFullyNamed 显式选择用同样的办法处理每个文件都有名字的归档，不解码没有改的文件。
-    [[nodiscard]] Status WriteOpaquePreservingPatchToHandle(
-        void* outputHandle, std::span<const MpqBuildFile> replacements, bool allowFullyNamed = false) const;
+    [[nodiscard]] Status WriteOpaquePreservingPatchToHandle(void* outputHandle, std::span<const MpqBuildFile> edits,
+        std::span<const std::string> removals = {}, bool allowFullyNamed = false) const;
     // 上面那种写法的纯输入准备校验；不复制/发布归档，不证明写权限或回读结果。
     [[nodiscard]] Status ValidateOpaquePreservingPatchInputs(
-        std::span<const MpqBuildFile> replacements) const;
+        std::span<const MpqBuildFile> edits, std::span<const std::string> removals = {}) const;
 
-    // 与源对象比较候选：重写的那一段前面只允许两个头字段改变；没有换的文件（包括认不出名字的）原始字节、
-    // 大小和标志不变，所有哈希项相同；换掉的文件须能正确回读。
-    [[nodiscard]] Status VerifyOpaquePreservingPatch(
-        const MpqArchive& candidate, std::span<const MpqBuildFile> replacements) const;
+    // 与源对象比较候选：重写的那一段前面只有归档头和哈希表能变；没有动的文件（包括认不出名字的）原始字节、
+    // 大小、标志和在哈希表里的位置不变；换的和加的能正确回读，删掉的找不到，清单和实际一致。
+    [[nodiscard]] Status VerifyOpaquePreservingPatch(const MpqArchive& candidate, std::span<const MpqBuildFile> edits,
+        std::span<const std::string> removals = {}) const;
 
     // 将指定名字的文件解压提取到 outDir（保持相对路径，'\' 归一为子目录）。
     // 只提取实际存在的文件；缺失的文件记录诊断但不视为致命错误。
@@ -217,8 +217,9 @@ public:
     [[nodiscard]] const std::map<std::string, std::uint32_t>& EditorStoredNames() const noexcept;
 
 private:
-    [[nodiscard]] Result<std::vector<std::uint32_t>> PrepareOpaquePreservingPatchInputs(
-        std::span<const MpqBuildFile> replacements, bool allowFullyNamed = false) const;
+    struct PatchPlan;
+    [[nodiscard]] Result<PatchPlan> PlanPatch(std::span<const MpqBuildFile> edits,
+        std::span<const std::string> removals, bool allowFullyNamed) const;
     class Impl;
     explicit MpqArchive(std::unique_ptr<Impl> impl);
     [[nodiscard]] static Result<MpqArchive> OpenParsed(

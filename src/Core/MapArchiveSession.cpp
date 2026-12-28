@@ -536,6 +536,7 @@ Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::pat
         session.strongSignature_ = opened.value->StrongSignatureSize() != 0;
         if (!scriptAuditOnly && !minimapAuditOnly) session.nameHashes_ = NameHashes(*opened.value);
         session.opaqueMemberCount_ = opaqueMembers ? opened.value->FileCount() - inventory.value->size() : 0;
+        if (opaqueMembers) session.roomForNewMembers_ = opened.value->HashTableEntries().size() - opened.value->FileCount();
         session.prefix_ = std::move(*prefix.value);
         ArchiveOpenPhase decodeTiming(observer, "open-snapshot-decode-members");
         std::vector<const std::string*> decodeNames;
@@ -950,7 +951,8 @@ Result<ArchiveSaveResult> WriteArchiveWithGuard(
     const std::filesystem::path& targetPath, std::span<const Mpq::MpqBuildFile> files,
     std::span<const std::byte> leadingHeader, const std::function<Status()>& finalGuard,
     const Mpq::MpqArchive* opaqueSource = nullptr, std::uint16_t sectorShift = Mpq::kMpqWriterSectorShift,
-    bool preflight = false, ProjectSaveControl* control = nullptr, bool finalPublication = true) {
+    bool preflight = false, ProjectSaveControl* control = nullptr, bool finalPublication = true,
+    std::span<const std::string> opaqueRemovals = {}) {
     try {
         std::optional<CandidateTargetLease> destination;
         if (!preflight || !targetPath.empty()) {
@@ -967,7 +969,7 @@ Result<ArchiveSaveResult> WriteArchiveWithGuard(
             decodedBytes += size;
         }
         if (preflight) {
-            const auto inputs = opaqueSource ? opaqueSource->ValidateOpaquePreservingPatchInputs(files)
+            const auto inputs = opaqueSource ? opaqueSource->ValidateOpaquePreservingPatchInputs(files, opaqueRemovals)
                 : Mpq::ValidateMpqArchiveInputs(files, leadingHeader, sectorShift);
             if (!inputs.Succeeded()) return ForwardFailure<ArchiveSaveResult>(inputs.diagnostics);
             const auto verified = finalGuard();
@@ -989,13 +991,13 @@ Result<ArchiveSaveResult> WriteArchiveWithGuard(
             return Result<ArchiveSaveResult>::Failure("MapArchiveSession", "TARGET_DIRECTORY_CHANGED", "候选目录在创建过程中改变。");
         }
         const auto written = opaqueSource
-            ? opaqueSource->WriteOpaquePreservingPatchToHandle(output.Get(), files)
+            ? opaqueSource->WriteOpaquePreservingPatchToHandle(output.Get(), files, opaqueRemovals)
             : Mpq::WriteMpqArchiveToHandle(output.Get(), files, leadingHeader, sectorShift, control);
         if (!written.Succeeded()) return ForwardFailure<ArchiveSaveResult>(written.diagnostics);
         auto candidate = Mpq::MpqArchive::OpenReadOnlyHandle(output.Get(), temporary, OpenLimits());
         if (!candidate.Succeeded()) return ForwardFailure<ArchiveSaveResult>(std::move(candidate.diagnostics));
         if (opaqueSource) {
-            const auto verifiedOpaque = opaqueSource->VerifyOpaquePreservingPatch(*candidate.value, files);
+            const auto verifiedOpaque = opaqueSource->VerifyOpaquePreservingPatch(*candidate.value, files, opaqueRemovals);
             if (!verifiedOpaque.Succeeded()) return ForwardFailure<ArchiveSaveResult>(verifiedOpaque.diagnostics);
         } else {
             auto inventory = candidate.value->ListFilesStrict();
@@ -1008,6 +1010,7 @@ Result<ArchiveSaveResult> WriteArchiveWithGuard(
             const auto members = VerifyCandidateMembers(*candidate.value, files, control);
             if (!members.Succeeded()) return ForwardFailure<ArchiveSaveResult>(members.diagnostics);
         }
+        const auto memberCount = candidate.value->FileCount() - 1; // 不算清单
         candidate.value.reset();
         auto candidateSha = Sha256Handle(output.Get(), control);
         if (!candidateSha.Succeeded()) return ForwardFailure<ArchiveSaveResult>(std::move(candidateSha.diagnostics));
@@ -1017,8 +1020,7 @@ Result<ArchiveSaveResult> WriteArchiveWithGuard(
         const auto verified = finalGuard();
         if (!verified.Succeeded()) return ForwardFailure<ArchiveSaveResult>(std::move(verified.diagnostics));
         // 结果分配在发布之前完成。重命名使用自有句柄，不删除或替换任何既有目标。
-        ArchiveSaveResult result{target, std::move(*candidateSha.value),
-            opaqueSource ? opaqueSource->FileCount() - 1 : files.size(),
+        ArchiveSaveResult result{target, std::move(*candidateSha.value), memberCount,
             static_cast<std::uint64_t>(candidateSize.QuadPart)};
         const auto targetName = target.wstring();
         std::vector<std::byte> renameStorage(sizeof(FILE_RENAME_INFO) + targetName.size() * sizeof(wchar_t));
@@ -1047,10 +1049,10 @@ Result<ArchiveSaveResult> WriteArchiveWithGuard(
 }
 
 // (attributes) 给每个文件记着 CRC。游戏读完一个文件就比一次，对不上就报 “The file data is corrupt” 退出；记的是 0 就不比。
-// 换掉的文件，和以前存图时换过却没有跟着改的，记录都清成 0，别的照旧；没有要清的就返回空。
-// 大小和块数对不上的那种，游戏不看，也不动它。
+// 换掉和删掉的文件、空着的块，还有以前存图时换过却没有跟着改的，记录都清成 0，别的照旧；没有要清的就返回空。
+// 大小和块数对不上的那种（新加文件多出一块以后也是），游戏不看，也不动它。
 std::optional<std::vector<std::byte>> WithoutStaleChecksums(const Mpq::MpqArchive& source,
-    std::span<const MapArchiveMember> members, const std::set<std::string>& replaced) {
+    std::span<const MapArchiveMember> members, const std::set<std::string>& touched) {
     auto table = source.ReadFile("(attributes)");
     const auto inventory = source.ListFilesPreservingOpaque();
     if (!table.Succeeded() || !inventory.Succeeded() || table.value->size() < 8) return std::nullopt;
@@ -1061,25 +1063,29 @@ std::optional<std::vector<std::byte>> WithoutStaleChecksums(const Mpq::MpqArchiv
         return value;
     };
     const auto kinds = word(4); // 1 是 CRC，2 是时间，4 是 MD5；有的话各是一整排，每个块一格
-    const auto blocks = source.BlockTableEntries().size();
-    const std::size_t crcs = 8, md5s = crcs + (kinds & 1 ? 4 * blocks : 0) + (kinds & 2 ? 8 * blocks : 0);
-    if (bytes.size() != md5s + (kinds & 4 ? 16 * blocks : 0)) return std::nullopt;
+    const auto blocks = source.BlockTableEntries();
+    const std::size_t crcs = 8, md5s = crcs + (kinds & 1 ? 4 * blocks.size() : 0) + (kinds & 2 ? 8 * blocks.size() : 0);
+    if (bytes.size() != md5s + (kinds & 4 ? 16 * blocks.size() : 0)) return std::nullopt;
     std::map<std::string, const MapArchiveMember*> contents;
     for (const auto& member : members) contents.emplace(Canonical(member.name), &member);
     bool changed = false;
     const auto clear = [&](std::size_t at, std::size_t size) {
         for (auto& byte : std::span(bytes).subspan(at, size)) { changed = changed || byte != std::byte{0}; byte = std::byte{0}; }
     };
+    const auto forget = [&](std::size_t block) {
+        if (kinds & 1) clear(crcs + 4 * block, 4);
+        if (kinds & 4) clear(md5s + 16 * block, 16);
+    };
+    for (std::size_t i = 0; i < blocks.size(); ++i) if ((blocks[i].flags & Mpq::kFileExists) == 0) forget(i); // 新加的文件会用到
     for (const auto& file : *inventory.value) {
         const auto key = Canonical(file.name);
-        bool stale = replaced.contains(key);
+        bool stale = touched.contains(key);
         if (const auto recorded = kinds & 1 ? word(crcs + 4 * file.blockIndex) : 0u; recorded && !stale)
             if (const auto found = contents.find(key); found != contents.end()) {
                 const auto& data = found->second->data;
                 stale = mz_crc32(MZ_CRC32_INIT, reinterpret_cast<const unsigned char*>(data.data()), data.size()) != recorded;
             }
-        if (stale && kinds & 1) clear(crcs + 4 * file.blockIndex, 4);
-        if (stale && kinds & 4) clear(md5s + 16 * file.blockIndex, 16);
+        if (stale) forget(file.blockIndex);
     }
     return changed ? std::optional(std::move(bytes)) : std::nullopt;
 }
@@ -1288,18 +1294,21 @@ Result<ArchiveSaveResult> MapArchiveSession::WriteCandidate(
                 "MapArchiveSession", "REMOVAL_NAME_CONFLICT", "不能删除触发器数据：" + name);
             removed.insert(key);
         }
-        if (opaqueMembers_ && !removed.empty()) return Result<ArchiveSaveResult>::Failure(
-            "MapArchiveSession", "REMOVAL_WITH_OPAQUE_MEMBERS", "这张图里有文件认不出名字，只能改已有的文件，不能删除和改名。");
         auto opened = Mpq::MpqArchive::OpenReadOnlyHandle(source.Get(), sourcePath_, OpenLimits());
         if (!opened.Succeeded()) return ForwardFailure<ArchiveSaveResult>(std::move(opened.diagnostics));
         if (opaqueMembers_) {
             std::vector<Mpq::MpqBuildFile> edits;
             edits.reserve(replacements.size());
             for (const auto& replacement : replacements) edits.push_back({replacement.name, replacement.data, true, std::nullopt});
-            if (auto checksums = WithoutStaleChecksums(*opened.value, NamedMembers(), replacementNames))
+            auto touched = removed;
+            touched.insert(replacementNames.begin(), replacementNames.end());
+            if (!removed.empty() || !opened.value->EditorStoredNames().empty()
+                || std::ranges::any_of(replacements, [this](const auto& item) { return !HasMember(item.name); }))
+                touched.insert("(LISTFILE)"); // 名字变过，清单也要重写
+            if (auto checksums = WithoutStaleChecksums(*opened.value, NamedMembers(), touched))
                 edits.push_back({"(attributes)", std::move(*checksums), true, std::nullopt});
             return WriteArchiveWithGuard(targetPath, edits, {}, guard, &*opened.value,
-                Mpq::kMpqWriterSectorShift, preflight);
+                Mpq::kMpqWriterSectorShift, preflight, nullptr, true, removals);
         }
         // 未改动的成员直接复用源归档的原始块（源图在租约下与快照一致）；候选沿用源归档的扇区大小
         // （YDWE 保存的地图为 64 KB），分扇区块因此都能复用。块与位置相关的回退为按快照内容重新压缩。

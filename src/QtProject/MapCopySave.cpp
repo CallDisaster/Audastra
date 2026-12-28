@@ -555,12 +555,16 @@ std::unique_ptr<MapSaveJob> EditorProject::PrepareMapSaveImpl(
     if (explicitMinimap && !missingDisabledIcons.isEmpty())
         return fail(tr("MINIMAP_SAVE_DOMAIN"), tr("本次保存还需要补建暂停图标，不能与地形小地图补建混用；请先普通另存，再单独修改高度。"));
     if (!missingDisabledIcons.isEmpty() && archiveSession_->HasOpaqueMembers()) {
-        // 有文件认不出名字的图不能新加文件；普通保存也不能因此附带未请求的资源修改。
-        // 在计算导入修改前跳过自动补图标，保留显式导入和新增成员的原有保存门禁。
-        AddDiagnostic(tr("警告"), tr("资源"), tr("DISABLED_ICON_NOT_GENERATED"),
-            tr("这张图里有文件认不出名字，不能新加文件，缺的 %1 个暂停图标没有补。")
-                .arg(missingDisabledIcons.size()));
-        missingDisabledIcons.clear();
+        // 图标是顺带补的，不能让保存因此失败。图里其实有、只是清单没写的不用补；加不进去就都不补。
+        const auto hidden = [this](const std::string& name) { return !archiveSession_->HasMember(name) && !archiveSession_->OpenedDirectoryLacks(name); };
+        missingDisabledIcons.removeIf([&hidden](const QString& icon) { return hidden(DisabledIconPath(icon).toStdString()); });
+        constexpr std::size_t ownFiles = 32; // 地图自己的文件可能也要新加
+        const auto wanted = static_cast<std::size_t>(missingDisabledIcons.size()) + pendingImports_.size() + assetEdits_.size() + ownFiles;
+        if (!missingDisabledIcons.isEmpty() && (hidden("war3map.imp") || archiveSession_->RoomForNewMembers() < wanted)) {
+            AddDiagnostic(tr("警告"), tr("资源"), tr("DISABLED_ICON_NOT_GENERATED"),
+                tr("这张图加不进新文件，缺的 %1 个暂停图标没有补。").arg(missingDisabledIcons.size()));
+            missingDisabledIcons.clear();
+        }
     }
     const bool editsImports = !pendingImports_.empty() || !assetEdits_.empty() || !missingDisabledIcons.isEmpty();
     if (editsImports && archiveSession_->HasMember("war3map.imp")) {

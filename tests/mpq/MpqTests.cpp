@@ -2248,39 +2248,50 @@ void TestGameDataSourceIfProvided() {
     }
 }
 
-void TestExplicitNamedAppendPreservesOriginalBytes() {
+std::uint32_t PositionOf(const War3Map::Mpq::MpqArchive& archive, const std::string& name) {
+    const auto found = archive.QueryKnownFilesReadOnly(std::vector<std::string>{name});
+    Require(found.Succeeded() && found.value->size() == 1, "find " + name);
+    return archive.BlockTableEntries()[found.value->front().blockIndex].filePos;
+}
+
+// 重写的那一段前面，只有归档头里的大小、两张表的位置和块数能变。
+void RequireSameUntil(const std::vector<std::byte>& before, const std::vector<std::byte>& after, std::size_t base, std::size_t end) {
+    Require(before.size() >= base + end && after.size() >= base + end, "both files reach that far");
+    for (std::size_t i = 0; i < base + end; ++i) {
+        const auto at = i < base ? end : i - base;
+        if ((at >= 8 && at < 12) || (at >= 0x10 && at < 0x18) || (at >= 0x1C && at < 0x20)) continue;
+        Require(before[i] == after[i], "bytes in front of the first change stay as they were");
+    }
+}
+
+void TestPatchOfAFullyNamedArchive() {
     using namespace War3Map::Mpq;
     TempDirectory temp;
     const auto source = temp.Path() / "named.mpq", target = temp.Path() / "named-patched.mpq";
-    const std::vector<MpqBuildFile> original{{"war3map.j", {std::byte{'a'}}, true, {}},
-        {"untouched.bin", std::vector<std::byte>(8192, std::byte{0x9c}), true, {}}};
-    Require(WriteMpqArchive(source, original).Succeeded(), "write named append fixture");
+    const std::vector<MpqBuildFile> original{{"untouched.bin", std::vector<std::byte>(8192, std::byte{0x9c}), true, {}},
+        {"war3map.j", {std::byte{'a'}}, true, {}}};
+    Require(WriteMpqArchive(source, original).Succeeded(), "write a fully named archive");
     const auto before = ReadAll(source);
     auto archive = MpqArchive::OpenReadOnly(source);
-    Require(archive.Succeeded(), "open named append fixture without decoding payloads");
-    const std::vector<MpqBuildFile> edits{{"war3map.j", {std::byte{'b'}}, true, {}}};
+    Require(archive.Succeeded(), "open it without decoding payloads");
+    const std::vector<MpqBuildFile> edits{{"war3map.j", {std::byte{'b'}}, true, {}}, {"new.bin", {std::byte{'x'}}, true, {}}};
     Require(!archive.value->ValidateOpaquePreservingPatchInputs(edits).Succeeded(),
-        "default named archive policy remains unchanged");
+        "a fully named archive is written anew unless asked otherwise");
     const auto output = CreateFileW(target.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
         CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Require(output != INVALID_HANDLE_VALUE, "create append candidate exclusively");
-    const std::vector<MpqBuildFile> addition{{"new.bin", {std::byte{'x'}}, true, {}}};
-    const auto rejected = archive.value->WriteOpaquePreservingPatchToHandle(output, addition, true);
-    const auto written = archive.value->WriteOpaquePreservingPatchToHandle(output, edits, true);
+    Require(output != INVALID_HANDLE_VALUE, "create the candidate exclusively");
+    const auto written = archive.value->WriteOpaquePreservingPatchToHandle(output, edits, {}, true);
     CloseHandle(output);
-    Require(!rejected.Succeeded(), "named opt-in cannot add members");
-    Require(written.Succeeded(), "explicit named append succeeds");
-    const auto after = ReadAll(target);
-    Require(after.size() > before.size(), "append retains source data area");
-    const auto prefix = archive.value->ArchivePrefixSize();
-    for (std::size_t i = 0; i < before.size() - 3 * 16; ++i) { // 三个文件的块表在最后，新的写在它原来的地方
-        if ((i >= prefix + 8 && i < prefix + 12) || (i >= prefix + 0x14 && i < prefix + 0x18)) continue;
-        Require(before[i] == after[i], "unmodified original bytes remain at their exact offsets");
-    }
+    Require(written.Succeeded(), "explicit patch of a named archive succeeds");
     auto candidate = MpqArchive::OpenReadOnly(target);
-    Require(candidate.Succeeded(), "open named append candidate");
-    const auto script = candidate.value->ReadFile("war3map.j");
-    Require(script.Succeeded() && *script.value == edits.front().data, "explicit replacement reads back");
+    Require(candidate.Succeeded() && candidate.value->ListFilesStrict().Succeeded(), "every file has a name afterwards as well");
+    RequireSameUntil(before, ReadAll(target), archive.value->ArchivePrefixSize(), PositionOf(*archive.value, "war3map.j"));
+    for (const auto& file : {original.front(), edits.front(), edits.back()}) {
+        const auto read = candidate.value->ReadFile(file.name);
+        Require(read.Succeeded() && *read.value == file.data, file.name + " reads back");
+    }
+    Require(archive.value->VerifyOpaquePreservingPatch(*candidate.value, edits).Succeeded(), "the result is what was asked for");
+    Require(!archive.value->VerifyOpaquePreservingPatch(*candidate.value, std::span(edits).first(1)).Succeeded(), "and nothing else");
     Require(ReadAll(source) == before, "source remains unchanged");
 }
 
@@ -2290,8 +2301,8 @@ void TestStrongSignatureTrailer() {
     using namespace War3Map::Mpq;
     TempDirectory temp;
     const auto plain = temp.Path() / "plain.mpq";
-    const std::vector<MpqBuildFile> original{{"war3map.j", {std::byte{'a'}}, true, {}},
-        {"untouched.bin", std::vector<std::byte>(8192, std::byte{0x9c}), true, {}}};
+    const std::vector<MpqBuildFile> original{{"untouched.bin", std::vector<std::byte>(8192, std::byte{0x9c}), true, {}},
+        {"war3map.j", {std::byte{'a'}}, true, {}}};
     Require(WriteMpqArchive(plain, original).Succeeded(), "write signature fixture");
     const auto archiveBytes = ReadAll(plain);
     const auto withTrailer = [&](std::string_view name, std::string_view magic, std::size_t signatureBytes) {
@@ -2321,13 +2332,13 @@ void TestStrongSignatureTrailer() {
             std::string("strict inventory still rejects ") + rejected.why);
     }
 
-    // 追加保存：最多复制到归档声明末尾，候选不带签名块；重写的那一段前面的原始字节逐字节不变。
+    // 只换一个文件的保存：最多复制到归档声明末尾，候选不带签名块；重写的那一段前面的原始字节逐字节不变。
     const auto target = temp.Path() / "signed-patched.mpq";
     const auto output = CreateFileW(target.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
         CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     Require(output != INVALID_HANDLE_VALUE, "create signed append candidate exclusively");
     const std::vector<MpqBuildFile> edits{{"war3map.j", {std::byte{'b'}}, true, {}}};
-    const auto written = signedArchive.value->WriteOpaquePreservingPatchToHandle(output, edits, true);
+    const auto written = signedArchive.value->WriteOpaquePreservingPatchToHandle(output, edits, {}, true);
     CloseHandle(output);
     Require(written.Succeeded(), "append save of a signed source succeeds");
     auto candidate = MpqArchive::OpenReadOnly(target);
@@ -2336,16 +2347,11 @@ void TestStrongSignatureTrailer() {
         "candidate carries no trailer");
     Require(signedArchive.value->VerifyOpaquePreservingPatch(*candidate.value, edits).Succeeded(),
         "append verification compares the source up to the declared archive end");
-    const auto after = ReadAll(target);
-    const auto prefix = signedArchive.value->ArchivePrefixSize();
-    for (std::size_t i = 0; i < archiveBytes.size() - 3 * 16; ++i) {
-        if ((i >= prefix + 8 && i < prefix + 12) || (i >= prefix + 0x14 && i < prefix + 0x18)) continue;
-        Require(after[i] == archiveBytes[i], "original archive bytes remain at their exact offsets");
-    }
+    RequireSameUntil(archiveBytes, ReadAll(target), signedArchive.value->ArchivePrefixSize(), PositionOf(*signedArchive.value, "war3map.j"));
     const auto script = candidate.value->ReadFile("war3map.j");
     const auto untouched = candidate.value->ReadFile("untouched.bin");
     Require(script.Succeeded() && *script.value == edits.front().data, "replacement reads back");
-    Require(untouched.Succeeded() && *untouched.value == original.back().data, "untouched member reads back");
+    Require(untouched.Succeeded() && *untouched.value == original.front().data, "untouched member reads back");
 }
 
 } // namespace
@@ -2358,7 +2364,7 @@ int main() {
         TestDeflateInflateRoundTrip();
         TestSyntheticArchiveRoundTrip();
         TestWriterRoundTrip();
-        TestExplicitNamedAppendPreservesOriginalBytes();
+        TestPatchOfAFullyNamedArchive();
         TestStrongSignatureTrailer();
         TestArchiveCandidateSuccess();
         TestArchiveCandidatePreconditions();

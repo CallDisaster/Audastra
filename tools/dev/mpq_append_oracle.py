@@ -1,7 +1,7 @@
 """独立 classic MPQ v0 证明：有文件认不出名字的图，存图只改了该改的。
 
-候选可以把新内容接在最后，也可以从末尾重写一段（上次接上去的文件、换掉的文件和块表）。
-重写的那一段里原来有来历不明的字节、认不出名字的文件，或者密钥跟着位置走的文件，都算没通过。
+候选可以把新内容接在最后，也可以从末尾重写一段（换掉的文件和块表空出来的地方，后面的文件和哈希表跟着往前挪）。
+重写的那一段里原来有来历不明的字节，或者密钥跟着位置走的文件，都算没通过；认不出名字的文件可以挪，一个字节不能变。
 没有改的成员只比较原始 slice；改过的成员按扇区解压后与冻结见证比较。
 (attributes) 里记着每个文件的校验值，游戏读完就比：换掉的文件必须清成 0，别的只能不动或者清成 0。
 不调用产品 MPQ/verify/CLI；除了 (attributes)，不解密、不导出任何成员正文。
@@ -418,7 +418,7 @@ def preflight_intent(path, intent):
 
 
 def _compare_source_region(source, candidate, limit):
-    windows = [(source.base + 8, source.base + 12), (source.base + 20, source.base + 24)]
+    windows = [(source.base + 8, source.base + 12), (source.base + (20 if source.hash_pos == candidate.hash_pos else 16), source.base + 24)]
     cursor, compared, ranges = 0, 0, []
     for start, end in [*windows, (limit, limit)]:
         ranges.append({"offset": cursor, "bytes": start - cursor})
@@ -470,10 +470,11 @@ def _stored_bytes(archive, index, name=None):
     return bytes(output)
 
 
-def _check_tail(source, changed, start):
-    """从 start 重写时，原来从那里到末尾只能是块表、换掉的和挪走的成员，不能夹着别的字节。"""
+def _check_tail(source, changed, start, hashes):
+    """从 start 重写时，原来从那里到末尾只能是两张表、换掉的和挪走的成员，不能夹着别的字节。"""
     check(start <= source.archive_size, "APPEND_LAYOUT", "重写的那一段没有接着原来的内容", expected_offset=source.archive_size)
     freed = [(source.block_pos, source.block_pos + source.block_size)]
+    freed += [(source.hash_pos, source.hash_pos + source.hash_size)] if hashes else []
     freed += [(source.blocks[index][0], source.blocks[index][0] + source.blocks[index][1]) for index in changed & source.existing]
     cursor = start
     for begin, end in sorted(freed):
@@ -532,10 +533,10 @@ def prove_append(source_path, candidate_path, plan):
         check(source.hash_count == candidate.hash_count and source.block_count == candidate.block_count,
               "INDEX_COUNT_CHANGED", "索引 count 改变")
         header_before, header_after = bytearray(source.header_bytes), bytearray(candidate.header_bytes)
-        for start in (8, 20):
+        for start in (8, 16, 20):
             header_before[start:start + 4] = b"\0" * 4
             header_after[start:start + 4] = b"\0" * 4
-        check(header_before == header_after, "HEADER_CHANGE", "出现第三个 header 字段变化")
+        check(header_before == header_after, "HEADER_CHANGE", "除了归档大小和两张表的位置，还有 header 字段变了")
         check(source.hash_cipher == candidate.hash_cipher and source.hash_entries == candidate.hash_entries,
               "HASH_TABLE_CHANGED", "原 encrypted hash table/所有索引字段没有保持")
         check(source.named == candidate.named and source.anonymous == candidate.anonymous,
@@ -545,9 +546,11 @@ def prove_append(source_path, candidate_path, plan):
         bindings = {source.lookup(name): (name, row) for name, row in payloads.items()}
         changed = {index for index, (before, after) in enumerate(zip(source.blocks, candidate.blocks)) if before != after}
         required = {index for index, (_, row) in bindings.items() if row["required"]}
-        start = min([candidate.block_pos, *(candidate.blocks[index][0] for index in changed & candidate.existing)])
-        # 只换了位置：大小、标志和原始字节都没变，原来就在重写的那一段里，而且认得出名字、密钥不跟着位置走。
-        moved = {index for index in (changed & source.existing) - source.anonymous
+        moves_hashes = source.hash_pos != candidate.hash_pos
+        start = min([candidate.block_pos, *([candidate.hash_pos] if moves_hashes else []),
+            *(candidate.blocks[index][0] for index in changed & candidate.existing)])
+        # 只换了位置：大小、标志和原始字节都没变，原来就在重写的那一段里，而且密钥不跟着位置走。认不出名字的也一样。
+        moved = {index for index in changed & source.existing
             if source.blocks[index][1:] == candidate.blocks[index][1:] and source.blocks[index][0] >= start
             and not source.blocks[index][3] & FIX_KEY
             and source.sha_range(source.base + source.blocks[index][0], source.blocks[index][1])
@@ -575,19 +578,21 @@ def prove_append(source_path, candidate_path, plan):
             check(size == row["bytes"] and (flags in (EXISTS, EXISTS | SINGLE) and compressed == size
                   or flags == EXISTS | COMPRESS and size), "REPLACEMENT_FLAGS_SIZE",
                   "新 replacement 必须完整、不加密；原样存或按扇区压缩", block_index=index)
-            check(offset >= source.hash_pos + source.hash_size, "REPLACEMENT_NOT_APPENDED", "新 replacement 复用了原区域", block_index=index)
             actual_sha = hashlib.sha256(_stored_bytes(candidate, index)).hexdigest()
             check(actual_sha == row["sha256"], "REPLACEMENT_PAYLOAD", "完整 payload SHA 未匹配冻结见证", block_index=index)
             replacements.append({"name": name, "block_index": index, "file_pos": offset, "physical_offset": candidate.base + offset,
                 "bytes": size, "stored_bytes": compressed, "sha256": actual_sha, "origin": row["origin"], "required": row["required"]})
         replacements.sort(key=lambda row: (row["file_pos"], row["block_index"]))
         check(sum(row["stored_bytes"] for row in replacements) <= MAX_APPEND, "APPEND_BUDGET", "实际追加 payload 超预算")
-        _check_tail(source, changed, start)
+        _check_tail(source, changed, start, moves_hashes)
         cursor = start
         for offset, end, index in sorted((candidate.blocks[index][0], sum(candidate.blocks[index][:2]), index) for index in changed):
             check(offset == cursor, "APPEND_LAYOUT", "重写的那一段不连续或重叠", block_index=index, expected_offset=cursor)
             cursor = end
             check(cursor <= U32, "APPEND_OVERFLOW", "追加超过 classic U32 范围")
+        if moves_hashes:
+            check(candidate.hash_pos == cursor, "APPEND_LAYOUT", "挪了位置的哈希表要接在文件后面", expected_offset=cursor)
+            cursor += candidate.hash_size
         check(candidate.block_pos == cursor and cursor + candidate.block_size <= U32
               and candidate.archive_size == cursor + candidate.block_size,
               "NEW_BLOCK_TABLE_EOF", "最后 replacement/新块表/声明EOF未精确连接")
@@ -601,6 +606,7 @@ def prove_append(source_path, candidate_path, plan):
             "protected_blocks": protected, "unmodified_block_metadata_exact": True,
             "rewritten_from": start, "moved_blocks": [{"block_index": index, "from": source.blocks[index][0], "to": candidate.blocks[index][0],
                 "raw_bytes": source.blocks[index][1]} for index in sorted(moved)],
+            "moved_hash_table": {"from": source.hash_pos, "to": candidate.hash_pos} if moves_hashes else None,
             "unchanged_nonexistent_block_count": len(source.blocks) - len(source.existing),
             "actual_replacements": replacements, "allowed_physical_names": sorted(payloads),
             "checksum_table_block": table, "cleared_checksum_blocks": cleared,

@@ -123,8 +123,8 @@ def packed(data, sector=4096):
     return struct.pack("<%dI" % len(table), *table) + b"".join(parts)
 
 
-def rewritten(source, base, blocks, start, moved, edits):
-    """从 start 重写到末尾：挪过去的成员、换掉的成员、块表。"""
+def rewritten(source, base, blocks, start, moved, edits, hashes=b""):
+    """从 start 重写到末尾：挪过去的成员、换掉的成员、跟着挪的哈希表、块表。"""
     blocks, tail = list(blocks), bytearray()
     for index in moved:
         offset, size = blocks[index][:2]
@@ -134,6 +134,9 @@ def rewritten(source, base, blocks, start, moved, edits):
         blocks[index] = (start + len(tail), len(stored), size, 0x80000200)
         tail += stored
     result = bytearray(source[:base + start])
+    if hashes:
+        struct.pack_into("<I", result, base + 16, start + len(tail))
+        tail += hashes
     struct.pack_into("<I", result, base + 8, start + len(tail) + 16 * len(blocks))
     struct.pack_into("<I", result, base + 20, start + len(tail))
     return bytes(result + tail) + index_cipher(blocks, "<IIII", 0xEC83B3A3)
@@ -354,7 +357,7 @@ class AppendOracleTests(unittest.TestCase):
         self.assertEqual({row["name"] for row in result["actual_replacements"]}, {"WAR3MAP.DOO", "WAR3MAP.J"})
         candidate, plan = attempt(193, [2])
         self.rejected("UNKNOWN_BYTES_DROPPED", fixture, source, candidate, plan)
-        # 认不出名字的不能挪；换了位置的成员字节变了也不行。
+        # 本来排在这一段前面的不能挪过来；换了位置的成员字节变了也不行。
         candidate, plan = attempt(257, [2, 3])
         self.assertEqual(self.rejected("REPLACEMENT_SET", fixture, source, candidate, plan).location["unauthorized_blocks"], [3])
         candidate, plan = attempt(257, [2])
@@ -362,6 +365,33 @@ class AppendOracleTests(unittest.TestCase):
         candidate[fixture.base + 257] ^= 1
         plan["candidate_sha256"] = plan["jass_witness"]["candidate_sha256"] = sha(candidate)
         self.assertEqual(self.rejected("REPLACEMENT_SET", fixture, source, bytes(candidate), plan).location["unauthorized_blocks"], [2])
+
+    def test_everything_behind_a_replaced_member_moves_up(self):
+        # DOO 排在最前面，换掉以后空出来的地方由后面的补上：物编、认不出名字的文件、哈希表都往前挪。
+        fixture = Fixture()
+        edits = [(0, packed(DOO_NEW), len(DOO_NEW)), (1, packed(JASS_NEW), len(JASS_NEW))]
+        def attempt(source, moved=(2, 3), hashes=HASH_CIPHER):
+            candidate = rewritten(source, fixture.base, fixture.blocks, 32, moved, edits, hashes)
+            return fixture, source, candidate, fixture.plan(source, candidate, optional=False)
+        result = self.proof(*attempt(fixture.source()))
+        self.assertEqual(result["rewritten_from"], 32)
+        self.assertEqual(result["moved_blocks"], [{"block_index": 2, "from": 45, "to": 32, "raw_bytes": 4},
+            {"block_index": 3, "from": 49, "to": 36, "raw_bytes": 16}])
+        self.assertEqual(result["moved_hash_table"], {"from": 65, "to": 52 + sum(len(stored) for _, stored, _ in edits)})
+        self.assertEqual(result["original_region"]["excluded_header_windows"],
+            [{"offset": 520, "bytes": 4}, {"offset": 528, "bytes": 8}])
+        # 认不出名字的文件挪的时候变了一个字节，哈希表没有接在文件后面。
+        _, source, candidate, _ = attempt(fixture.source())
+        broken = bytearray(candidate)
+        broken[fixture.base + 40] ^= 1
+        self.assertEqual(self.rejected("REPLACEMENT_SET", fixture, source, bytes(broken)).location["unauthorized_blocks"], [3])
+        gap = bytearray(candidate[:fixture.base + result["moved_hash_table"]["to"]] + b"\0" + candidate[fixture.base + result["moved_hash_table"]["to"]:])
+        for field in (8, 16, 20):
+            struct.pack_into("<I", gap, fixture.base + field, struct.unpack_from("<I", gap, fixture.base + field)[0] + 1)
+        self.rejected("APPEND_LAYOUT", fixture, source, bytes(gap), fixture.plan(source, bytes(gap), optional=False))
+        # 密钥跟着位置走的，挪了就解不开了。
+        fixture.blocks[3] = (49, 16, 4096, 0x80030200)
+        self.assertEqual(self.rejected("REPLACEMENT_SET", *attempt(fixture.source())).location["unauthorized_blocks"], [3])
 
     def test_checksums_of_replaced_members_are_cleared(self):
         # 五个块：places、script、object、没有名字的、(attributes) 自己。时间和 MD5 随便填一个数，只看有没有被动过。
@@ -597,12 +627,14 @@ class AppendOracleTests(unittest.TestCase):
         blocks[0] = (32, 8, 8, 0x81000000)
         # metadata完全等于源，意味着遗漏必需DOO replacement，先拒权限集合正确。
         self.rejected("REPLACEMENT_SET", fixture, source, fixture.candidate(source, blocks))
-        # 源允许非Single原块；候选改为Single但复用原offset，集合/size/flags均合法。
+        # 源允许非Single原块；候选改为Single、内容也对，但复用原offset：后面认不出名字的文件就给盖掉了。
         fixture.blocks[0] = (32, 8, 8, 0x80000000)
         source = fixture.source()
         blocks = fixture.candidate_parts(source)[0]
         blocks[0] = (32, 8, 8, 0x81000000)
-        self.rejected("REPLACEMENT_NOT_APPENDED", fixture, source, fixture.candidate(source, blocks))
+        candidate = bytearray(fixture.candidate(source, blocks))
+        candidate[fixture.base + 32:fixture.base + 40] = DOO_NEW
+        self.rejected("UNKNOWN_BYTES_DROPPED", fixture, source, bytes(candidate))
 
     def test_gap_and_overlap_and_table_padding(self):
         fixture, source = Fixture(), Fixture().source()

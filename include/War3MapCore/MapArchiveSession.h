@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -173,6 +174,8 @@ public:
     // 打开（或保存后）时核对过的归档目录里没有这个名字（含未列进文件清单的成员）。只说明那一版文件，不重新核对来源：
     // 适合导入前查重名这类问题，之后来源若被外部改动，由保存前的核对发现。只读审计会话一律返回 false。
     [[nodiscard]] bool OpenedDirectoryLacks(std::string_view name) const;
+    // 还加得下几个新文件：有文件认不出名字的图，文件表不能变大，只有空着的格子能用；别的图不限。
+    [[nodiscard]] std::size_t RoomForNewMembers() const noexcept { return roomForNewMembers_; }
     [[nodiscard]] Result<ArchiveExactMember> ReadExactMember(const std::string& name,
         const ArchiveExactMemberLimits& limits = {}) const;
     // 强制绑定合法期望源SHA，复用同一精确捕获与预算，仅散列拥有的字节，不解析成员内容。
@@ -196,7 +199,7 @@ public:
     [[nodiscard]] Result<MapArchiveSession> WithLeadingHeader(std::span<const std::byte> header) const;
     [[nodiscard]] const std::filesystem::path& SourcePath() const noexcept { return sourcePath_; }
     [[nodiscard]] const std::string& SourceSha256() const noexcept { return sourceSha256_; }
-    // removals：不写入候选的成员（改名 / 移动后的旧路径、删除的资源）。含匿名成员的归档不能删除成员。
+    // removals：不写入候选的成员（改名 / 移动后的旧路径、删除的资源）。图里有、文件清单没写的，不能换也不能删。
     [[nodiscard]] Result<ArchiveSaveResult> SaveCandidate(
         const std::filesystem::path& target,
         std::span<const MemberReplacement> replacements,
@@ -275,6 +278,7 @@ private:
     bool minimapAuditOnly_ = false;
     bool terrainAuditOnly_ = false;
     std::size_t opaqueMemberCount_ = 0;
+    std::size_t roomForNewMembers_ = (std::numeric_limits<std::size_t>::max)();
 };
 
 } // namespace War3Map

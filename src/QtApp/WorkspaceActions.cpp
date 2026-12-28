@@ -467,9 +467,9 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath, co
         const auto& session = *project_->archiveSession_;
         // 清单里连地图自己的文件都没写：改了存不回去，打开时就说。
         const bool viewOnly = !session.HasMember("war3map.w3i") && !session.OpenedDirectoryLacks("war3map.w3i");
-        AddDiagnostic(viewOnly ? tr("错误") : tr("警告"), tr("地图文件"), tr("MPQ_OPAQUE_MEMBERS_PRESERVED"),
+        AddDiagnostic(viewOnly ? tr("错误") : tr("信息"), tr("地图文件"), tr("MPQ_OPAQUE_MEMBERS_PRESERVED"),
             (viewOnly ? tr("这张图只能看，改了存不回去：图里的文件清单没有写地图自己的文件，多半是做过保护。一共有 %1 个文件认不出名字。")
-                : tr("有 %1 个文件认不出名字（文件清单里没写，或者名字用的是旧的中文编码），保存时原样留着。这张图只能改已有的文件，不能新加、删除和改名。"))
+                : tr("有 %1 个文件认不出名字（文件清单里没写，或者名字用的是旧的中文编码），保存时原样留着。"))
                 .arg(session.OpaqueMemberCount()));
     }
     for (const auto& diagnostic : intake.diagnostics)
