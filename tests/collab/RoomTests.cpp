@@ -456,6 +456,36 @@ void TestUnreliableHost(const Library& library) {
     });
 }
 
+// 还没进来过时，编辑器随时会关掉地图换一份：说了要重新准备以后，客户端不能再碰原来那份。
+void TestMapIsReplaced(const Library& library) {
+    RoomClient client({"Guest", {}}, "test");
+    const auto told = [&](const auto& message) { Require(client.Received(PackMessage(message)), "understood"); };
+    const auto open = [&](Peer& peer) { client.MapReady(peer.workspace, "00", [&](const std::string&) { return peer.workspace.Capture(); }); };
+    const auto mayEdit = [](const Peer& peer) { return peer.workspace.Allowed(MakeItemKey(ItemKind::Trigger, 1)); };
+    const WelcomeMessage welcome{7, "token", "room", {"map.w3x", "00", 1}, {}, false, {{1, 1, 0}}, 2};
+    RoomMember everything, nothing;
+    everything.id = nothing.id = 7;
+    nothing.rights = 0;
+    Peer first(StartDocument(library.catalog), library.catalog, 3), second(StartDocument(library.catalog), library.catalog, 4);
+
+    client.Connected();
+    told(welcome);
+    open(first);
+    told(MembersMessage{{nothing}});
+    Require(!mayEdit(first), "the open map follows the list");
+    told(MembersMessage{{everything}});
+    told(welcome); // 房间认不得打开的这份，要重新取
+    told(MembersMessage{{nothing}});
+    Require(mayEdit(first), "the map that is replaced is left alone");
+    open(second);
+    Require(!mayEdit(second), "the new one follows the list");
+
+    client.Disconnected();
+    client.Connected();
+    told(MembersMessage{{everything}});
+    Require(!mayEdit(second), "it may be gone before the room answers again");
+}
+
 // 光标位置不和别的消息排一队：比名单先到的等名单，人走了才到的不显示。换一条路连过来的人没有离开过。
 void TestWays() {
     using Kind = MessageWay::Kind;
@@ -729,6 +759,7 @@ int main(int argc, char** argv) {
         TestSeats(); lap("seats");
         TestFileNames(); lap("file names");
         TestUnreliableHost(library); lap("unreliable host");
+        TestMapIsReplaced(library); lap("another map");
         for (unsigned seed = 1; seed <= 8; ++seed) RoomRun(library, seed, 2 + seed % 4).Run(80);
         lap("rooms");
         TestDivergedVersions(library); lap("wrong versions");

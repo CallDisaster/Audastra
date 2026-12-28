@@ -50,6 +50,7 @@ void RoomClient::Disconnected() {
         for (auto& [id, member] : members_) if (std::exchange(member.online, false)) present_.insert(id);
     }
     news_.members = true;
+    if (!entered_) workspace_ = nullptr; // 接回来以前编辑器可能已经换了地图
     SetStage(entered_ ? Stage::Lost : Stage::Greeting);
 }
 
@@ -345,6 +346,7 @@ bool RoomClient::Received(std::string_view bytes) {
         resumeUntil_.reset();
         if (!entered_) {
             lineage_ = welcome_.lineage;
+            workspace_ = nullptr; // 从现在到 MapReady，编辑器随时会关掉原来那份
             stage_ = Stage::Opening; // 也可能是让本机重新取一次地图，所以总要通知
             news_.stage = true;
             return true;
