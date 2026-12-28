@@ -19,7 +19,7 @@ namespace War3Map::QtApp {
 struct RoomShake {
     RoomShake(QtProject::EditorProject& project, unsigned seed) : tools(project), random(seed) {}
     [[nodiscard]] int Pick(int count) { return static_cast<int>(random() % static_cast<unsigned>(count)); }
-    static void CloseEditors(QWidget& window);
+    static void CloseEditors(QWidget& window, Qt::Key key = Qt::Key_Return);
     QString Objects(QtProject::EditorProject& project);
     QString Assist(); // 像 AI 那样看状态、发言、领任务
     QString NewCode(const char* base);

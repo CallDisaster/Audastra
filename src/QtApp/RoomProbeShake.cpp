@@ -106,10 +106,10 @@ void ImportFile(QtProject::EditorProject& project, RoomShake& shake) {
 } // namespace
 
 // 就地改名的输入框开着时，别人的修改不会写进来；真的作者会按回车。
-void RoomShake::CloseEditors(QWidget& window) {
+void RoomShake::CloseEditors(QWidget& window, Qt::Key key) {
     for (auto* view : window.findChildren<QAbstractItemView*>())
         for (auto* editor : view->viewport()->findChildren<QLineEdit*>(Qt::FindDirectChildrenOnly)) {
-            QKeyEvent press(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
             QApplication::sendEvent(editor, &press);
         }
 }

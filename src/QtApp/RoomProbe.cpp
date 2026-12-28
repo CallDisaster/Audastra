@@ -551,7 +551,11 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
                 {"problems", QJsonArray::fromStringList(probe->shake->problems)}});
             put(own, "1");
         }, probe->shake->seconds * 1000 + 60000});
-        steps.push_back({"calm", [this, session, has, others] { War3Map::QtApp::RoomShake::CloseEditors(*this); return session->Settled() && has(others); }, [shot] { shot("shaken"); }, 60000, 5000});
+        // 最后一次改名撞上已有的名字时，按回车编辑框还留着等人改，别人的改动也就一直等着：按几次不行就取消。
+        steps.push_back({"calm", [this, session, has, others, tries = 0]() mutable {
+            War3Map::QtApp::RoomShake::CloseEditors(*this, ++tries > 20 ? Qt::Key_Escape : Qt::Key_Return);
+            return session->Settled() && has(others);
+        }, [shot] { shot("shaken"); }, 60000, 5000});
         steps.push_back({"compare", [session] { return session->Settled(); }, [finish] { finish(); }, 60000, 500});
         if (host) steps.push_back({"leave", [has] { return has("guest-result.json"); }, [session] { session->Leave(); }});
     } else if (host) {
