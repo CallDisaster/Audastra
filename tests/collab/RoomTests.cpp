@@ -620,6 +620,23 @@ void TestFileNames() {
     Require(alone.client.CurrentStage() == Stage::Live && !alone.client.Flush("files", 1) && held(alone) == onlyTower, "an older host gets no such file");
     told(FileNamesMessage{true});
     Require(held(alone).empty() && alone.client.Flush("files", 1), "a new one does");
+
+    // 名字很长的文件：位置和卡片带不下，去掉它们，不能让房主把人断开。
+    (void)alone.client.TakeOutgoing();
+    const RoomTarget roof{"assets", "asset", {}, "war3mapImported\\roof.blp"}, endless{"assets", "asset", {}, std::string(300, 'a')};
+    const std::vector<ChatCard> tooLong{{endless, "roof", {}}}, both{{roof, "roof", {}}, {endless, "roof", {}}};
+    alone.client.SetPresence(false, {endless, 1, false, {}, {}, {}});
+    alone.client.Say({false, "all", {}, tooLong});
+    alone.client.Say({false, "all", "look", both});
+    alone.client.EditTask({EditTaskMessage::Action::Add, false, 0, "paint it", tooLong});
+    const auto spoken = alone.client.TakeOutgoing();
+    Require(spoken.size() == 3, "a card alone that is left out says nothing");
+    const auto place = UnpackMessage<SetPresenceMessage>(spoken[0]);
+    const auto words = UnpackMessage<SayMessage>(spoken[1]);
+    const auto task = UnpackMessage<EditTaskMessage>(spoken[2]);
+    Require(place && place->presence.at == RoomTarget{"assets", {}, {}, {}} && place->presence.count == 1, "only the page is left of a long place");
+    Require(words && words->text == "look" && words->cards.size() == 1 && words->cards[0].at == roof, "a long card is left out");
+    Require(task && task->Reasonable() && task->cards.empty(), "of tasks too");
 }
 
 // 有一台记的版本号和房间对不上（不该发生，发生了要能自己恢复，不能一直发不出去）。

@@ -64,9 +64,22 @@ void RoomClient::Leave() {
     End(EndReason::Left);
 }
 
+// 房主收到太长的内容会当成坏消息断开。中文一个字占三个字节，文件名起得长一些就会碰到：位置只说在哪一页，卡片去掉。
 void RoomClient::SetPresence(bool agent, const MemberPresence& presence) {
-    ownPresence_[agent] = presence;
-    if (CanFlush()) Send(SetPresenceMessage{agent, presence}); // 接回来以后会补发
+    auto& own = ownPresence_[agent] = presence;
+    if (!own.at.Reasonable()) own.at = {own.at.page, {}, {}, {}};
+    if (CanFlush()) Send(SetPresenceMessage{agent, own}); // 接回来以后会补发
+}
+
+void RoomClient::Say(SayMessage message) {
+    std::erase_if(message.cards, [](const auto& card) { return !card.Reasonable(); });
+    if (!message.text.empty() || !message.cards.empty() || !message.picture.empty()) Keep(std::move(message));
+}
+
+void RoomClient::EditTask(EditTaskMessage message) {
+    std::erase_if(message.cards, [](const auto& card) { return !card.Reasonable(); });
+    if (message.action == EditTaskMessage::Action::Add) message.id = NextWord();
+    Keep(std::move(message));
 }
 
 void RoomClient::SetProfile(MemberProfile profile) {

@@ -44,8 +44,8 @@ public:
     bool TakeBack(); // 不让改的那些修改作废，见 SharedWorkspace::Withdraw。返回 false：还在等回执，或断线后还没补齐，之后再来
     // 断线时说的、还没送到的，接上以后会再发；离开房间就算了。
     // 新的任务和频道由本机编号：换了房主要再说一遍时，新房主认得是不是同一件。
-    void Say(SayMessage message) { Keep(std::move(message)); }
-    void EditTask(EditTaskMessage message) { if (message.action == EditTaskMessage::Action::Add) message.id = NextWord(); Keep(std::move(message)); }
+    void Say(SayMessage message);
+    void EditTask(EditTaskMessage message);
     void EditChannel(EditChannelMessage message) { if (message.action == EditChannelMessage::Action::Add) message.id = "c" + std::to_string(NextWord()); Keep(std::move(message)); }
     void SetPresence(bool agent, const MemberPresence& presence);
     void SetProfile(MemberProfile profile);
