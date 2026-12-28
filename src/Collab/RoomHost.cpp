@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <set>
 #include <tuple>
 #include <type_traits>
@@ -28,6 +29,12 @@ std::uint64_t NewEra() {
     std::uint64_t id = 0;
     FillRandom(&id, sizeof(id));
     return id;
+}
+// 频道的编号是 c 加上提出的人编的号，和任务的一起数，见 RoomClient::EditChannel。
+std::uint64_t NumberOf(std::string_view channel) {
+    std::uint64_t number = 0;
+    if (!channel.empty()) std::from_chars(channel.data() + 1, channel.data() + channel.size(), number);
+    return number;
 }
 void Unask(RoomTask& task) {
     task.asked = task.asker = 0;
@@ -74,6 +81,8 @@ void RoomHost::TakeOver(RoomInheritance from, Base base, std::uint32_t firstMemb
     for (auto& row : from.places) if (const auto member = members_.find(row.member); member != members_.end()) member->second.places = std::move(row.places);
     for (const auto& seat : from.will.keys) if (const auto member = members_.find(seat.member); member != members_.end()) { member->second.seat = seat.seat; member->second.key = seat.key; }
     for (const auto& entry : from.chat) if (const auto member = members_.find(entry.member); member != members_.end()) member->second.heard = (std::max)(member->second.heard, entry.word);
+    for (const auto& [id, number] : from.heard) if (const auto member = members_.find(id); member != members_.end()) member->second.heard = (std::max)(member->second.heard, number);
+    gone_ = std::move(from.gone);
     owner_ = from.will.owner;
     rank_ = from.will.rank + 1;
     leaked_ = from.will.leaked;
@@ -251,7 +260,8 @@ void RoomHost::Admit(Connection connection, std::int64_t nowMs, RoomRights right
         for (const auto& change : *missed) Send(connection, ChangeMessage{*change});
     }
     SendMembers(connection);
-    // 任务和频道排在聊天前面：房主没了由他接着开时，按聊天算每个人说到了第几句，再往前的不会有人补给他（TakeOver 里的 heard）。
+    // 任务、频道和已经删掉的排在聊天前面：房主没了由他接着开时，按聊天算每个人说到了第几句，再往前的不会有人补给他（TakeOver 里的 heard）。
+    if (!gone_.empty()) TellHeard({{}, gone_}, connection);
     Send(connection, TasksMessage{tasks_});
     Send(connection, ChannelsMessage{channels_});
     ChatMessage part;
@@ -266,6 +276,9 @@ void RoomHost::Admit(Connection connection, std::int64_t nowMs, RoomRights right
         bytes += size;
     }
     if (!part.entries.empty()) Send(connection, part);
+    HeardByMessage all;
+    for (const auto& [other, info] : members_) if (info.heard) all.rows.push_back({other, info.heard});
+    TellHeard(all, connection);
     for (const auto& [other, info] : members_)
         for (const auto& [agent, presence] : info.presence) Send(connection, PresenceMessage{other, agent, presence});
     const bool expected = std::exchange(member.expected, false);
@@ -277,10 +290,23 @@ void RoomHost::Welcome(Connection connection, const Member& member, const Common
     Send(connection, WelcomeMessage{member.info.id, member.token, roomKey_, base_.map, common, resumed, Now(), member.seat, member.heard});
 }
 
-void RoomHost::Hear(Connection connection, Member& member, std::uint64_t number) {
-    if (!number) return;
-    member.heard = number;
-    Send(connection, HeardMessage{number});
+void RoomHost::Hear(Connection connection, Member& member, std::uint64_t number, std::uint64_t gone) {
+    HeardByMessage news;
+    if (number) {
+        member.heard = number;
+        Send(connection, HeardMessage{number});
+        news.rows.push_back({member.info.id, number});
+    }
+    if (gone) {
+        KeepGone(gone_, gone);
+        news.gone.push_back(gone);
+    }
+    if (number || gone) TellHeard(news);
+}
+
+void RoomHost::TellHeard(const HeardByMessage& message, Connection only) {
+    for (const auto& [connection, link] : links_)
+        if (link.member && (!only || connection == only) && HasAbility(link.hello->version, kHeardAbility)) Send(connection, message);
 }
 
 bool RoomHost::TooOld(const HelloMessage& hello) const {
@@ -392,7 +418,7 @@ bool RoomHost::EditTask(EditTaskMessage message, const RoomMember& member, std::
     using Action = EditTaskMessage::Action;
     using State = RoomTask::State;
     if (message.action == Action::Add) {
-        if (message.text.empty() || std::ranges::find(tasks_, message.id, &RoomTask::id) != tasks_.end()) return false;
+        if (message.text.empty() || std::ranges::find(tasks_, message.id, &RoomTask::id) != tasks_.end() || std::ranges::find(gone_, message.id) != gone_.end()) return false;
         if (tasks_.size() >= RoomTask::kMaximumCount) {
             const auto done = std::ranges::find(tasks_, State::Done, &RoomTask::state);
             if (done == tasks_.end()) return false;
@@ -464,7 +490,7 @@ bool RoomHost::EditChannel(EditChannelMessage message) {
     const auto channel = std::ranges::find(channels_, message.id, &RoomChannel::id);
     if (message.action != Action::Remove && std::ranges::find(channels_, message.name, &RoomChannel::name) != channels_.end()) return false;
     if (message.action == Action::Add) {
-        if (channels_.size() >= RoomChannel::kMaximumCount || channel != channels_.end()) return false;
+        if (channels_.size() >= RoomChannel::kMaximumCount || channel != channels_.end() || std::ranges::find(gone_, NumberOf(message.id)) != gone_.end()) return false;
         channels_.push_back({std::move(message.id), std::move(message.name)});
         return true;
     }
@@ -612,9 +638,10 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
         // 只能看的人可以提一件事、请人做，不能领、改或删别人的。
         using Action = EditTaskMessage::Action;
         const bool allowed = member->info.rights || message->action == Action::Add || message->action == Action::Decline;
+        const auto gone = allowed && message->action == Action::Remove ? message->id : 0;
         if (allowed && EditTask(std::move(*message), member->info, nowMs)) Broadcast(TasksMessage{tasks_});
         else Send(connection, TasksMessage{tasks_}); // 没轮到他：给他看现在是谁在做
-        Hear(connection, *member, number); // 排在清单后面：他等到这一句再看清单，不会把自己刚领的看成没领
+        Hear(connection, *member, number, gone); // 排在清单后面：他等到这一句再看清单，不会把自己刚领的看成没领
         return true;
     }
     case RoomMessage::EditChannel: {
@@ -622,8 +649,9 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
         if (!message || !message->Reasonable()) return false;
         const auto number = message->number;
         if (Heard(*member, number)) return true;
+        const auto gone = member->info.rights && message->action == EditChannelMessage::Action::Remove ? NumberOf(message->id) : 0;
         if (member->info.rights && EditChannel(std::move(*message))) Broadcast(ChannelsMessage{channels_});
-        Hear(connection, *member, number);
+        Hear(connection, *member, number, gone);
         return true;
     }
     case RoomMessage::SetPresence: {

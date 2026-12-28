@@ -34,7 +34,7 @@ struct SplitRun {
     std::mt19937 random;
     std::vector<Seat> seats;
     bool gentle = false; // 只加东西、不删，用来查有没有丢
-    std::map<std::string, std::size_t> marks, words, tasks; // 谁加的、谁说的
+    std::map<std::string, std::size_t> marks, words, tasks, removed; // 谁加的、谁说的、谁删的
     std::int64_t now = 0;
     std::size_t told = 0, added = 0, takeovers = 0, yields = 0, splits = 0, replaced = 0, crashes = 0;
 
@@ -138,7 +138,8 @@ struct SplitRun {
         // 只有他自己见过的，跟着没了。
         std::erase_if(marks, [&](const auto& mark) { return mark.second == index && std::ranges::none_of(seats, [&](const auto& other) { return !other.gone && other.peer->units->FindObject(Unit(mark.first)); }); });
         std::erase_if(words, [&](const auto& word) { return word.second == index; });
-        std::erase_if(tasks, [&](const auto& task) { return task.second == index; });
+        std::erase_if(tasks, [&](const auto& task) { const auto gone = removed.find(task.first); return task.second == index || (gone != removed.end() && gone->second == index); });
+        std::erase_if(removed, [&](const auto& task) { return task.second == index; });
     }
 
     // ---- 换房主：和编辑器里的规则相同，只是不计时 ----
@@ -215,6 +216,15 @@ struct SplitRun {
         auto& client = *seats[index].client;
         const auto text = seats[index].name + " adds " + std::to_string(++told);
         if (Pick(3)) { words[text] = index; client.Say({false, "all", text, {}}); return; }
+        if (const auto& list = client.Tasks(); !list.empty() && Pick(4) == 0) {
+            const auto& task = list[static_cast<std::size_t>(Pick(static_cast<int>(list.size())))];
+            removed[task.text] = index;
+            EditTaskMessage message;
+            message.action = EditTaskMessage::Action::Remove;
+            message.id = task.id;
+            client.EditTask(std::move(message));
+            return;
+        }
         tasks[text] = index;
         client.EditTask({EditTaskMessage::Action::Add, false, 0, text, {}});
     }
@@ -289,7 +299,28 @@ struct SplitRun {
             quiet = Settled() ? quiet + 1 : 0;
         }
     }
-    // 第二个人断线时，第三个人加了任务和频道、说了话；他接回来，刚收到前面几条，房主的编辑器就没了，由他接着开。返回房主一共要给他几条。
+    void HostIsGone() { // 房主的编辑器没了，由第二个人接着开；第三个人先到，第四个人晚一点
+        seats[0].own->open = false;
+        seats[0].gone = true;
+        for (std::size_t i = 1; i < seats.size(); ++i) { seats[i].link.reset(); seats[i].client->Disconnected(); }
+        TakeOver(1);
+        Connect(2, seats[1].own);
+        for (int i = 0; i < 40; ++i) {
+            for (auto& message : seats[2].client->TakeOutgoing()) seats[2].link->up.push_back(std::make_shared<const std::string>(std::move(message)));
+            while (!seats[2].link->up.empty()) ToHost(2);
+            while (!seats[2].link->down.empty()) ToSeat(2);
+        }
+    }
+    void HandOverTo(std::size_t next) { // 房主说好由谁接着开，自己走
+        auto room = seats[0].own;
+        TakeOver(next);
+        room->host.HandOver({seats[next].member, {}}, true, now);
+        Distribute(*room);
+        room->open = false;
+        seats[0].gone = true;
+    }
+    // 第二个人断线时，第三个人加了任务和频道、说了话，第四个人又删掉了其中两样；他接回来，刚收到前面几条，房主的编辑器就没了，由他接着开。
+    // 返回房主一共要给他几条。
     std::size_t ComesBackHalfway(std::size_t received) {
         Settle();
         const auto room = seats[0].own;
@@ -305,20 +336,33 @@ struct SplitRun {
         seats[2].client->EditTask({EditTaskMessage::Action::Add, false, 0, "a task", {}});
         seats[2].client->EditChannel({EditChannelMessage::Action::Add, {}, "a channel"});
         seats[2].client->Say({false, "all", "a line", {}});
+        seats[2].client->EditTask({EditTaskMessage::Action::Add, false, 0, "a short task", {}});
+        seats[2].client->EditChannel({EditChannelMessage::Action::Add, {}, "a short channel"});
         send(2);
+        while (!seats[3].link->down.empty()) ToSeat(3);
+        EditTaskMessage remove;
+        remove.action = EditTaskMessage::Action::Remove;
+        remove.id = std::ranges::find(seats[3].client->Tasks(), "a short task", &RoomTask::text)->id;
+        seats[3].client->EditTask(remove);
+        seats[3].client->EditChannel({EditChannelMessage::Action::Remove, std::ranges::find(seats[3].client->Channels(), "a short channel", &RoomChannel::name)->id, {}});
+        seats[3].client->Say({false, "all", "not needed", {}});
+        tasks["a short task"] = 2;
+        words["not needed"] = removed["a short task"] = 3;
+        send(3);
         Connect(1, room);
         send(1);
         const auto all = seats[1].link->down.size();
         for (auto left = (std::min)(received, all); left; --left) ToSeat(1);
         room->open = false;
         seats[0].gone = true;
-        drop(1); drop(2);
+        drop(1); drop(2); drop(3);
         Require(seats[1].client->MayTakeOver(), "he may take over");
         TakeOver(1);
-        Connect(2, seats[1].own);
+        Connect(2, seats[1].own); Connect(3, seats[1].own);
         Settle();
         Check();
-        Require(std::ranges::count(seats[1].own->host.Channels(), "a channel", &RoomChannel::name) == 1, "one channel");
+        const auto channels = [&](const char* name) { return std::ranges::count(seats[1].own->host.Channels(), name, &RoomChannel::name); };
+        Require(channels("a channel") == 1 && channels("a short channel") == 0, "one channel");
         return all;
     }
     // 这句话在房间里出现在哪里，前后各是谁说的第几句。
@@ -345,10 +389,11 @@ struct SplitRun {
         }
         for (const auto& [text, author] : tasks) {
             const auto times = std::ranges::count(host.Tasks(), text, &RoomTask::text);
-            Require(times == 1, "one task: " + text + ", " + std::to_string(times));
+            Require(times == (removed.contains(text) ? 0 : 1), "one task: " + text + ", " + std::to_string(times) + (removed.contains(text) ? " after it was removed" : ""));
         }
+        for (const auto& [text, who] : removed) Require(std::ranges::find(host.Tasks(), text, &RoomTask::text) == host.Tasks().end(), "removed for good: " + text);
         std::cout << "split: members " << seats.size() << " splits " << splits << " takeovers " << takeovers << " yields " << yields << " crashes " << crashes << " reconnects " << replaced
-                  << " changes " << host.Ledger().Sequence() - 1 << " units " << marks.size() << " words " << words.size() << " tasks " << tasks.size() << std::endl;
+                  << " changes " << host.Ledger().Sequence() - 1 << " units " << marks.size() << " words " << words.size() << " tasks " << tasks.size() << " removed " << removed.size() << std::endl;
     }
 };
 
@@ -402,10 +447,40 @@ void TestRewind() {
     Require(!state.Rewind(29) && state.Rewind(30) == 30, "no way back past a new beginning");
 }
 
+// 换房主以前删掉的任务不会回来，后来由别人接过去的也还是他的。
+void TestSettledTasksStaySettled(const Library& library) {
+    using Action = EditTaskMessage::Action;
+    for (const bool leaves : {false, true}) {
+        SplitRun run(library, 61, 4, true);
+        run.Settle();
+        const auto host = [&]() -> const RoomHost& { return run.seats[1].link->room->host; };
+        const auto task = [&](std::string_view text) { return std::ranges::find(host().Tasks(), text, &RoomTask::text); };
+        const auto say = [&](std::size_t who, EditTaskMessage message) { run.seats[who].client->EditTask(std::move(message)); run.Settle(); };
+        for (const auto* text : {"removed", "passed on", "done"}) say(2, {Action::Add, false, 0, text, {}});
+        const auto id = [&](std::string_view text) { return task(text)->id; };
+        const auto on = [&](Action action, std::uint64_t which) { EditTaskMessage message; message.action = action; message.id = which; return message; };
+        say(3, on(Action::Remove, id("removed")));
+        say(2, on(Action::Take, id("passed on")));
+        say(2, on(Action::Release, id("passed on")));
+        say(3, on(Action::Take, id("passed on")));
+        say(3, on(Action::Finish, id("done")));
+        run.seats[3].client->Say({false, "all", "I am on it", {}});
+        run.Settle();
+        const auto before = host().Tasks();
+        Require(before.size() == 2 && task("passed on")->owner == run.seats[3].member && task("done")->state == RoomTask::State::Done, "as said");
+        if (leaves) { run.HandOverTo(1); } else run.HostIsGone();
+        run.Settle();
+        Require(&host() == &run.seats[1].own->host, "the second one goes on");
+        std::string now;
+        for (const auto& one : host().Tasks()) now += " " + one.text + "/" + std::to_string(static_cast<int>(one.state)) + "/" + std::to_string(one.owner);
+        Require(host().Tasks() == before, std::string(leaves ? "handed over" : "gone") + ": the list is the same:" + now);
+    }
+}
+
 void TestComingBackHalfway(const Library& library) {
     std::size_t all = 1;
     for (std::size_t received = 0; received <= all; ++received) {
-        try { all = SplitRun(library, 60, 3, true).ComesBackHalfway(received); }
+        try { all = SplitRun(library, 60, 4, true).ComesBackHalfway(received); }
         catch (const std::exception& error) { Require(false, "back halfway, " + std::to_string(received) + " received: " + error.what()); }
     }
     Require(all > 5, "the host tells him all at once");
@@ -483,6 +558,7 @@ int main(int argc, char** argv) {
         TestRewind(); lap("rewind");
         TestLeak(); lap("leak");
         TestComingBackHalfway(library); lap("back halfway");
+        TestSettledTasksStaySettled(library); lap("settled tasks");
         for (unsigned seed = 1; seed <= 10; ++seed) std::cout << "seed " << seed << std::endl, SplitRun(library, seed, 3 + seed % 3, true).Run(20'000);
         lap("nothing is lost");
         for (unsigned seed = 21; seed <= 26; ++seed) SplitRun(library, seed, 3 + seed % 3, true).Run(20'000, 1 + seed % 2);

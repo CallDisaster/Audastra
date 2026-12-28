@@ -124,7 +124,8 @@ private:
     [[nodiscard]] Member* MemberOf(Connection connection);
     // 他说的第 number 句办过没有；办完了告诉他。
     [[nodiscard]] static bool Heard(const Member& member, std::uint64_t number) noexcept { return number && number <= member.heard; }
-    void Hear(Connection connection, Member& member, std::uint64_t number);
+    void Hear(Connection connection, Member& member, std::uint64_t number, std::uint64_t gone = 0); // gone：他删掉的任务或频道
+    void TellHeard(const HeardByMessage& message, Connection only = 0); // 见 HeardByMessage
     [[nodiscard]] static bool Acceptable(const MemberProfile& profile);
     [[nodiscard]] static bool Acceptable(const SayMessage& message);
 
@@ -140,6 +141,7 @@ private:
     std::vector<ChatEntry> chat_, newChat_;
     std::vector<RoomTask> tasks_;
     std::vector<RoomChannel> channels_;
+    std::vector<std::uint64_t> gone_; // 删掉的任务和频道：换房主、两边并到一起时会有人再说一遍“加上”
     std::vector<Outgoing> outgoing_;
     std::vector<Request> requests_;
     std::vector<Connection> dropped_;

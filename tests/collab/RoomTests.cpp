@@ -539,7 +539,7 @@ void TestFileNames() {
         if (const auto change = UnpackMessage<ChangeMessage>(message)) return plain(change->change.writes);
         if (const auto snapshot = UnpackMessage<SnapshotMessage>(message)) return plain(snapshot->items);
         if (const auto items = UnpackMessage<ItemsMessage>(message)) return plain(items->items);
-        return MessageType(message) != RoomMessage::FileNames;
+        return MessageType(message) != RoomMessage::FileNames && MessageType(message) != RoomMessage::HeardBy;
     };
     const auto talk = [&] {
         for (bool more = true; more;) {
@@ -585,7 +585,15 @@ void TestFileNames() {
     Require(older.client.CurrentStage() == Stage::Live && !own.client.NamesAllowed() && !guest.client.NamesAllowed(), "an older editor is here");
     guest.Put(sky, "war3mapImported\\sky.blp"); guest.Put(tower, "war3mapImported\\塔.mdx");
     Require(guest.client.Flush("files", 1), "the plain one goes out");
+    guest.client.Say({false, "all", "look", {}});
+    guest.client.EditTask({EditTaskMessage::Action::Add, false, 0, "paint it", {}});
     talk();
+    EditTaskMessage remove;
+    remove.action = EditTaskMessage::Action::Remove;
+    remove.id = older.client.Tasks().front().id;
+    older.client.EditTask(remove);
+    talk();
+    Require(own.client.Tasks().empty() && older.client.Tasks().empty() && older.client.Chat().back().text == "look", "they talk to each other as before");
     Require(inRoom(sky) && !inRoom(tower) && own.Has(sky) && older.Has(sky) && held(guest) == onlyTower && !guest.workspace.HasUnsent() && !guest.client.Flush("files", 1),
         "the other one stays here and holds up nothing");
 

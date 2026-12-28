@@ -33,7 +33,7 @@ constexpr std::size_t kMaximumExtras = 128; // KKWE 有二三十个
 
 std::string VersionWithAbilities(std::string_view version) {
     std::string text(version);
-    text.append("+").append(kMatchAbility).append(".").append(kNamesAbility);
+    text.append("+").append(kMatchAbility).append(".").append(kNamesAbility).append(".").append(kHeardAbility);
     return text;
 }
 

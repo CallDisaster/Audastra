@@ -134,6 +134,8 @@ private:
     bool welcomed_ = false;        // 这一条连接上房主已经让进来了
     static constexpr std::size_t kKeptWords = 200, kKeptWordBytes = 8 * 1024 * 1024;
     std::uint64_t spoken_ = 0, heard_ = 0; // 说到第几号、房主听到第几号
+    std::map<std::uint32_t, std::uint64_t> heardBy_; // 手里的清单把每个人说到第几号算进去了，见 HeardByMessage
+    std::vector<std::uint64_t> gone_;                // 已经删掉的任务和频道
     std::deque<std::pair<std::uint64_t, std::string>> words_; // 最近说的。听到了的也留一阵：换了房主，新房主不一定听到过
     std::size_t wordBytes_ = 0;
     bool tasksHidden_ = false; // 清单到了，可是本机刚动的还没算进去

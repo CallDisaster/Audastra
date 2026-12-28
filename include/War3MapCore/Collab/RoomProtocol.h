@@ -21,6 +21,7 @@ inline constexpr std::uint32_t kRoomProtocol = 1; // 消息格式变了就加一
 // 收到认不得的话会断开连接，所以没说过会的，不能把新的话发给他；来宾要等房主先说过，才对房主说。
 inline constexpr std::string_view kMatchAbility = "match"; // 一起测试，见 RoomMatch.h
 inline constexpr std::string_view kNamesAbility = "names"; // 图里的文件能用中文起名，见 FileNamesMessage
+inline constexpr std::string_view kHeardAbility = "heard"; // 换房主时不用把旧话再说一遍，见 HeardByMessage
 [[nodiscard]] std::string VersionWithAbilities(std::string_view version);
 [[nodiscard]] bool HasAbility(std::string_view version, std::string_view ability);
 
@@ -34,7 +35,7 @@ enum class RoomMessage : std::uint8_t {
     FileInfo = 41, FileData = 42, Snapshot = 43, Items = 44, Closed = 45, NoFile = 46, Tasks = 47, Heard = 48, Channels = 49,
     Succession = 50, Will = 51, HandOver = 52, MeetAnswer = 53,
     Match = 54, MatchNews = 55, MatchGo = 56, MatchData = 57, MatchFile = 58, MatchBlock = 59, AskMatchBlocks = 60,
-    FileNames = 61,
+    FileNames = 61, HeardBy = 62,
     // 双向：保持连接、测延迟
     Ping = 64, Pong = 65,
 };
@@ -59,7 +60,7 @@ struct MessageWay {
     case RoomMessage::Say: case RoomMessage::EditTask: case RoomMessage::OfferMatch: case RoomMessage::MatchFile: return 1024u * 1024;
     case RoomMessage::Hello: case RoomMessage::SetProfile: case RoomMessage::FileData: case RoomMessage::Succession:
     case RoomMessage::GiveMatchBlock: case RoomMessage::MatchBlock: case RoomMessage::WantMatchBlocks: case RoomMessage::AskMatchBlocks: case RoomMessage::MatchNews:
-    case RoomMessage::Match: return 128u * 1024;
+    case RoomMessage::Match: case RoomMessage::HeardBy: return 128u * 1024;
     default: return 16u * 1024;
     }
 }
@@ -243,6 +244,24 @@ struct HeardMessage { // 他说的话、动的任务，到第几号为止都办�
     std::uint64_t number = 0;
     static void Fields(auto& self, auto& archive) { archive(self.number); }
 };
+// 他手里的任务、频道和聊天里，每个人说到第几号为止都算进去了（排在那些内容后面）；还有哪些任务和频道已经删掉（排在聊天前面）。
+// 由他接着开时照这个算，别人不用把旧话再说一遍：不然删掉的又回来，后来由别人接过去的又退回去。只对说过自己会的人说，没有听到的就按聊天里最后一句算。
+struct HeardByMessage {
+    static constexpr auto kType = RoomMessage::HeardBy;
+    struct Row {
+        std::uint32_t member = 0;
+        std::uint64_t number = 0;
+        static void Fields(auto& self, auto& archive) { archive(self.member, self.number); }
+    };
+    std::vector<Row> rows;
+    std::vector<std::uint64_t> gone;
+    static void Fields(auto& self, auto& archive) { archive(self.rows, self.gone); }
+};
+inline void KeepGone(std::vector<std::uint64_t>& gone, std::uint64_t id) { // 只留最近的
+    if (std::ranges::find(gone, id) != gone.end()) return;
+    if (gone.size() >= 1000) gone.erase(gone.begin());
+    gone.push_back(id);
+}
 struct ChatMessage {
     static constexpr auto kType = RoomMessage::Chat;
     std::vector<ChatEntry> entries;
@@ -423,6 +442,8 @@ struct RoomInheritance {
     std::vector<ChatEntry> chat;
     std::vector<RoomTask> tasks;
     std::vector<RoomChannel> channels;
+    std::map<std::uint32_t, std::uint64_t> heard; // 见 HeardByMessage
+    std::vector<std::uint64_t> gone;
     std::vector<RoomMember> members; // online：应该马上就会连过来
     std::vector<MemberPlaces> places;
     WillMessage will;

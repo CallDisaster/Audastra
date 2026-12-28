@@ -950,7 +950,7 @@ void TestRules() {
     guest.Matches().Act(ActMatchMessage::Action::Stop);
     Require(!guest.Matches().Able() && guest.TakeOutgoing().empty(), "an old host hears nothing new");
     // 版本号后面的标记。
-    Require(VersionWithAbilities("0.8.1") == "0.8.1+match.names" && HasAbility(VersionWithAbilities("0.8.1"), "match") && HasAbility(VersionWithAbilities("0.8.1"), "names") && HasAbility("0.8.1+match", "match") && HasAbility("0.9+x.match.y", "match") && !HasAbility("0.8.1", "match")
+    Require(VersionWithAbilities("0.8.1") == "0.8.1+match.names.heard" && HasAbility(VersionWithAbilities("0.8.1"), "match") && HasAbility(VersionWithAbilities("0.8.1"), "names") && HasAbility(VersionWithAbilities("0.8.1"), "heard") && HasAbility("0.8.1+match", "match") && HasAbility("0.9+x.match.y", "match") && !HasAbility("0.8.1", "match")
         && !HasAbility("0.8.1+matches", "match") && !HasAbility("0.8.1+", "match") && !HasAbility("match", "match"), "marks");
     // 房主乱说：来宾不接受，更不会开游戏。
     Room other(2, "liar");

@@ -101,6 +101,8 @@ RoomInheritance RoomClient::Inherit() const {
     all.chat = chat_;
     all.tasks = tasks_;
     all.channels = channels_;
+    all.heard = heardBy_;
+    all.gone = gone_;
     for (const auto& [id, member] : members_) { all.members.push_back(member); all.members.back().online = present_.contains(id) && (!member.host || (handedTo_ && follows_)); }
     all.places = succession_.rows;
     std::erase_if(all.places, [&](const auto& row) { return row.member == welcome_.member; });
@@ -323,6 +325,7 @@ bool RoomClient::Received(std::string_view bytes) {
         welcomed_ = true;
         toldNames_ = false;
         handedTo_ = 0;
+        heardBy_.clear(); // 是照上一个房主的清单数的，这一个的还没到
         // 换过房主、或者重新开过房：两边不一样的那一段聊天重新收，那一段里的改动记录也不算了。
         const auto& common = welcome_.common;
         if (!chat_.empty() && chat_.back().number > common.chat) {
@@ -499,6 +502,13 @@ bool RoomClient::Received(std::string_view bytes) {
         if (!message) return false;
         heard_ = (std::max)(heard_, message->number);
         if (AllHeard() && std::exchange(tasksHidden_, false)) news_.tasks = true;
+        return true;
+    }
+    case RoomMessage::HeardBy: {
+        const auto message = UnpackMessage<HeardByMessage>(bytes);
+        if (!message || !welcomed_) return false;
+        for (const auto& row : message->rows) { auto& heard = heardBy_[row.member]; heard = (std::max)(heard, row.number); }
+        for (const auto id : message->gone) KeepGone(gone_, id);
         return true;
     }
     case RoomMessage::Closed:
