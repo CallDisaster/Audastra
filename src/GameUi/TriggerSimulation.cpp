@@ -815,7 +815,7 @@ Result<TriggerSimulator> TriggerSimulator::Prepare(std::vector<MapScriptText> sc
     Result<TriggerSimulator> result;
     state->programs.reserve(state->scripts.size());
     for (std::size_t i = 0; i < state->scripts.size(); ++i) {
-        state->programs.push_back(Jass::detail::ParseProgram(state->scripts[i].text));
+        state->programs.push_back(Jass::detail::ParseProgram(state->scripts[i].text, nullptr, true));
         const ProgramFile& program = state->programs.back();
         for (const auto& error : program.errors) {
             result.diagnostics.push_back(Diagnostic{DiagnosticSeverity::Error, kSubsystem, "AUI_SIM_SYNTAX",

@@ -1,6 +1,7 @@
 #include "War3MapCore/ProjectStore.h"
 
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Text/Utf8Scalar.h"
 
 #include <Windows.h>
 
@@ -151,22 +152,6 @@ private:
         }
         return true;
     }
-    static void Utf8(std::string& result, std::uint32_t code) {
-        if (code < 0x80) result.push_back(static_cast<char>(code));
-        else if (code < 0x800) {
-            result.push_back(static_cast<char>(0xC0 | (code >> 6)));
-            result.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-        } else if (code < 0x10000) {
-            result.push_back(static_cast<char>(0xE0 | (code >> 12)));
-            result.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-            result.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-        } else {
-            result.push_back(static_cast<char>(0xF0 | (code >> 18)));
-            result.push_back(static_cast<char>(0x80 | ((code >> 12) & 0x3F)));
-            result.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-            result.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-        }
-    }
     bool String(std::string& result) {
         if (!Take('"')) return false;
         while (position_ < text_.size()) {
@@ -194,7 +179,7 @@ private:
                     if (!Hex(low) || low < 0xDC00 || low > 0xDFFF) return false;
                     code = 0x10000 + ((code - 0xD800) << 10) + low - 0xDC00;
                 } else if (code >= 0xDC00 && code <= 0xDFFF) return false;
-                Utf8(result, code);
+                Text::Detail::AppendUtf8Scalar(result, code);
                 break;
             }
             default: return false;

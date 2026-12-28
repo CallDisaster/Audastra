@@ -1,4 +1,5 @@
 #include "War3MapCore/Services/LuaTestEval.h"
+#include "War3MapCore/Jass/AsciiNames.h"
 #include "War3MapCore/Lua/LuaSyntax.h"
 #include "War3MapCore/Runtime/LuaTestMailbox.h"
 #include "TestTriggerCopy.h"
@@ -23,7 +24,7 @@ Result<LuaTestEvalPlan> AddLuaTestEvalTrigger(Trigger::TriggerDocument& copy, co
     if (!reads.Succeeded() || !reads.value) return {std::nullopt, reads.diagnostics};
     LuaTestEvalPlan plan;
     for (const auto& read : *reads.value)
-        plan.reads.emplace_back(read.request, "udg_" + read.name + (read.index.empty() ? "" : "[" + read.index + "]"));
+        plan.reads.emplace_back(read.request, "udg_" + Jass::AsciiName(read.name) + (read.index.empty() ? "" : "[" + read.index + "]"));
     const auto trigger = detail::AddTestTrigger(copy, catalog, kLuaTestEvalCategory, kLuaTestEvalTrigger, "agent-eval",
         request.actions, "Lua.TestEval", "LUA_TEST_EVAL", mapObjects);
     if (!trigger.Succeeded() || !trigger.value) return {std::nullopt, trigger.diagnostics};

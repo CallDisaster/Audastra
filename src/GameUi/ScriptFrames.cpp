@@ -202,7 +202,7 @@ void Analyzer::Group(const std::string& function, UiApiFamily family, ScriptUiCa
 }
 
 void Analyzer::Script(const MapScriptText& script) {
-    const auto program = Jass::detail::ParseProgram(script.text);
+    const auto program = Jass::detail::ParseProgram(script.text, nullptr, true);
     std::size_t errors = program.errors.size();
 
     // 全局常量（只取常量，普通全局变量可能在运行时被改写）。

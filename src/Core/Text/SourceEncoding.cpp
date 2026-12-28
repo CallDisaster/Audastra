@@ -93,11 +93,7 @@ std::string ReadableUtf8(std::string_view text) {
         const auto one = ReadSourceScalar(text, at, SourceEncoding::Gbk);
         if (!one.Succeeded()) { readable += '?'; ++at; continue; }
         at += one.value->bytes;
-        const auto code = one.value->codepoint; // GBK 里没有 0xFFFF 以上的
-        const auto tail = [&](int shift) { readable += static_cast<char>(0x80 | (code >> shift & 0x3F)); };
-        if (code < 0x80) readable += static_cast<char>(code);
-        else if (code < 0x800) { readable += static_cast<char>(0xC0 | code >> 6); tail(0); }
-        else { readable += static_cast<char>(0xE0 | code >> 12); tail(6); tail(0); }
+        Detail::AppendUtf8Scalar(readable, one.value->codepoint);
     }
     return readable;
 }

@@ -339,6 +339,7 @@ CodeCheckResult CheckCode(const CodeCheckRequest& request, std::stop_token cance
             cursors.push_back({source.name, source.text});
         }
         auto options = request.jass;
+        options.wideNames = true;
         options.syntaxOnly = !request.context.complete;
         options.collectSymbols = request.context.complete;
         options.cancel = actualCancel;

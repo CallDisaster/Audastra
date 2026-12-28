@@ -24,15 +24,14 @@ bool IsWord(const Token& token, std::string_view word) {
 
 class Scanner {
 public:
-    explicit Scanner(std::string_view text, CheckBudget* budget) : text_(text), budget_(budget) {
+    Scanner(std::string_view text, CheckBudget* budget, bool wideNames) : text_(text), budget_(budget), wideNames_(wideNames) {
         program_.text = text;
     }
 
     VProgram Run() {
         if (budget_) budget_->RegisterSource(text_.size());
         ScanDirectives();
-        LexOptions options;
-        options.blockComments = true;
+        const LexOptions options{.blockComments = true, .wideNames = wideNames_};
         if (budget_) {
             auto lexed = LexJassBounded(text_, options, budget_->RemainingTokens(), budget_);
             if (!lexed.Succeeded()) budget_->RejectLexical(std::move(lexed.diagnostics));
@@ -638,13 +637,14 @@ private:
     VProgram program_;
     Parser* parser_ = nullptr;
     CheckBudget* budget_ = nullptr;
+    bool wideNames_ = false;
     std::size_t nesting_ = 0;
 };
 
 } // namespace
 
-VProgram ScanVJass(std::string_view text, CheckBudget* budget) {
-    return Scanner(text, budget).Run();
+VProgram ScanVJass(std::string_view text, CheckBudget* budget, bool wideNames) {
+    return Scanner(text, budget, wideNames).Run();
 }
 
 std::string ScopedFinalName(std::string_view library, std::string_view name, Visibility visibility) {

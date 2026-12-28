@@ -1,5 +1,6 @@
 #include "War3MapCore/Feedback/Privacy.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Text/Utf8Scalar.h"
 
 #include <miniz.h>
 
@@ -48,23 +49,6 @@ bool ValidUtf8(std::string_view text) {
     return true;
 }
 
-void AppendUtf8(std::string& out, std::uint32_t cp) {
-    if (cp < 0x80) out.push_back(static_cast<char>(cp));
-    else if (cp < 0x800) {
-        out.push_back(static_cast<char>(0xc0 | (cp >> 6)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3f)));
-    } else if (cp < 0x10000) {
-        out.push_back(static_cast<char>(0xe0 | (cp >> 12)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3f)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3f)));
-    } else {
-        out.push_back(static_cast<char>(0xf0 | (cp >> 18)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3f)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3f)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3f)));
-    }
-}
-
 bool ReadUnicode(std::string_view text, std::size_t offset, std::uint32_t& cp) {
     if (offset + 6 > text.size() || text[offset] != '\\' || text[offset + 1] != 'u') return false;
     cp = 0;
@@ -102,7 +86,7 @@ Result<std::string> NormalizeEncoded(std::string_view text) {
                     i += 6;
                 } else if (cp >= 0xdc00 && cp <= 0xdfff)
                     return Failure<std::string>("FEEDBACK_TEXT_ENCODING", "反馈包含不完整的 Unicode 转义。");
-                AppendUtf8(out, cp);
+                Text::Detail::AppendUtf8Scalar(out, cp);
                 changed = true;
                 continue;
             }

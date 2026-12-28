@@ -53,7 +53,14 @@ struct LexOptions {
     bool directiveComments = false; // 改名阶段保留 //! 指令，避免把未展开模板当普通注释漏过。
     // vJass/Zinc 的 : { } ; % ! & | && || += -= *= /= ++ -- ->：只做改名的阶段须原样跨过，语法交给后续编译器判定。
     bool vjassOperators = false;
+    // 名字可以含中文等文字（按 UTF-8 读，范围见 NameLetters.h）；认不出的字符仍是 Invalid 记号，不整段拒绝。
+    bool wideNames = false;
+    // 跳过 //! novjass 到 //! endnovjass 之间的说明文字；和 directiveComments 一起用。
+    bool skipNovjass = false;
 };
+
+// 一行 //! 指令的指令名（如 textmacro）；不是指令行时为空。
+[[nodiscard]] std::string_view DirectiveWord(std::string_view line) noexcept;
 
 // 对整段文本分词；结尾总有一个 End 记号。字符串可以跨行（WE 与 jasshelper 都会写出）。
 [[nodiscard]] std::vector<Token> LexJass(std::string_view text, const LexOptions& options = {});
@@ -67,7 +74,7 @@ struct LexOptions {
     CheckBudget* budget = nullptr);
 
 // 显式来源编码：严格验证全部标量，任何错误都不返回部分tokens；offset仍指向原字节。
-// 首批标识符支持ASCII及CJK统一表意文字基本区/扩展A（U+4E00–9FFF/U+3400–4DBF）。
+// 标识符支持ASCII和 NameLetters.h 里能用在名字中的文字；
 // 其他有效标量仅允许留在字符串、注释和rawcode中；不猜编码、不转码或归一化。
 [[nodiscard]] Result<std::vector<Token>> LexJass(
     std::string_view text, Text::SourceEncoding encoding, const LexOptions& options = {});
@@ -85,7 +92,8 @@ struct LexOptions {
 // 仅缓存最近一个标量，不保留整篇解码表，也不成为新的预处理/保存通道。
 class LexerSource {
 public:
-    LexerSource(std::string_view text, std::optional<Text::SourceEncoding> encoding);
+    // wholeCharacters：没有声明编码时也按 UTF-8 认出整个字（不合法的字节仍逐个算），报错才不会只剩半个字。
+    LexerSource(std::string_view text, std::optional<Text::SourceEncoding> encoding, bool wholeCharacters = false, bool wideNames = false);
     [[nodiscard]] bool Good() const noexcept { return diagnostics_.empty(); }
     [[nodiscard]] std::size_t Width(std::size_t at);
     [[nodiscard]] std::size_t IdentifierWidth(std::size_t at, bool first, bool dollar = false);
@@ -96,6 +104,8 @@ private:
     [[nodiscard]] Text::SourceScalar Scalar(std::size_t at);
     std::string_view text_;
     std::optional<Text::SourceEncoding> encoding_;
+    bool wholeCharacters_ = false;
+    bool wideNames_ = false;
     std::optional<Text::SourceScalar> cached_;
     std::vector<Diagnostic> diagnostics_;
 };

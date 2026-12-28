@@ -7,6 +7,7 @@
 #include <algorithm>
 
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Jass/AsciiNames.h"
 #include "War3MapCore/Lua/LuaApiCatalog.h"
 #include "War3MapCore/Services/LuaRuntimeCatalog.h"
 #include "War3MapCore/Trigger/TriggerDocument.h"
@@ -31,7 +32,7 @@ std::shared_ptr<const Lua::ApiCatalog> EditorProject::LuaRuntimeCatalog() {
         for (const auto& variable : triggerDocument_->variables) {
             auto type = variable.typeName.text + (variable.isArray ? " array" : "");
             key += variable.name.text + ':' + type + '\n';
-            globals.emplace_back("udg_" + variable.name.text, std::move(type));
+            globals.emplace_back("udg_" + Jass::AsciiName(variable.name.text), std::move(type));
         }
     }
     if (!luaRuntimeCatalog_ || key != luaRuntimeCatalogKey_) {

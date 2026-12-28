@@ -2,7 +2,7 @@
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Script/ScriptPipeline.h"
 #include "War3MapCore/Jass/ByteLexical.h"
-#include "War3MapCore/Jass/IdentifierRewrite.h"
+#include "War3MapCore/Jass/NameLetters.h"
 #include <algorithm>
 #include <cwctype>
 #include <map>
@@ -30,7 +30,12 @@ Result<std::string> AuditText(const Jass::PreprocessResult& result, std::size_t&
             continue;
         }
         const auto c = static_cast<unsigned char>(text[at]);
-        if (c >= 128) { failureLine = line; return Result<std::string>::Failure("Script.RemoveAudit", "TRIGGER_REMOVE_PREPROCESS_ENCODING", "执行代码含未映射的非ASCII标识符，不能声明完整引用覆盖。"); }
+        if (c >= 128) {
+            // 中文名字照原样留着，和代码里写的一致，才对得上要删的变量。
+            const auto letter = Text::Detail::ReadUtf8Scalar(text, at);
+            if (letter.Valid() && Jass::IsNameLetter(letter.codepoint)) { at += letter.bytes; continue; }
+            failureLine = line; return Result<std::string>::Failure("Script.RemoveAudit", "TRIGGER_REMOVE_PREPROCESS_ENCODING", "执行代码含未映射的非ASCII标识符，不能声明完整引用覆盖。");
+        }
         if (c == '\r' || (c == '\n' && (!at || text[at - 1] != '\r'))) ++line;
         ++at;
     }
@@ -197,21 +202,6 @@ static Result<Trigger::RemovalPreprocessCoverage> CaptureCoverage(
         auto map = MapTemplateSourceLines(expanded.text, *evaluated.value);
         expanded.sourceMap = map.ComposeWith(expanded.sourceMap, static_cast<std::uint32_t>(Lines(evaluated.value->text).size()));
         expanded.text = std::move(evaluated.value->text);
-    }
-    if (framework) {
-        const auto rewriteHash = Sha256Text(expanded.text); if (!rewriteHash.Succeeded()) return {{}, rewriteHash.diagnostics};
-        Jass::IdentifierRewriteRequest rewrite;
-        rewrite.text = expanded.text; rewrite.encoding = Text::SourceEncoding::Utf8;
-        rewrite.sourceName = "remove-template.j"; rewrite.expectedInputSha256 = *rewriteHash.value;
-        rewrite.globalScopeIdentity = "map:root";
-        const auto mapped = Jass::RewriteUdgIdentifiers(rewrite);
-        if (!mapped.Succeeded() || !mapped.value) {
-            result.complete = false; result.incompleteReason = "旧版标识符映射未完成";
-            for (const auto& d : mapped.diagnostics) result.incompleteReason += "；" + d.code + ":" + d.message;
-            return Out::Success(std::move(result));
-        }
-        expanded.text = mapped.value->text;
-        identity += "identifier-rule:" + mapped.value->ruleVersion + "\n" + mapped.value->outputSha256 + "\n";
     }
     const auto mainLines = Lines(request.mainText);
     struct Appended { std::size_t begin, end; std::string file; std::vector<std::size_t> lines; };

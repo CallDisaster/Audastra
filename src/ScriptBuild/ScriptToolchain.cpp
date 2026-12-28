@@ -9,7 +9,7 @@
 #include "War3MapCore/Jass/ScriptTextSource.h"
 #include "War3MapCore/Trigger/UiCallbackActions.h"
 #include "War3MapCore/Jass/VJass.h"
-#include "War3MapCore/Jass/IdentifierRewrite.h"
+#include "War3MapCore/Jass/AsciiNames.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Script/MapRuntimeBoot.h"
 #include "War3MapCore/Script/ScriptFrameworkInputs.h"
@@ -534,10 +534,8 @@ bool RunBuiltinCheck(PipelineResult& result, const ToolchainOptions& options, co
     check.deadline = started + kScriptCheckTime;
     check.returnBug = AllowReturnBug(options);
     Jass::SourceLexicalView finalView;
-    if (options.frameworkInputs && result.frameworkIdentifierReport &&
-        !result.frameworkIdentifierReport->lexicalView.opaque.empty()) {
-        auto rebound = RebindFrameworkLexicalView(script, result.frameworkIdentifierReport->text,
-            result.frameworkIdentifierReport->lexicalView);
+    if (options.frameworkInputs && result.asciiNames && !result.asciiNames->view.opaque.empty()) {
+        auto rebound = RebindFrameworkLexicalView(script, result.asciiNames->text, result.asciiNames->view);
         if (!rebound.Succeeded()) {
             result.diagnostics.insert(result.diagnostics.end(), rebound.diagnostics.begin(), rebound.diagnostics.end());
             stage.exitCode = 1; return false;
@@ -631,7 +629,7 @@ bool PipelineResult::Succeeded() const noexcept {
     return syntaxChecked && !HasError(*this);
 }
 
-PipelineResult CompileMapScript(std::string_view generated, const ToolchainOptions& requested, const TemplateContext& templates) {
+static PipelineResult RunStages(std::string_view generated, const ToolchainOptions& requested, const TemplateContext& templates) {
     PipelineResult result;
     std::error_code error;
     auto options = requested;
@@ -928,30 +926,24 @@ PipelineResult CompileMapScript(std::string_view generated, const ToolchainOptio
         Fail(result, "WORKDIR_WRITE", "无法写入 4_template.j");
         return result;
     }
-    if (options.frameworkInputs) {
+    // 游戏和外部编译器的名字只认 ASCII：作者起的中文名字从这里起换成固定的写法，报错时再换回来。
+    auto compileInput = dir / "4_template.j";
+    if (options.frameworkInputs || Jass::HasWideCharacters(evaluated.text)) {
         auto& stage = BeginStage(result, options, "identifier", dir / "5_identifier.j");
         const auto started = Clock::now();
-        auto digest = Sha256Text(evaluated.text);
-        if (!digest.Succeeded()) { result.diagnostics.insert(result.diagnostics.end(), digest.diagnostics.begin(), digest.diagnostics.end()); return result; }
-        Jass::IdentifierRewriteRequest request;
-        request.text = evaluated.text; request.encoding = Text::SourceEncoding::Utf8;
-        const auto sourceName = (dir / "4_template.j").u8string();
-        request.sourceName.assign(sourceName.begin(), sourceName.end());
-        request.expectedInputSha256 = *digest.value; request.globalScopeIdentity = "map:root";
-        if (result.frameworkPreprocessSources) request.lexicalView = &frameworkEvaluatedView;
-        auto rewritten = Jass::RewriteUdgIdentifiers(request);
-        for (auto& diagnostic : rewritten.diagnostics) result.diagnostics.push_back(std::move(diagnostic));
-        if (!rewritten.Succeeded()) { stage.exitCode = 1; return result; }
-        result.frameworkIdentifierReport = std::make_shared<const Jass::IdentifierRewriteResult>(std::move(*rewritten.value));
-        evaluated.text = result.frameworkIdentifierReport->text;
+        auto renamed = Jass::UseAsciiNames(evaluated.text, result.frameworkPreprocessSources ? &frameworkEvaluatedView : nullptr);
+        for (auto& diagnostic : renamed.diagnostics) result.diagnostics.push_back(std::move(diagnostic));
+        if (!renamed.Succeeded()) { stage.exitCode = 1; return result; }
+        result.asciiNames = std::make_shared<const Jass::AsciiNames>(std::move(*renamed.value));
+        evaluated.text = result.asciiNames->text;
         stage.elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started);
-        stage.log = "根udg词法改名 " + std::to_string(result.frameworkIdentifierReport->mappings.size()) +
-            " 项；" + result.frameworkIdentifierReport->ruleVersion;
+        stage.log = "中文名字 " + std::to_string(result.asciiNames->names.size()) + " 个";
         if (!WriteFile(stage.output, evaluated.text)) {
-            Fail(result, "WORKDIR_WRITE", "无法写出标识符阶段副本"); return result;
+            Fail(result, "WORKDIR_WRITE", "无法写入 5_identifier.j"); return result;
         }
+        compileInput = stage.output;
         // 翻译器不必保留检查pragma；在翻译前检查已拥有的阶段文本，防止原例外被隐藏。
-        if (!CheckFrameworkPragmas(result, evaluated.text, stage.output)) { stage.exitCode = 1; return result; }
+        if (options.frameworkInputs && !CheckFrameworkPragmas(result, evaluated.text, stage.output)) { stage.exitCode = 1; return result; }
     }
 
     std::optional<GameScripts> scripts;
@@ -966,7 +958,7 @@ PipelineResult CompileMapScript(std::string_view generated, const ToolchainOptio
     }
     if (!translated) {
         // jasshelper 翻译并调用 pjass 检查
-        if (!RunJassHelper(result, options, dir / (options.frameworkInputs ? "5_identifier.j" : "4_template.j"), dir / "6_vjass.j")) return result;
+        if (!RunJassHelper(result, options, compileInput, dir / "6_vjass.j")) return result;
         auto output = ReadFile(dir / "6_vjass.j");
         if (!output) {
             Fail(result, "JASSHELPER_OUTPUT", "无法读取 jasshelper 输出");
@@ -1030,6 +1022,15 @@ PipelineResult CompileMapScript(std::string_view generated, const ToolchainOptio
     result.script = std::move(finalScript);
     result.syntaxChecked = true;
     VerifyLayout(result, options);
+    return result;
+}
+
+PipelineResult CompileMapScript(std::string_view generated, const ToolchainOptions& options, const TemplateContext& templates) {
+    auto result = RunStages(generated, options, templates);
+    if (result.asciiNames && !result.asciiNames->names.empty()) {
+        for (auto& diagnostic : result.diagnostics) diagnostic.message = Jass::RestoreNames(diagnostic.message, *result.asciiNames);
+        for (auto& stage : result.stages) stage.log = Jass::RestoreNames(stage.log, *result.asciiNames);
+    }
     return result;
 }
 

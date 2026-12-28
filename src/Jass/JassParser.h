@@ -147,7 +147,7 @@ struct ProgramFile {
 };
 
 // 解析顶层声明；函数体只定位记号范围（由 ParseFunctionBody 单独解析，可并行）。
-[[nodiscard]] ProgramFile ParseProgram(std::string_view text, CheckBudget* budget = nullptr);
+[[nodiscard]] ProgramFile ParseProgram(std::string_view text, CheckBudget* budget = nullptr, bool wideNames = false);
 // 已完成严格编码词法的内部入口；token 的 text 生命周期仍由调用者持有。
 [[nodiscard]] ProgramFile ParseProgram(std::vector<Token> tokens, CheckBudget* budget = nullptr);
 

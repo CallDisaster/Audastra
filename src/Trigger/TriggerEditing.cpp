@@ -1652,13 +1652,18 @@ Result<AtomicRenameReceipt> TriggerDocumentEditor::RenameVariableAtomic(
         [variableId](const auto& variable) { return variable.id == variableId; });
     if (target == document.variables.end())
         return RenameResult::Failure("Trigger.Edit", "VARIABLE_MISSING", "找不到目标变量。");
-    if (name.empty() || name.size() > 4096 || name.find('\0') != std::string::npos
-        || std::any_of(name.begin(), name.end(), [](unsigned char c) {
-            return c < 128 && c != '_' && !(c >= 'a' && c <= 'z')
-                && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9');
-        }) || (name.front() >= '0' && name.front() <= '9'))
-        return RenameResult::Failure("Trigger.Edit", "VARIABLE_NAME_INVALID",
-            "变量名须为标识符，不能含空白、标点、NUL、开头数字或超过 4096 字节。");
+    if (name.empty() || name.size() > 4096)
+        return RenameResult::Failure("Trigger.Edit", "VARIABLE_NAME_INVALID", "变量名不能为空，也不能超过 4096 字节。");
+    if (name.front() >= '0' && name.front() <= '9')
+        return RenameResult::Failure("Trigger.Edit", "VARIABLE_NAME_INVALID", "变量名不能用数字开头。");
+    // 中文和全角符号都可以，编译前会换成 ASCII。
+    const auto bad = std::find_if(name.begin(), name.end(), [](unsigned char c) {
+        return c < 128 && c != '_' && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9');
+    });
+    if (bad != name.end())
+        return RenameResult::Failure("Trigger.Edit", "VARIABLE_NAME_INVALID", "变量名里不能有"
+            + (*bad == ' ' ? std::string("空格") : *bad < ' ' || *bad == 0x7F ? std::string("看不见的字符") : "“" + std::string(1, *bad) + "”")
+            + "，可以用字母、数字、下划线和中文。");
     if (const auto valid = WtgWctCodec{}.Validate(document, catalog); !valid.Succeeded())
         return RenameFailure(valid.diagnostics);
     AtomicRenameReceipt receipt;

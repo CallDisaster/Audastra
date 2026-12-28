@@ -58,6 +58,22 @@ void CheckChineseSourceNames() {
     request.context.declarations.back().name = "触发器/图.j";
     Require(Has(CheckCode(request), "CODE_CHECK_SOURCE_AMBIGUOUS"), "two sources of the same Chinese name were accepted");
 }
+// 作者起的中文名字：JASS 和 vJass 都直接认，报错写原名。
+void CheckChineseNames() {
+    const std::string code = "globals\ninteger udg_计数 = 0\nendglobals\nfunction 加一 takes integer 数 returns nothing\n"
+        "set udg_计数 = udg_计数 + 数\nendfunction\n";
+    for (const auto language : {CodeLanguage::Jass, CodeLanguage::VJass}) {
+        auto request = Full(code + "function Test takes nothing returns nothing\ncall 加一(1)\nendfunction\n");
+        request.language = language;
+        const auto good = CheckCode(request);
+        Require(good.Succeeded(), good.diagnostics.empty() ? "Chinese names were refused" : good.diagnostics.front().message.c_str());
+        request.source.text = code + "function Test takes nothing returns nothing\ncall 减一(1)\nendfunction\n";
+        const auto bad = CheckCode(request);
+        Require(bad.completed && !bad.Succeeded() && std::any_of(bad.diagnostics.begin(), bad.diagnostics.end(), [](const auto& diagnostic) {
+            return diagnostic.line == 8 && diagnostic.message.find("减一") != std::string::npos;
+        }), "an unknown Chinese name was not reported by its own name");
+    }
+}
 void CheckOriginsAndGeneratedContext() {
     auto request = Full("function Test takes nothing returns nothing\ncall MissingNative()\nendfunction\n");
     request.prefix = "globals\ninteger value = 0\nendglobals\n";
@@ -242,7 +258,7 @@ void CheckDisabledDraftIsActuallyParsed() {
 }
 int main() {
     try {
-        CheckSemanticsAndActualIndex(); CheckChineseSourceNames(); CheckOriginsAndGeneratedContext(); CheckVJassLuaAndHardStops();
+        CheckSemanticsAndActualIndex(); CheckChineseSourceNames(); CheckChineseNames(); CheckOriginsAndGeneratedContext(); CheckVJassLuaAndHardStops();
         CheckDeclarationMessagesUseAuthorLocations();
         CheckVJassRequiresInPartialContext();
         CheckDisabledDraftIsActuallyParsed();

@@ -1,6 +1,6 @@
 #include "War3MapCore/Jass/JassChecker.h"
-#include "War3MapCore/Jass/IdentifierRewrite.h"
-#include "War3MapCore/Hash.h"
+#include "War3MapCore/Jass/AsciiNames.h"
+#include "War3MapCore/Text/SourceEncoding.h"
 #include "../src/Jass/JassLexer.h"
 
 #include <algorithm>
@@ -286,94 +286,69 @@ void TestBoundedByteLexer() {
         "长注释初始容量很小且保留真实End位置");
 }
 
-void TestIdentifierRewrite() {
-    using Text::SourceEncoding;
-    const auto requestFor = [](std::string_view text, SourceEncoding encoding = SourceEncoding::Utf8) {
-        IdentifierRewriteRequest request;
-        request.text = text;
-        request.encoding = encoding;
-        request.sourceName = "合并阶段.j";
-        request.expectedInputSha256 = *Sha256Text(text).value;
-        request.globalScopeIdentity = "map-script/root";
-        return request;
+// 作者起的中文名字：编译前逐字换成 ASCII，报错时换回来。
+void TestAsciiNames() {
+    const auto use = [](std::string_view text) {
+        auto result = UseAsciiNames(text);
+        Require(result.Succeeded(), "换名失败：" + (result.diagnostics.empty() ? std::string() : result.diagnostics.front().message));
+        return std::move(*result.value);
     };
-    const std::string source = "\xEF\xBB\xBF" "globals\r\n  integer udg_变量=1 // udg_变量\r"
-        "integer array udg_数组\nstring keep=\"udg_变量\"\ninteger raw='中A'\nendglobals\n"
-        "/* udg_变量 */\nfunction Read takes nothing returns integer\nlocal integer xgdg_A=0\n"
-        "set udg_数组[udg_变量]=udg_变量+xgdg_A\nreturn udg_数组[udg_变量]\nendfunction\n";
-    const auto rewritten = RewriteUdgIdentifiers(requestFor(source));
-    Require(rewritten.Succeeded() && rewritten.value->coverage == IdentifierRewriteCoverage::RootGlobalJass
-        && rewritten.value->mappings.size() == 2, "根中文标量/数组绑定成功");
-    const auto& renamed = *rewritten.value;
-    const auto& scalar = renamed.mappings[0];
-    Require(scalar.references.size() == 3 && renamed.mappings[1].references.size() == 2
-        && scalar.declaration.origin.offset == source.find("udg_变量") && scalar.declaration.line == 2
-        && scalar.codepoints == U"udg_变量" && scalar.generatedName.size() == 26
-        && scalar.declaration.origin.fingerprint == renamed.inputSha256, "声明、真实引用计数和字节来源绑定");
-    std::string expected = source;
-    std::vector<std::pair<std::size_t, std::size_t>> replacements;
-    for (std::size_t i = 0; i < renamed.mappings.size(); ++i) {
-        const auto& mapping = renamed.mappings[i];
-        replacements.emplace_back(static_cast<std::size_t>(mapping.declaration.origin.offset), i);
-        for (const auto& reference : mapping.references) replacements.emplace_back(static_cast<std::size_t>(reference.origin.offset), i);
-    }
-    std::sort(replacements.rbegin(), replacements.rend());
-    for (const auto& [offset, i] : replacements) expected.replace(offset, renamed.mappings[i].originalBytes.size(), renamed.mappings[i].generatedName);
-    Require(renamed.text == expected && renamed.outputSha256 == *Sha256Text(expected).value, "除报告标识符跨度外逐字节相同");
-    // 严格JASS checker不解释BOM/块注释；移去已保留的两段再证明生成名是合法JASS变量。
-    auto checkable = renamed.text.substr(3);
-    const auto comment = checkable.find("/* udg_变量 */");
-    checkable.erase(comment, std::string("/* udg_变量 */").size());
-    Require(Check(checkable).Succeeded(), "真实声明/下标/右值的生成名通过既有严格类型检查");
-    for (const auto& [encoding, name] : std::vector<std::pair<SourceEncoding, std::string>>{
-        {SourceEncoding::Utf8, "udg_变量"}, {SourceEncoding::Gbk, "udg_\xB1\xE4\xC1\xBF"}}) {
-        const auto text = "globals\ninteger unrelated\ninteger " + name + "\nendglobals\n";
-        auto request = requestFor(text, encoding);
-        request.sourceName = "elsewhere.j";
-        const auto result = RewriteUdgIdentifiers(request);
-        Require(result.Succeeded() && result.value->mappings[0].generatedName == scalar.generatedName,
-            "编码、来源文件、声明位置及无关变量不参与稳定名");
-        request.globalScopeIdentity = "other-script/root";
-        Require(RewriteUdgIdentifiers(request).value->mappings[0].generatedName != scalar.generatedName, "语义域参与稳定名");
-    }
-    // “实数变量的值”事件把变量名写在字符串里，要跟着变量改；别处同样的文字不动。
-    const std::string watching = "globals\nreal udg_变量\nendglobals\nfunction F takes trigger t returns nothing\n"
-        "call TriggerRegisterVariableEvent(t, \"udg_变量\", EQUAL, 1)\ncall BJDebugMsg(\"udg_变量\")\nendfunction\n";
-    const auto watched = RewriteUdgIdentifiers(requestFor(watching));
-    Require(watched.Succeeded() && watched.value->mappings[0].references.size() == 1
-        && watched.value->text.find("TriggerRegisterVariableEvent(t, \"" + watched.value->mappings[0].generatedName + "\", EQUAL") != std::string::npos
-        && watched.value->text.find("BJDebugMsg(\"udg_变量\")") != std::string::npos, "事件里的变量名跟着改，普通文字不改");
-    const std::string gbk = "globals\ninteger udg_\xB1\xE4\xC1\xBF\nstring s=\"\x9C\x5C\x5C\"\nendglobals\n";
-    const auto gbkResult = RewriteUdgIdentifiers(requestFor(gbk, SourceEncoding::Gbk));
-    Require(gbkResult.Succeeded() && gbkResult.value->text.find("\"\x9C\x5C\x5C\"") != std::string::npos, "按字节闭合的GBK字面量未被改名或转码");
-    const std::string base = "globals\ninteger udg_变量\nendglobals\n";
-    const auto reject = [&](std::string_view text, std::string_view code) {
-        const auto result = RewriteUdgIdentifiers(requestFor(text));
-        Require(!result.value && !result.diagnostics.empty() && result.diagnostics.front().code == code, "拒绝且无部分结果：" + std::string(code));
+    Require(AsciiName("udg_变量A") == "udg_u53d8u91cfA" && AsciiName("\xF0\xA0\xAE\xB7") == "v020bb7" && AsciiName("Plain_1") == "Plain_1",
+        "每个字换成码点，ASCII 不动");
+    Require(ScriptName("英雄（1）") == "英雄uff081uff09", "生成脚本时只换名字里不能用的字符");
+    Require(FirstBadNameCharacter("英雄①") .empty() && FirstBadNameCharacter("英雄（1）") == "（" && FirstBadNameCharacter("1号") == "1"
+        && FirstBadNameCharacter("a b") == " " && FirstBadNameCharacter("笑😀") == "😀", "指出名字里第一个不能用的字符");
+
+    // 注释、rawcode 和普通字符串不动，名字之外逐字节相同（BOM、三种换行都在内）。
+    const auto script = [](std::string_view number, std::string_view array, std::string_view function, std::string_view local) {
+        const auto n = std::string(number), a = std::string(array), f = std::string(function), l = std::string(local);
+        return "\xEF\xBB\xBF" "globals\r\n  integer " + n + "=1 // udg_变量\r" "integer array " + a + "\nstring keep=\"udg_变量\"\ninteger raw='中A'\nendglobals\n"
+            "/* udg_变量 */\nfunction " + f + " takes nothing returns integer\nlocal integer " + l + "=0\n"
+            "set " + a + "[" + n + "]=" + n + "+" + l + "\nreturn " + a + "[" + n + "]\nendfunction\n";
     };
-    reject(base + "function F takes integer udg_变量 returns nothing\nendfunction\n", "IDENTIFIER_REWRITE_SHADOW_UNSUPPORTED");
-    reject(base + "function F takes nothing returns nothing\nlocal integer udg_变量\nendfunction\n", "IDENTIFIER_REWRITE_SHADOW_UNSUPPORTED");
-    reject(base + "function F takes nothing returns nothing\ncall udg_变量()\nendfunction\n", "IDENTIFIER_REWRITE_UNBOUND");
-    reject(base + "function F takes nothing returns integer\nreturn xgdg_A\nendfunction\n", "IDENTIFIER_REWRITE_LEGACY_ALIAS_UNPROVEN");
-    reject("library L\n" + base + "endlibrary\n", "IDENTIFIER_REWRITE_SCOPE_UNSUPPORTED");
-    reject("//! textmacro X\n" + base, "IDENTIFIER_REWRITE_UNEXPANDED");
-    reject(base + "globals\ninteger " + scalar.generatedName + "\nendglobals\n", "IDENTIFIER_REWRITE_NAME_CONFLICT");
-    reject(base + base, "IDENTIFIER_REWRITE_DECLARATION_CONFLICT");
-    auto limited = requestFor(source);
-    limited.limits.maxReferences = 1;
-    Require(!RewriteUdgIdentifiers(limited).value, "引用总预算不返回部分脚本");
-    limited = requestFor(base);
-    limited.limits.maxOutputBytes = base.size();
-    Require(!RewriteUdgIdentifiers(limited).value, "展开输出预算");
-    limited = requestFor(base);
-    limited.expectedInputSha256[0] = 'z';
-    Require(!RewriteUdgIdentifiers(limited).value, "冻结输入变化拒绝");
-    limited.encoding.reset();
-    Require(RewriteUdgIdentifiers(limited).diagnostics.front().code == "IDENTIFIER_REWRITE_ENCODING", "缺编码拒绝");
-    const std::string noCandidate = "function 中文 takes nothing returns integer\nreturn xgdg_Custom\nendfunction\n";
-    const auto skipped = RewriteUdgIdentifiers(requestFor(noCandidate));
-    Require(skipped.Succeeded() && skipped.value->text == noCandidate && skipped.value->mappings.empty()
-        && skipped.value->coverage == IdentifierRewriteCoverage::NoCandidate, "无候选不擅自判定或改动无关中文/旧别名语义");
+    const auto named = use(script("udg_变量", "udg_数组", "取值", "临时"));
+    Require(named.text == script("udg_u53d8u91cf", "udg_u6570u7ec4", "u53d6u503c", "u4e34u65f6"), "变量、函数、局部变量一起换，别处不变\n" + named.text);
+    Require(named.names.size() == 4 && named.names[0].before == "udg_变量" && named.names[0].line == 2 && named.names[0].uses == 4
+        && named.names[2].before == "取值" && named.names[2].line == 8, "记下每个名字第一次出现的行和次数");
+    Require(RestoreNames("第 8 行：函数 u53d6u503c 里 udg_u53d8u91cf 没有赋值（u0041、uXYZW、u53d）", named)
+        == "第 8 行：函数 取值 里 udg_变量 没有赋值（u0041、uXYZW、u53d）", "报错里换回原名，长得像的别的文字不动");
+    const auto plain = std::string("function F takes nothing returns nothing\ncall BJDebugMsg(\"中文\") // 说明\nendfunction\n");
+    Require(!HasWideCharacters(plain) && HasWideCharacters("set 甲 = 1") && HasWideCharacters("//! textmacro A\nset 甲 = 1")
+        && use(plain).text == plain && use(plain).names.empty(), "没有中文名字的脚本不动");
+
+    // 检查器：编辑时直接认中文名字；保存前的最终检查只认换过的。
+    const std::string body = "globals\ninteger udg_变量 = 0\nendglobals\nfunction 加一 takes integer 数 returns nothing\n"
+        "local integer 和 = udg_变量 + 数\nset udg_变量 = 和\nendfunction\nfunction F takes nothing returns nothing\ncall 加一(1)\nendfunction\n";
+    JassCheckOptions wide; wide.wideNames = true;
+    Expect(body, 0, "", "编辑器里检查中文名字", wide);
+    Require(!Check(body).Succeeded(), "最终检查不放过没有换掉的中文名字");
+    Require(Check(use(body).text).Succeeded(), "换过以后通过最终检查");
+    const auto missing = Check(body + "function G takes nothing returns nothing\ncall 减一(1)\nendfunction\n", wide);
+    Require(!missing.Succeeded() && missing.diagnostics.front().message.find("减一") != std::string::npos, "报错写中文原名\n" + Codes(missing));
+    const auto wrong = Check("function F takes nothing returns nothing\ncall DoNothing（）\nendfunction\n", wide);
+    Require(!wrong.Succeeded() && Codes(wrong).find("（") != std::string::npos && Text::IsUtf8(Codes(wrong)), "写错的全角括号整个显示，不会只剩半个字\n" + Codes(wrong));
+
+    // 按名字找变量或函数的调用：字符串里的名字跟着换，普通文字不换。
+    const auto lookups = use("function F takes trigger t returns nothing\ncall TriggerRegisterVariableEvent(t, \"udg_变量\", EQUAL, 1)\n"
+        "call BJDebugMsg(\"udg_变量\")\ncall ExecuteFunc(\"开始\")\ncall ExecuteFunc(SCOPE_PREFIX + (\"开始\"))\ncall ExecuteFunc(\"开始，现在\")\nendfunction\n");
+    Require(lookups.text == "function F takes trigger t returns nothing\ncall TriggerRegisterVariableEvent(t, \"udg_u53d8u91cf\", EQUAL, 1)\n"
+        "call BJDebugMsg(\"udg_变量\")\ncall ExecuteFunc(\"u5f00u59cb\")\ncall ExecuteFunc(SCOPE_PREFIX + (\"u5f00u59cb\"))\ncall ExecuteFunc(\"开始，现在\")\nendfunction\n",
+        "只换按名字找的\n" + lookups.text);
+
+    // vJass：库、结构、宏的名字；逐字换，所以 vJass 自己拼出来的名字也对得上。novjass 里的说明不动。
+    const auto library = use("library 工具 initializer 开始\nstruct 点\nprivate integer 值=0\nmethod 取 takes nothing returns integer\nreturn .值\nendmethod\nendstruct\n"
+        "public function 开始 takes nothing returns nothing\ncall 工具_开始()\nendfunction\nendlibrary\nstatic if LIBRARY_工具 then\nendif\n"
+        "//! textmacro 生成 takes 名字\nset $名字$_数 = 1\n//! endtextmacro\n//! runtextmacro 生成(\"英雄\")\n"
+        "//! novjass\n这里随便写：set 甲 = 1\n//! endnovjass\nset 乙 = 1\n");
+    Require(library.text == "library u5de5u5177 initializer u5f00u59cb\nstruct u70b9\nprivate integer u503c=0\nmethod u53d6 takes nothing returns integer\nreturn .u503c\nendmethod\nendstruct\n"
+        "public function u5f00u59cb takes nothing returns nothing\ncall u5de5u5177_u5f00u59cb()\nendfunction\nendlibrary\nstatic if LIBRARY_u5de5u5177 then\nendif\n"
+        "//! textmacro u751fu6210 takes u540du5b57\nset $u540du5b57$_u6570 = 1\n//! endtextmacro\n//! runtextmacro u751fu6210(\"英雄\")\n"
+        "//! novjass\n这里随便写：set 甲 = 1\n//! endnovjass\nset u4e59 = 1\n", "vJass 的名字一起换\n" + library.text);
+    Require(library.names.back().before == "乙" && library.names.back().line == 21, "跳过的说明照样数行号");
+
+    const auto taken = UseAsciiNames("globals\ninteger udg_变量\ninteger udg_u53d8u91cf\nendglobals\n");
+    Require(!taken.Succeeded() && taken.diagnostics.front().code == "SCRIPT_NAME_TAKEN" && taken.diagnostics.front().message.find("udg_变量") != std::string::npos,
+        "换成的写法已经有人用时写明是哪两个");
 }
 
 } // namespace
@@ -388,7 +363,7 @@ int main() {
         TestParallel();
         TestEncodedLexer();
         TestBoundedByteLexer();
-        TestIdentifierRewrite();
+        TestAsciiNames();
     } catch (const std::exception& error) {
         std::cerr << "JassChecker: " << error.what() << '\n';
         return 1;

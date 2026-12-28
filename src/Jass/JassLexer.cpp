@@ -1,6 +1,8 @@
 #include "JassLexer.h"
 #include "War3MapCore/Jass/ByteLexical.h"
+#include "War3MapCore/Jass/NameLetters.h"
 #include "War3MapCore/ScriptLimits.h"
+#include "War3MapCore/Text/Utf8Scalar.h"
 #include "JassCheckBudget.h"
 
 #include <algorithm>
@@ -9,8 +11,8 @@
 
 namespace War3Map::Jass::detail {
 
-LexerSource::LexerSource(std::string_view text, std::optional<Text::SourceEncoding> encoding)
-    : text_(text), encoding_(encoding) {
+LexerSource::LexerSource(std::string_view text, std::optional<Text::SourceEncoding> encoding, bool wholeCharacters, bool wideNames)
+    : text_(text), encoding_(encoding), wholeCharacters_(wholeCharacters), wideNames_(encoding.has_value() || wideNames) {
     if (encoding && *encoding != Text::SourceEncoding::Utf8 && *encoding != Text::SourceEncoding::Gbk) {
         Error("SOURCE_ENCODING_INVALID", "来源编码枚举无效；不猜测编码。", 0, 0);
     } else if (encoding && text.size() > kScriptBytes) {
@@ -33,6 +35,10 @@ Text::SourceScalar LexerSource::Scalar(std::size_t at) {
             Error("SOURCE_LEX_CONTROL", "来源包含NUL或Ctrl-Z控制字符；不截断后续原字节。", at, 1);
             return {};
         }
+        if (first >= 0x80 && wholeCharacters_) {
+            const auto scalar = Text::Detail::ReadUtf8Scalar(text_, at);
+            if (scalar.Valid()) return {scalar.codepoint, static_cast<std::uint32_t>(at), scalar.bytes};
+        }
         return {first, static_cast<std::uint32_t>(at), 1};
     }
     if (cached_ && cached_->offset == at) return *cached_;
@@ -52,8 +58,17 @@ std::size_t LexerSource::IdentifierWidth(std::size_t at, bool first, bool dollar
     const auto c = scalar.codepoint;
     const bool ascii = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
         || (!first && c >= '0' && c <= '9') || (dollar && c == '$');
-    const bool han = encoding_ && ((c >= 0x3400 && c <= 0x4DBF) || (c >= 0x4E00 && c <= 0x9FFF));
-    return ascii || han ? scalar.bytes : 0;
+    // 一个字节的不合法内容和 U+0080–00FF 的数值相同，不能当成拉丁字母。
+    return ascii || (wideNames_ && scalar.bytes > 1 && IsNameLetter(c)) ? scalar.bytes : 0;
+}
+
+std::string_view DirectiveWord(std::string_view line) noexcept {
+    const auto trim = [&line] { line.remove_prefix((std::min)(line.find_first_not_of(" \t"), line.size())); };
+    trim();
+    if (!line.starts_with("//!")) return {};
+    line.remove_prefix(3);
+    trim();
+    return line.substr(0, line.find_first_of(" \t\r\n"));
 }
 
 namespace {
@@ -77,7 +92,7 @@ class Lexer {
 public:
     Lexer(std::string_view text, const LexOptions& options, std::optional<Text::SourceEncoding> encoding = {},
         std::optional<std::size_t> maxTokens = {}, CheckBudget* budget = nullptr)
-        : text_(text), options_(options), source_(text, encoding), maxTokens_(maxTokens), budget_(budget) {}
+        : text_(text), options_(options), source_(text, encoding, true, options.wideNames), maxTokens_(maxTokens), budget_(budget) {}
 
     Result<std::vector<Token>> Run() {
         std::vector<Token> tokens;
@@ -116,6 +131,7 @@ public:
                     || (options_.directiveComments && text_.substr(start).starts_with("//!"))) {
                     const auto token = Make(TokenKind::Pragma, start, at_ - start);
                     if (!AppendToken(tokens, token)) return TokenBudgetFailure(token.offset, token.text.size());
+                    if (options_.skipNovjass && DirectiveWord(token.text) == "novjass") SkipNovjass();
                 }
                 continue;
             }
@@ -166,6 +182,18 @@ private:
         token.line = line_;
         token.offset = static_cast<std::uint32_t>(start);
         return token;
+    }
+
+    // 停在 endnovjass 那一行前面的换行上，那一行照常读；没有配对时跳到结尾。
+    void SkipNovjass() {
+        while (at_ < text_.size()) {
+            const auto next = at_ + (text_[at_] == '\r' && Next(1) == '\n' ? 2 : 1);
+            auto end = next;
+            while (end < text_.size() && text_[end] != '\n' && text_[end] != '\r') { Tick(); ++end; }
+            if (DirectiveWord(text_.substr(next, end - next)) == "endnovjass") return;
+            ++line_;
+            at_ = end;
+        }
     }
 
     void SkipBlockComment() {

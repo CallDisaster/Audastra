@@ -676,7 +676,7 @@ Result<ScriptSimulator> ScriptSimulator::Prepare(std::vector<MapScriptText> scri
     bool found = false;
     for (std::size_t i = 0; i < state->scripts.size() && !found; ++i) {
         if (state->scripts[i].language != ScriptLanguage::Jass) continue;
-        auto program = Jass::detail::ParseProgram(state->scripts[i].text);
+        auto program = Jass::detail::ParseProgram(state->scripts[i].text, nullptr, true);
         const auto match = std::find_if(program.functions.begin(), program.functions.end(),
             [&](const auto& decl) { return decl.name == function; });
         if (match == program.functions.end()) continue;

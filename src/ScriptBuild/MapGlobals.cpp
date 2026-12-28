@@ -1,6 +1,7 @@
 #include "MapSections.h"
 
 #include "ScriptNames.h"
+#include "War3MapCore/Jass/AsciiNames.h"
 #include "War3MapCore/Script/ScriptToolchainLayout.h"
 #include "War3MapCore/Trigger/TriggerTypes.h"
 
@@ -115,7 +116,7 @@ std::size_t WriteGlobals(MapContext& context, const std::vector<std::string>& tr
     out.Line("// User-defined");
     for (const auto& variable : context.in.triggers->variables) {
         const std::string type = JassType(catalog, types, variable.typeName.text);
-        const std::string name = "udg_" + variable.name.text;
+        const std::string name = "udg_" + Jass::ScriptName(variable.name.text);
         if (variable.isArray != 0) out.Line(Padded(type + " array", 23) + " " + name);
         else Declare(out, type, name, DeclaredDefault(type));
     }
@@ -169,7 +170,7 @@ void WriteInitGlobals(MapContext& context) {
     for (const auto& variable : context.in.triggers->variables) {
         const std::string value = InitialValue(context, types, variable);
         if (value.empty()) continue;
-        const std::string name = "udg_" + variable.name.text;
+        const std::string name = "udg_" + Jass::ScriptName(variable.name.text);
         if (variable.isArray == 0) {
             out.Line("set " + name + " = " + value);
             continue;

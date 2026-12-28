@@ -1,5 +1,6 @@
 #include "LuaTriggerEmitter.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Jass/AsciiNames.h"
 #include "War3MapCore/Script/LuaAuthorCode.h"
 #include "War3MapCore/ScriptLimits.h"
 
@@ -106,7 +107,7 @@ void Emitter::Prepare() {
     for (const auto& variable : document_.variables) {
         currentNode_ = variable.id; currentOrigin_ = variable.origin;
         const auto type = Base(variable.typeName.text);
-        if (!Identifier(variable.name.text) || !KnownType(type) || type == "nothing"
+        if (!Identifier(Jass::AsciiName(variable.name.text)) || !KnownType(type) || type == "nothing"
             || !variables_.emplace(variable.name.text, &variable).second)
             Fail("LUA_VARIABLE_INVALID", "变量名称/类型无效或重名。");
         if ((variable.isArray != 0 && variable.isArray != 1) || (variable.hasDefault != 0 && variable.hasDefault != 1)
@@ -200,7 +201,7 @@ void Emitter::Globals() {
     for (const auto& variable : document_.variables) {
         currentNode_ = variable.id; currentOrigin_ = variable.origin;
         const auto type = Base(variable.typeName.text);
-        const auto name = "udg_" + variable.name.text;
+        const auto name = "udg_" + Jass::AsciiName(variable.name.text);
         const auto declarationStart = output_.Size();
         output_.Line(name + " = " + (variable.isArray ? "__forge_array(" + Default(type) + ")" : Default(type)));
         output_.Record(declarationStart, 0, variable.id, LuaSourceSpanKind::Variable);
@@ -273,7 +274,7 @@ void Emitter::StatementBody(const Trigger::EcaNode& node, MappedText& output) {
             // 把索引和右侧副作用显式排好序，避免右侧改变下标变量后写入另一格。
             output.Line("local key = " + Argument(*target.indexArgument, "integer").code);
             output.Line("local value = " + value.code);
-            output.Line("udg_" + target.value.text + "[key] = value");
+            output.Line("udg_" + Jass::AsciiName(target.value.text) + "[key] = value");
         } else output.Line(variable.code + " = " + value.code);
         output.End(); output.Line("end");
         return;

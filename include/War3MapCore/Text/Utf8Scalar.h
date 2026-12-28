@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 namespace War3Map::Text::Detail {
@@ -37,6 +38,15 @@ struct Utf8ScalarResult {
     if (value < minimum || (value >= 0xD800 && value <= 0xDFFF) || value > 0x10FFFF)
         return {0, 0, length, Utf8ScalarError::InvalidScalar};
     return {value, length, length, Utf8ScalarError::None};
+}
+
+// 写出一个字；码点由调用方保证有效。
+inline void AppendUtf8Scalar(std::string& out, std::uint32_t codepoint) {
+    const auto tail = [&](int shift) { out += static_cast<char>(0x80 | (codepoint >> shift & 0x3F)); };
+    if (codepoint < 0x80) out += static_cast<char>(codepoint);
+    else if (codepoint < 0x800) { out += static_cast<char>(0xC0 | codepoint >> 6); tail(0); }
+    else if (codepoint < 0x10000) { out += static_cast<char>(0xE0 | codepoint >> 12); tail(6); tail(0); }
+    else { out += static_cast<char>(0xF0 | codepoint >> 18); tail(12); tail(6); tail(0); }
 }
 
 } // namespace War3Map::Text::Detail

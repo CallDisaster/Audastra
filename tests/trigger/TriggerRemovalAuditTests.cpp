@@ -174,8 +174,11 @@ void ByteOpaqueCoverage() {
         "invalid UTF8 evidence escapes only display bytes, preserving scan offsets and source identity");
     expanded = "call BJDebugMsg(\"\x9C\x5C\")\n";
     Require(!query().complete, "audit shares PP/JASS byte escape boundary for tail5C");
-    expanded = "call 未映射()\n";
-    Require(!query().complete, "trusted expansion cannot bypass unmapped executable identifier rejection");
+    // 中文名字和别的名字一样看得清；名字里夹着全角标点，分不清哪一段是名字。
+    expanded = "call 别的函数()\nset udg_别的变量 = 1\n";
+    r = query(); Require(r.complete && r.individualBlocks.empty(), "Chinese names that are not the target are complete coverage");
+    expanded = "call 别的（函数）()\n";
+    Require(!query().complete, "a name with characters no name can have is not complete coverage");
 
     f.doc.triggers.front().name = RawText{"目标 名"}; op = f.Remove();
     const auto gbk = RawText{op.expectedName, TextEncoding::Gb18030, {}}.ToBytes(); Good(gbk, "original display name encoded");

@@ -1,4 +1,5 @@
 #include "LuaTriggerEmitter.h"
+#include "War3MapCore/Jass/AsciiNames.h"
 
 #include <algorithm>
 
@@ -63,7 +64,7 @@ Expression Emitter::Variable(const Trigger::ArgumentNode& argument, bool allowAr
     if ((argument.indexArgument.has_value() != (argument.insertIndex != 0))
         || (!allowArray && (variable.isArray != 0) != argument.indexArgument.has_value()))
         Fail("LUA_ARRAY_SHAPE", "变量数组形状与索引标记不一致。");
-    std::string text = "udg_" + argument.value.text;
+    std::string text = "udg_" + Jass::AsciiName(argument.value.text);
     if (argument.indexArgument) text += "[" + Argument(*argument.indexArgument, "integer").code + "]";
     return {Base(variable.typeName.text), CheckExpressionSize(std::move(text)), {}};
 }

@@ -2,6 +2,7 @@
 
 #include "ScriptNames.h"
 
+#include "War3MapCore/Jass/AsciiNames.h"
 #include "War3MapCore/Script/MapScript.h"
 #include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/Trigger/TriggerReal.h"
@@ -56,7 +57,7 @@ std::string TriggerEmitter::VariableName(std::string_view value) const {
                 : std::string(value);
         }
     }
-    return "udg_" + std::string(value);
+    return "udg_" + Jass::ScriptName(value);
 }
 
 std::string TriggerEmitter::VariableType(std::string_view value) const {

@@ -1,4 +1,5 @@
 #include "TableInternal.h"
+#include "War3MapCore/Text/Utf8Scalar.h"
 
 #include <charconv>
 
@@ -25,24 +26,6 @@ bool ValidCodepoint(std::uint32_t codepoint) noexcept {
 }
 
 } // namespace
-
-void AppendUtf8(std::string& out, std::uint32_t codepoint) {
-    if (codepoint < 0x80) {
-        out.push_back(static_cast<char>(codepoint));
-    } else if (codepoint < 0x800) {
-        out.push_back(static_cast<char>(0xC0 | (codepoint >> 6)));
-        out.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-    } else if (codepoint < 0x10000) {
-        out.push_back(static_cast<char>(0xE0 | (codepoint >> 12)));
-        out.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-    } else {
-        out.push_back(static_cast<char>(0xF0 | (codepoint >> 18)));
-        out.push_back(static_cast<char>(0x80 | ((codepoint >> 12) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-    }
-}
 
 std::string_view XmlLocalName(std::string_view qualified) noexcept {
     const auto colon = qualified.find(':');
@@ -159,7 +142,7 @@ std::string DecodeXml(std::string_view raw) {
             const auto digits = entity.substr(hex ? 2 : 1);
             const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), codepoint, hex ? 16 : 10);
             if (!digits.empty() && parsed.ec == std::errc{} && parsed.ptr == digits.data() + digits.size() && ValidCodepoint(codepoint))
-                AppendUtf8(out, codepoint);
+                Text::Detail::AppendUtf8Scalar(out, codepoint);
             else
                 decoded = false;
         } else {
@@ -210,7 +193,7 @@ std::string DecodeOoxmlEscapes(std::string text) {
                 codepoint = codepoint * 16 + static_cast<std::uint32_t>(value);
             }
             if (hex && ValidCodepoint(codepoint)) {
-                AppendUtf8(out, codepoint);
+                Text::Detail::AppendUtf8Scalar(out, codepoint);
                 i += 6;
                 continue;
             }

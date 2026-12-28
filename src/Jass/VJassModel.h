@@ -140,7 +140,7 @@ struct VProgram {
 };
 
 // 由源文本建立模型（只做结构解析；函数体在翻译阶段解析）。
-[[nodiscard]] VProgram ScanVJass(std::string_view text, CheckBudget* budget = nullptr);
+[[nodiscard]] VProgram ScanVJass(std::string_view text, CheckBudget* budget = nullptr, bool wideNames = false);
 
 // 库内名称改写：private → 库__名，public → 库_名。
 [[nodiscard]] std::string ScopedFinalName(std::string_view library, std::string_view name, Visibility visibility);

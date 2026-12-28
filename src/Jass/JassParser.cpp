@@ -447,7 +447,7 @@ std::int32_t Parser::Statement() {
         stmt.kind = StmtKind::Call;
         stmt.value = Postfix(Primary());
         const auto kind = pool_.At(stmt.value).kind;
-        if (kind != ExprKind::Call && kind != ExprKind::Error) Error(line, "call 之后必须是函数调用");
+        if (kind != ExprKind::Call && kind != ExprKind::Error) Error(line, "call 之后必须是函数调用：缺少“(”，实际为" + Describe(Peek()));
         ExpectLineEnd("call 语句");
     } else if (Accept(Keyword::If)) {
         return IfStatement(debug, line, first.offset);
@@ -657,15 +657,16 @@ std::size_t FindFunctionEnd(const std::vector<Token>& tokens, std::size_t begin,
 
 } // namespace
 
-ProgramFile ParseProgram(std::string_view text, CheckBudget* budget) {
+ProgramFile ParseProgram(std::string_view text, CheckBudget* budget, bool wideNames) {
+    const LexOptions options{.wideNames = wideNames};
     if (budget) {
         budget->RegisterSource(text.size());
-        auto tokens = LexJassBounded(text, {}, budget->RemainingTokens(), budget);
+        auto tokens = LexJassBounded(text, options, budget->RemainingTokens(), budget);
         if (!tokens.Succeeded()) budget->RejectLexical(std::move(tokens.diagnostics));
         budget->ConsumeTokens(tokens.value->size());
         return ParseProgram(std::move(*tokens.value), budget);
     }
-    return ParseProgram(LexJass(text));
+    return ParseProgram(LexJass(text, options));
 }
 
 ProgramFile ParseProgram(std::vector<Token> tokens, CheckBudget* budget) {

@@ -1315,6 +1315,13 @@ void TestAtomicRename(const std::filesystem::path& fixture) {
         && !TriggerDocumentEditor::RenameVariableAtomic(ambiguous, *catalog.value, counterId, "Renamed").Succeeded()
         && ambiguous.variables[0].name.text == "Counter" && ambiguous.argumentNodes[alias].value.text == "udg_Counter",
         "real declaration versus prefixed alias ambiguity refuses the entire mutation");
+    // 名字里不能用的字符写明是哪一个；中文和全角符号可以用。
+    for (const auto& [name, shown] : std::vector<std::pair<std::string, std::string>>{{"my count", "空格"}, {"a-b", "“-”"}, {"1st", "数字开头"}, {"", "不能为空"}}) {
+        const auto refused = TriggerDocumentEditor::RenameVariableAtomic(document, *catalog.value, counterId, name);
+        Expect(!refused.Succeeded() && refused.diagnostics.front().code == "VARIABLE_NAME_INVALID"
+            && refused.diagnostics.front().message.find(shown) != std::string::npos, "a refused variable name says what is wrong with it");
+    }
+    { auto copy = document; Expect(TriggerDocumentEditor::RenameVariableAtomic(copy, *catalog.value, counterId, "英雄（1）").Succeeded(), "full-width punctuation is accepted"); }
     const auto renamed = TriggerDocumentEditor::RenameVariableAtomic(document, *catalog.value, counterId, "计数器");
     Expect(renamed.Succeeded() && renamed.value->changedArgumentIds.size() == 3, "nested/index/alias references renamed together");
     Expect(document.variables[0].id == counterId && document.argumentNodes[alias].value.text == "计数器"

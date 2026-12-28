@@ -280,7 +280,7 @@ JassCheckResult CheckJass(std::span<const JassSource> sources, const JassCheckOp
         std::vector<ProgramFile> files(sources.size());
         for (std::size_t i = 0; i < sources.size(); ++i) {
             budget.Poll();
-            auto tokens = LexJassBounded(sources[i].text, {}, options.maxTokens - budget.Tokens(), &budget);
+            auto tokens = LexJassBounded(sources[i].text, {.wideNames = options.wideNames}, options.maxTokens - budget.Tokens(), &budget);
             if (!tokens.Succeeded()) {
                 for (auto& diagnostic : tokens.diagnostics) {
                     if (diagnostic.origin) diagnostic.origin->source = IO::PathFromUtf8(sources[i].name);

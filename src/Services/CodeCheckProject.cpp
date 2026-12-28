@@ -893,6 +893,7 @@ Result<ProjectJassScript> BuildProjectJassScript(const std::shared_ptr<const Cod
         Jass::VJassOptions vjass;
         vjass.baseScripts = {{"common.j", script.common}, {"blizzard.j", script.blizzard}};
         vjass.check = request.jass; vjass.debug = request.debug;
+        vjass.check.wideNames = true;
         auto translated = Jass::TranslateVJass(expanded, "war3map.j", vjass);
         if (!translated.Succeeded()) {
             return failed(translated.unsupported.empty() ? Reason(translated.diagnostics, "vJass 翻译没有通过。") : translated.unsupported);

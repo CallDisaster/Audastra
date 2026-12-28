@@ -14,7 +14,8 @@ namespace War3Map::Trigger {
 namespace {
 
 bool Identifier(std::string_view value) {
-    const auto alpha = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'; };
+    // 中文名字保存时会换成 ASCII，这里算有效。
+    const auto alpha = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || static_cast<unsigned char>(c) >= 0x80; };
     if (value.empty() || !alpha(value.front())) return false;
     if (!std::all_of(value.begin(), value.end(), [&](char c) {
         return alpha(c) || (c >= '0' && c <= '9');

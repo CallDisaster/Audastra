@@ -227,7 +227,7 @@ VJassResult TranslateVJass(std::string_view text, const std::string& name, const
         result.unsupported = "调试模式（debug）";
         return result;
     }
-    auto program = detail::ScanVJass(text, &budget);
+    auto program = detail::ScanVJass(text, &budget, options.check.wideNames);
     if (!program.unsupported.empty()) {
         result.unsupported = program.unsupported;
         result.unsupportedLine = program.unsupportedLine;

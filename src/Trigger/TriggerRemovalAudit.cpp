@@ -4,6 +4,7 @@
 #include "War3MapCore/Trigger/TriggerDataText.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Jass/ByteLexical.h"
+#include "War3MapCore/Jass/NameLetters.h"
 #include "War3MapCore/Text/SourceEncoding.h"
 #include "War3MapCore/ScriptLimits.h"
 #include "TriggerCodeAuditBlocks.h"
@@ -266,7 +267,9 @@ void Scan(RemovalCodeBlock& block, const RawText& source, const TargetMatcher& m
         if (NameByte(static_cast<unsigned char>(text[i]))) {
             while (i < text.size() && NameByte(static_cast<unsigned char>(text[i]))) ++i;
             auto value = text.substr(begin, i - begin); --tokensLeft; tokens.push_back({value, begin, false, i - begin});
-            if (executableIdentifiers && std::any_of(value.begin(), value.end(), [](unsigned char c) { return c >= 128; })) Incomplete(block, "执行代码非ASCII标识符尚未由宿主映射");
+            // 中文名字和变量名写法一致，照样对得上；夹着全角标点这类字符的分不清哪一段是名字。
+            if (executableIdentifiers && std::any_of(value.begin(), value.end(), [](unsigned char c) { return c >= 128; })
+                && !Jass::FirstBadNameCharacter(value).empty()) Incomplete(block, "执行代码的名字里有不能用的字符");
             if (matcher.Match(value, true)) Evidence(block, source, begin, i - begin, "可执行生成符号", true);
         } else { --tokensLeft; tokens.push_back({text.substr(i, 1), i, false, 1}); ++i; }
     }

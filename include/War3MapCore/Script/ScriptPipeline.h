@@ -20,7 +20,7 @@
 #include <string_view>
 #include <vector>
 
-namespace War3Map::Jass { struct IdentifierRewriteResult; }
+namespace War3Map::Jass { struct AsciiNames; }
 
 // 整图脚本编译流水线（与 YDWE 保存流程等价的行为，独立实现）：
 //   生成脚本 → 代码注入 → 预处理（内置，或外部 Wave）→ 模板求值 → vJass 翻译（内置，或外部 jasshelper）
@@ -180,7 +180,7 @@ struct PipelineResult {
     std::string checkedBy;      // 完成翻译与检查的工具，如“内置 vJass 翻译 + 内置检查”
     std::shared_ptr<const ScriptBaseInputs> baseInputs; // 本次检查所用基础库，供回执记录来源与摘要
     std::shared_ptr<const ScriptPreprocessSources> frameworkPreprocessSources;
-    std::shared_ptr<const Jass::IdentifierRewriteResult> frameworkIdentifierReport;
+    std::shared_ptr<const Jass::AsciiNames> asciiNames; // 编译前把中文名字换成了什么；没有中文名字时为空
     std::string frameworkProfileSha256;
     std::vector<std::string> injectedSourceSha256; // 实际注入原字节，不是编译后重读的磁盘身份。
 

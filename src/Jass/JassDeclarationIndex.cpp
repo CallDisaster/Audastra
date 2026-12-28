@@ -16,7 +16,7 @@ DeclarationIndex IndexJassDeclarations(std::span<const JassSource> sources, cons
         for (const auto& source : sources) {
             budget.Poll();
             if (source.name.size() > 4096) throw std::runtime_error("name");
-            const auto program = detail::ParseProgram(source.text, &budget);
+            const auto program = detail::ParseProgram(source.text, &budget, options.wideNames);
             if (!program.errors.empty()) { result.reason = "顶层声明含语法错误，索引不完整。"; return result; }
             std::size_t lineStart = 0, scanned = 0;
             const auto append = [&](DeclarationSymbol symbol, std::string_view originalName) {

@@ -47,7 +47,6 @@ private:
 [[nodiscard]] std::optional<std::string> XmlAttribute(std::string_view attributes, std::string_view localName);
 // OOXML 文本里的 _xHHHH_ 转义（Excel 用它存回车等控制字符）。
 [[nodiscard]] std::string DecodeOoxmlEscapes(std::string text);
-void AppendUtf8(std::string& out, std::uint32_t codepoint);
 
 // ---- 一遍扫描收集单元格：记录请求区域内有内容的范围，只保存本页窗口里的单元格。
 class WindowCollector {

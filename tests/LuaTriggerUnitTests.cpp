@@ -344,6 +344,19 @@ int main(int argc, char** argv) {
             Require(!result.Succeeded() && result.text.empty() && result.sourceSpans.empty() && std::any_of(result.diagnostics.begin(), result.diagnostics.end(),
                 [&](const auto& item) { return item.diagnostic.code == code; }), Diagnostics(result) + " expected " + code);
         };
+        // 中文变量名：Lua 的名字只认 ASCII，和 JASS 存图用同一种换法。
+        auto chinese = fixture.doc;
+        const auto label = std::find_if(chinese.variables.begin(), chinese.variables.end(), [](const auto& row) { return row.name.text == "Label"; });
+        Require(label != chinese.variables.end(), "label variable absent");
+        label->name.text = "标签";
+        for (auto& argument : chinese.argumentNodes) if (argument.type == 1 && argument.value.text == "Label") argument.value.text = "标签";
+        const auto named = GenerateLuaTriggerUnit(chinese, fixture.catalog, fixture.profile, fixture.callbacks);
+        Require(named.Succeeded(), Diagnostics(named));
+        std::string swapped = generated.text;
+        for (auto at = swapped.find("udg_Label"); at != std::string::npos; at = swapped.find("udg_Label", at + 1))
+            if (swapped.compare(at, 10, "udg_Labels") != 0) swapped.replace(at, 9, "udg_u6807u7b7e"); // Labels 是另一个变量
+        Require(named.text == swapped && named.text != generated.text, "a Chinese variable name changes nothing but its spelling");
+
         auto changed = fixture.doc; changed.wct.customCode.text = "function hidden takes nothing returns nothing\nendfunction";
         reject(changed, "LUA_SOURCE_UNTRANSLATED");
         changed = fixture.doc; changed.variables[1].name = changed.variables[0].name; reject(changed, "LUA_VARIABLE_INVALID");

@@ -10,7 +10,7 @@
 #include "War3MapCore/Script/RemovalPreprocess.h"
 #include "War3MapCore/Script/ScriptQueries.h"
 #include "War3MapCore/Script/LuaTemplateSandbox.h"
-#include "War3MapCore/Jass/IdentifierRewrite.h"
+#include "War3MapCore/Jass/AsciiNames.h"
 #include "War3MapCore/Text/SourceEncoding.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Game/GameDataSource.h"
@@ -444,6 +444,54 @@ void TestRuntimePipeline(const std::filesystem::path& root, const std::filesyste
         && !HasCode(isolated.diagnostics, "VJASS_FALLBACK")
         && std::none_of(isolated.stages.begin(), isolated.stages.end(), [](const auto& stage) { return stage.name == "jasshelper"; }),
         "explicit isolation refuses fallback before an external stage starts");
+}
+
+// 中文名字和 vJass、自己写的函数一起用；没有 YDWE 时也一样。
+void TestChineseNames(const std::filesystem::path& root) {
+    const auto tool = root / "tool";
+    WriteText(tool / "compiler" / "include" / "WaveForce.i", "// original synthetic include\n");
+    WriteText(tool / "compiler" / "jass" / "24" / "common.j",
+        "type agent extends handle\ntype trigger extends agent\ntype limitop extends handle\n"
+        "native CreateTrigger takes nothing returns trigger\nconstant native ConvertLimitOp takes integer i returns limitop\n"
+        "native TriggerRegisterVariableEvent takes trigger t, string name, limitop op, real value returns nothing\n"
+        "native ExecuteFunc takes string name returns nothing\nglobals\nconstant limitop EQUAL = ConvertLimitOp(2)\nendglobals\n");
+    WriteText(tool / "compiler" / "jass" / "24" / "blizzard.j", "function InitBlizzard takes nothing returns nothing\nendfunction\n");
+    const auto layout = ResolveScriptToolchainLayout({tool, 24, 127});
+    Require(layout.Succeeded(), "chinese names: synthetic layout");
+    ToolchainOptions options; options.toolRoot = tool; options.workDir = root / "compiled"; options.actualVersionMacro = 127;
+    options.layout = std::make_shared<const ScriptToolchainLayout>(*layout.value);
+    // 库在前，自己的函数和第二块 globals 在后：以前这几种写法只要有一个中文变量就存不了。
+    const std::string library = "library 工具 initializer 开始\nglobals\nprivate integer 次数 = 0\nendglobals\n"
+        "private function 开始 takes nothing returns nothing\nset 次数 = 次数 + 1\nendfunction\n"
+        "public function 加 takes integer 数 returns integer\nreturn 数 + 次数\nendfunction\nendlibrary\n";
+    const std::string map = "globals\ninteger udg_变量 = 0\nreal udg_血量 = 0\nstring udg_文字 = \"变量\"\nendglobals\n"
+        "function 显示 takes nothing returns nothing\nendfunction\nglobals\ninteger 后加的 = 0\nendglobals\n"
+        "function main takes nothing returns nothing\nlocal trigger t = CreateTrigger()\ncall InitBlizzard()\nset udg_变量 = 工具_加(udg_变量)\nset 后加的 = 1\n"
+        "call TriggerRegisterVariableEvent(t, \"udg_血量\", EQUAL, 1)\ncall ExecuteFunc(\"显示\")\nendfunction\n";
+    const auto compiled = CompileMapScript(library + map, options, {});
+    Require(compiled.Succeeded() && compiled.syntaxChecked, "中文变量、函数和库一起用可以编译"
+        + (compiled.diagnostics.empty() ? std::string() : "：" + compiled.diagnostics.front().message));
+    for (const auto* part : {"udg_u53d8u91cf", "\"udg_u8840u91cf\"", "ExecuteFunc(\"u663eu793a\")", "\"变量\"", "u5de5u5177_u52a0"})
+        Require(compiled.script.find(part) != std::string::npos, std::string("脚本里没有 ") + part + "\n" + compiled.script);
+    Require(!Jass::HasWideCharacters(compiled.script), "最终脚本的名字都是 ASCII");
+    Require(compiled.asciiNames && std::filesystem::exists(options.workDir / "5_identifier.j"), "换名后的阶段文件留下来");
+    // 报错写作者起的名字。
+    options.workDir = root / "failed";
+    const auto failed = CompileMapScript(library + map + "function 收尾 takes nothing returns nothing\nset udg_变数 = 1\nendfunction\n", options, {});
+    Require(!failed.Succeeded() && !failed.diagnostics.empty() && std::any_of(failed.diagnostics.begin(), failed.diagnostics.end(),
+        [](const auto& row) { return row.message.find("udg_变数") != std::string::npos; })
+        && std::none_of(failed.diagnostics.begin(), failed.diagnostics.end(), [](const auto& row) { return row.message.find("udg_u") != std::string::npos; }),
+        "报错写中文原名：" + (failed.diagnostics.empty() ? std::string("没有报错") : failed.diagnostics.front().message));
+    // 名字里不能用的字符写明是哪一个。
+    options.workDir = root / "punctuation";
+    const auto punctuation = CompileMapScript("function main takes nothing returns nothing\ncall ExecuteFunc（\"main\"）\nendfunction\n", options, {});
+    Require(!punctuation.Succeeded() && std::any_of(punctuation.diagnostics.begin(), punctuation.diagnostics.end(),
+        [](const auto& row) { return row.message.find("（") != std::string::npos; }), "全角括号整个写进报错"
+        + (punctuation.diagnostics.empty() ? std::string() : "：" + punctuation.diagnostics.front().message));
+    // 没有中文名字的脚本不多出这一步。
+    options.workDir = root / "plain";
+    const auto plain = CompileMapScript("function main takes nothing returns nothing\ncall ExecuteFunc(\"main\")// 说明\nendfunction\n", options, {});
+    Require(plain.Succeeded() && !plain.asciiNames && !std::filesystem::exists(options.workDir / "5_identifier.j"), "没有中文名字时不改脚本");
 }
 
 // UI 根选 YDWE 根或其 ui 目录都能找到 compiler/；没有 ui/config 标记的目录不向上查找。
@@ -1346,6 +1394,23 @@ void TestRemovalPreprocessing(const std::filesystem::path& root) {
         return b.identity.kind == Trigger::AtomicRenameCodeKind::ArgumentCode && b.identity.id == argument.id && b.referenced
             && !b.evidence.empty() && b.evidence.front().sourceFile.starts_with("WTG/argument-");
     }), "template argument maps back to its own block and catches target output");
+    // 中文变量名：审计里的名字和代码里写的一致，用到了就是确定的引用。
+    {
+        auto named = *created.value;
+        Require(Trigger::TriggerDocumentEditor::AddVariable(named, "计数", "integer", false).Succeeded()
+            && Trigger::TriggerDocumentEditor::AddVariable(named, "没用到", "integer", false).Succeeded(), "chinese variables");
+        named.wct.customCode = Trigger::RawText{"function F takes nothing returns nothing\nset udg_计数 = 1\nendfunction\n"};
+        Trigger::GraphRemove variable; variable.target = {Trigger::GraphRecordKind::Variable, named.variables[0].id, {}}; variable.expectedName = "计数";
+        variable.parent.kind = Trigger::GraphParentKind::Variables;
+        for (const auto& row : named.variables) variable.parent.orderedChildren.push_back({Trigger::GraphRecordKind::Variable, row.id, {}});
+        const auto used = Trigger::QueryDeclarationRemovalAudit(named, *catalog.value, variable, nullptr, &provider);
+        Require(used.Succeeded() && used.value->complete && std::any_of(used.value->individualBlocks.begin(), used.value->individualBlocks.end(),
+            [](const auto& block) { return block.referenced; }), "a Chinese variable used in code is a definite reference");
+        variable.target.id = named.variables[1].id; variable.expectedName = "没用到";
+        const auto unused = Trigger::QueryDeclarationRemovalAudit(named, *catalog.value, variable, nullptr, &provider);
+        Require(unused.Succeeded() && unused.value->complete && std::none_of(unused.value->individualBlocks.begin(), unused.value->individualBlocks.end(),
+            [](const auto& block) { return block.referenced; }), "another Chinese variable is not referenced");
+    }
     argument.value = Trigger::RawText{"<?=StringHash('原创名称')?>"};
     review = query(); Require(review.Succeeded() && review.value->complete, "generic StringHash argument uses shared evaluator");
     confirm(*review.value);
@@ -1478,7 +1543,7 @@ void TestFrameworkPipeline(const std::filesystem::path& root) {
         "set udg_中文 = <?=math.floor(4.8)?>\nendfunction\n";
     const auto compiled = CompileMapScript(source, options, {});
     Require(compiled.Succeeded() && compiled.syntaxChecked && compiled.frameworkPreprocessSources &&
-        compiled.frameworkIdentifierReport && compiled.frameworkIdentifierReport->mappings.size() == 1 &&
+        compiled.asciiNames && compiled.asciiNames->names.size() == 1 && compiled.script.find("udg_u4e2du6587") != std::string::npos &&
         compiled.frameworkProfileSha256 == captured.value->entryPlan.profileIdentitySha256 &&
         compiled.script.find("\"udg_中文\"") != std::string::npos && compiled.script.find("FORCE_VALUE") == std::string::npos,
         "same pipeline replays forced/local inputs, rewrites bound root udg, and strictly checks final JASS");
@@ -1712,14 +1777,9 @@ void TestFrameworkPipeline(const std::filesystem::path& root) {
     Require(mixedReplay.Succeeded() && mixedReplay.text == mixedCaptured.value->preprocessed.text &&
         mixedReplay.lexicalView.opaque == mixedCaptured.value->preprocessed.lexicalView.opaque,
         "owned replay reproduces both raw bytes and their source qualification");
-    Jass::IdentifierRewriteRequest opaqueRewrite;
-    opaqueRewrite.text = mixedReplay.text; opaqueRewrite.encoding = Text::SourceEncoding::Utf8;
-    opaqueRewrite.sourceName = "mixed-stage.j"; opaqueRewrite.globalScopeIdentity = "map:root";
-    opaqueRewrite.expectedInputSha256 = *Sha256Text(mixedReplay.text).value;
-    opaqueRewrite.lexicalView = &mixedReplay.lexicalView;
-    const auto opaqueRewritten = Jass::RewriteUdgIdentifiers(opaqueRewrite);
-    Require(opaqueRewritten.Succeeded() && opaqueRewritten.value->text == mixedReplay.text,
-        "rewrite lexes the qualified view but returns exact original literal bytes");
+    const auto opaqueRenamed = Jass::UseAsciiNames(mixedReplay.text, &mixedReplay.lexicalView);
+    Require(opaqueRenamed.Succeeded() && opaqueRenamed.value->text == mixedReplay.text && opaqueRenamed.value->names.empty(),
+        "renaming lexes the qualified view but returns exact original literal bytes");
     const auto translatedOpaque = RebindFrameworkLexicalView("globals\nstring value=\"\x9c\x5c\x5c\"\nendglobals\n", mixedReplay.text, mixedReplay.lexicalView);
     Require(translatedOpaque.Succeeded() && translatedOpaque.value->opaque.empty(),
         "later output preserves raw byte literals without requiring scalar qualification");
@@ -2588,6 +2648,7 @@ int main(int argc, char** argv) {
         TestAbilityOrderTables(root / "order-tables");
         TestInject(root / "inject");
         TestRuntimePipeline(root / "runtime", std::filesystem::absolute(argv[0]));
+        TestChineseNames(root / "chinese-names");
         TestToolRoot(root / "tools");
         TestToolchainLayouts(root / "layouts");
         TestFrameworkPipeline(root / "framework");

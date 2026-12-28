@@ -52,6 +52,8 @@ struct JassCheckOptions {
     std::chrono::steady_clock::time_point deadline = (std::chrono::steady_clock::time_point::max)();
     std::chrono::milliseconds maxDuration = kScriptCheckTime;
     bool syntaxOnly = false; // 缺完整声明时仅检查语法；保存/F9 默认仍完整语义
+    // 名字可以含中文：编辑器里检查作者写的代码时打开，报错直接写原名。游戏只认 ASCII，保存前的最终检查不打开。
+    bool wideNames = false;
     bool collectSymbols = false; // 编辑器可选：与本次语义检查共用实际作用域，保存默认不收集。
     std::size_t maxSymbolDefinitions = kScriptNames;
     std::size_t maxSymbolReferences = kScriptTokens;
