@@ -182,10 +182,10 @@ void NamesLikeTheEditor() {
         {"abilities.slk", "ID;PWXL\nC;X1;Y1;K\"alias\"\nC;X1;Y2;K\"Afar\"\nE\n"},
         {"buffs.slk", "ID;PWXL\nC;X1;Y1;K\"alias\"\nC;X1;Y2;K\"Bone\"\nC;X1;Y3;K\"Btwo\"\nE\n"},
         {"items.slk", "ID;PWXL\nC;X1;Y1;K\"itemID\"\nC;X1;Y2;K\"itwo\"\nE\n"},
-        {"units.txt", "[Hhr0]\nName=骑士\nPropernames=甲,乙\n[Hhr1]\nName=骑士\nPropernames=丙\nEditorSuffix= (二)\n"
-            "[Hhr2]\nName=骑士\nPropernames=\nEditorSuffix=_\n[nwtr]\nName=水\nEditorSuffix=(等级 1)\n[itwo]\nName=号角\nEditorSuffix=(二)\n[afar]\nName=借放的技能\nbad line\n"},
+        {"units.txt", "[Hhr0]\nName=骑士\nPropernames=甲,乙\n[Hhr1]\nName=\nName=骑士\nPropernames=丙\nEditorSuffix= (二)\n"
+            "[Hhr2]\nName=骑士\nPropernames=\nEditorSuffix=_\n[nwtr]\nName=水\nEditorSuffix=(等级 1)\n[itwo]\nName=\nEditorSuffix=(二)\n[afar]\nName=借放的技能\nbad line\n"},
         {"abilities.txt", "[Afar]\nEditorSuffix=WESTRING_TEST_SUFFIX\n[Bone]\nBufftip=提示一,提示二\nEditorSuffix=(敌方)\n"
-            "[Btwo]\nEditorName=编辑器名\nBufftip=提示\n"},
+            "[Btwo]\nEditorName=编辑器名\nBufftip=提示\n[ITWO]\nName=号角\n"},
         {"strings.txt", "WESTRING_TEST_SUFFIX=(远处)\n"}};
     CatalogLoadOptions options;
     options.rejectInvalidPresentSources = true;
@@ -213,7 +213,7 @@ void NamesLikeTheEditor() {
     Check(shown(ObjectType::Unit, "Hhr1") == "骑士 (二)", "other units keep their name; a suffix that starts with a blank gets no second one");
     Check(shown(ObjectType::Unit, "Hhr2") == "骑士", "empty proper names and placeholders are not shown");
     Check(shown(ObjectType::Unit, "nwtr") == "水 (等级 1)", "the editor suffix follows the name");
-    Check(shown(ObjectType::Item, "itwo") == "号角", "items never show their suffix");
+    Check(shown(ObjectType::Item, "itwo") == "号角", "items never show their suffix; a name that is empty in the first file is taken from the next");
     Check(shown(ObjectType::Ability, "Afar") == "借放的技能 (远处)", "a section in another kind's file belongs to the object");
     Check(shown(ObjectType::Buff, "Bone") == "提示一 (敌方)" && shown(ObjectType::Buff, "Btwo") == "编辑器名", "buffs without editor name show the tooltip");
     const auto* tooltip = loaded.value->Find(ObjectType::Buff, "Bone");

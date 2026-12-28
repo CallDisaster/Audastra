@@ -275,7 +275,7 @@ void NothingToConvert() {
 void FirstDefinitionIsInherited() {
     Fixture fixture;
     if (!fixture.schema) return;
-    fixture.game["Units/CampaignUnitStrings.txt"] += "[HFOO]\r\nName=Campaign Footman\r\nName=Repeated\r\n";
+    fixture.game["Units/CampaignUnitStrings.txt"] += "[HFOO]\r\nName=\r\nName=Campaign Footman\r\nName=Repeated\r\n";
     fixture.game["Units/ItemStrings.txt"] = "[hfoo]\r\nName=Too late\r\nHotkey=F\r\n";
     auto units = NativeObjectDocument::CreateEmpty(ObjectType::Unit);
     Check(units.value->AddCustomObject("h001", "hfoo").Succeeded(), "custom unit with an inherited name");
@@ -286,7 +286,7 @@ void FirstDefinitionIsInherited() {
     const auto sections = profile ? War3Map::Text::ParseProfile(Text(profile->bytes)) : decltype(War3Map::Text::ParseProfile({})){};
     const auto section = sections.find("h001");
     Check(section != sections.end() && section->second.at("name") == "Campaign Footman" && section->second.at("hotkey") == "F"
-        && section->second.at("ubertip") == "\"Basic, sturdy unit.\"", "the definition the game reads first is inherited, whichever file holds it");
+        && section->second.at("ubertip") == "\"Basic, sturdy unit.\"", "the first definition with a value is inherited, whichever file holds it");
 }
 
 } // namespace

@@ -136,7 +136,7 @@ struct ObjectSource {
     std::map<std::string, ProfileEntry> profile;         // 小写键
 };
 
-// 游戏把全部 profile 文件当成一个库：节名不分大小写，同一个键先读到的算数。
+// 游戏把全部 profile 文件当成一个库：节名不分大小写，同一个键先读到的算数，空着的那一遍不算。
 class Profiles {
 public:
     explicit Profiles(const SourceView& view) : view_(view) {
@@ -158,7 +158,8 @@ public:
             const auto found = file->sectionsByLowerId.find(lowerId);
             if (found == file->sectionsByLowerId.end()) continue;
             for (const auto index : found->second)
-                for (const auto& entry : file->sections[index].entries) merged.try_emplace(LowerAscii(entry.key), entry);
+                for (const auto& entry : file->sections[index].entries)
+                    if (const auto [at, added] = merged.try_emplace(LowerAscii(entry.key), entry); !added && at->second.value.empty()) at->second = entry;
         }
         return merged;
     }

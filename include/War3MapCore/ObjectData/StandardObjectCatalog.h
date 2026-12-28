@@ -59,7 +59,7 @@ struct StandardObjectEntry {
 };
 
 // SLK 按顺序覆盖字段。只有首个 SLK 定义成员集合，补充表/profile 不添加幽灵物体。
-// profile 文件合起来是一个库：节名不分大小写，同一个键先读到的算数，再覆盖 SLK 里的同名列。
+// profile 文件合起来是一个库：节名不分大小写，同一个键先读到的算数，空着的不算，再覆盖 SLK 里的同名列。
 struct CatalogSourceSpec {
     ObjectType type = ObjectType::Unit;
     std::vector<std::string> slkFiles;

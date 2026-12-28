@@ -108,7 +108,7 @@ struct ProfileCoverage {
     bool complete = true;                    // 文件读到了，每一行都知道属于哪一节
     std::set<std::string> uncertainSections; // 节或键重复，或节里有认不出的行
 };
-// 节名和键名统一为小写。同一个键先写的算数，与原版读这些文件的结果相同。
+// 节名和键名统一为小写。同一个键先写的算数，空着的那一遍不算，与原版读这些文件的结果相同。
 Result<Rows> ParseProfile(std::string_view text, bool rejectInvalid, std::string_view path,
     ProfileCoverage* coverage = nullptr) {
     Rows rows;
@@ -145,8 +145,9 @@ Result<Rows> ParseProfile(std::string_view text, bool rejectInvalid, std::string
         const auto key = War3Map::Text::TrimCWhitespace(line.substr(0, equals));
         if (equals == std::string_view::npos || key.empty()) { uncertain(); continue; }
         // 保留 CSV/路径/转义符，显示名称和图标再独立取首项。
-        const bool added = rows[section].try_emplace(War3Map::Text::LowerAscii(key),
-            War3Map::Text::TrimCWhitespace(line.substr(equals + 1))).second;
+        const auto value = War3Map::Text::TrimCWhitespace(line.substr(equals + 1));
+        const auto [at, added] = rows[section].try_emplace(War3Map::Text::LowerAscii(key), value);
+        if (!added && at->second.empty()) at->second = value;
         if (!added || section.empty()) uncertain();
     }
     return Result<Rows>::Success(std::move(rows));
@@ -273,7 +274,7 @@ PresentationField PresentationValue(const StandardObjectEntry& entry,
 }
 
 // 把各张表里属于这个物体的行依次并入。行只属于一个物体，SLK 的值可以直接移走；profile 表由几类共用，只能复制。
-// SLK 后面的表覆盖前面的；profile 覆盖 SLK，几个 profile 文件都写了的键以先读到的为准。
+// SLK 后面的表覆盖前面的；profile 覆盖 SLK，几个 profile 文件都写了的键以先读到的为准，空着的不算。
 void MergeEntryFields(SpecTables& tables, std::size_t index) {
     auto& entry = tables.entries[index];
     const std::string& id = entry.key.rawcode;
@@ -298,7 +299,10 @@ void MergeEntryFields(SpecTables& tables, std::size_t index) {
             const auto previous = entry.fieldSourceFiles.find(key);
             if (previous != entry.fieldSourceFiles.end()
                 && std::find(entry.profileSectionFiles.begin(), entry.profileSectionFiles.end(), previous->second)
-                    != entry.profileSectionFiles.end()) { tables.ambiguous[index] = 1; continue; }
+                    != entry.profileSectionFiles.end()) {
+                tables.ambiguous[index] = 1;
+                if (!entry.fields[key].empty()) continue;
+            }
             entry.fields[key] = value;
             entry.fieldSourceFiles[key] = path;
         }
