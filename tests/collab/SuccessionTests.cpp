@@ -36,7 +36,7 @@ struct SplitRun {
     bool gentle = false; // 只加东西、不删，用来查有没有丢
     std::map<std::string, std::size_t> marks, words, tasks; // 谁加的、谁说的
     std::int64_t now = 0;
-    std::size_t told = 0, takeovers = 0, yields = 0, splits = 0, replaced = 0, crashes = 0;
+    std::size_t told = 0, added = 0, takeovers = 0, yields = 0, splits = 0, replaced = 0, crashes = 0;
 
     SplitRun(const Library& source, unsigned seed, std::size_t members, bool onlyAdding) : library(source), random(seed), gentle(onlyAdding) {
         RoomRun start(source, seed + 5000, members);
@@ -202,11 +202,10 @@ struct SplitRun {
         auto& seat = seats[index];
         if (!gentle) return seat.peer->EditOrUndo(library.catalog);
         static constexpr char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
-        const auto number = marks.size() + 1;
-        const std::string code{'m', digits[number / 1296 % 36], digits[number / 36 % 36], digits[number % 36]};
-        if (marks.contains(code)) return;
         seat.peer->objects.Touch(ObjectData::ObjectType::Unit);
         if (Pick(4)) {
+            const auto number = ++added; // 编号只用一次：编辑器没了的人加的，可能还在路上，晚些才到别人那里
+            const std::string code{'m', digits[number / 1296 % 36], digits[number / 36 % 36], digits[number % 36]};
             Require(seat.peer->units->AddObject(code, "hfoo").Succeeded(), "add a unit");
             marks[code] = index;
         } else (void)seat.peer->units->SetModification(Unit("u001"), {"uhpm", std::nullopt, std::nullopt, std::nullopt}, ObjectData::Value(std::int32_t(Pick(900)))); // 大家抢着改的一处

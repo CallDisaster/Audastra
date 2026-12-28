@@ -163,7 +163,7 @@ struct RoomRun {
         const auto old = seat.connection;
         const auto said = host.Chat().size();
         const bool inside = host.Admitted(old);
-        const auto stage = seat.client->CurrentStage();
+        const bool resting = seat.client->CanFlush(); // 上一次还没接稳就又换一条，按断线重连来
         seat.wire = std::make_unique<Wire>(room, secret);
         seat.connection = nextConnection++;
         host.Connected(seat.connection);
@@ -173,7 +173,7 @@ struct RoomRun {
             Require(!inside || host.Chat().size() == said, "nobody says that somebody left");
         }
         if (inside) host.Disconnected(old, now);
-        Require(stage != RoomClient::Stage::Live || seat.client->CurrentStage() == stage, "moving is not seen");
+        Require(!resting || seat.client->CurrentStage() == RoomClient::Stage::Live, "moving is not seen");
         ++moves;
     }
     void OpenMap(Seat& seat, const std::string& sha) {
