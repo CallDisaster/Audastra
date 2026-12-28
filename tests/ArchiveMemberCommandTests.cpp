@@ -133,6 +133,17 @@ int main() {
             "unlisted member is gone");
         Require(unlisted.value->ReadMember("war3map.imp").value == std::optional{*imp.value}, "import table bytes unchanged");
 
+        // 从没导入过文件的图没有导入清单：删的时候不凭空写一份，加的时候才有。
+        const auto bare = WriteVerifiedArchive(root / "bare.w3x", std::vector{members[0], members[2]});
+        Require(bare.Succeeded() && bare.value, "write a map without an import table");
+        const auto bareSha = Wide(bare.value->sha256);
+        const auto barePath = bare.value->path.wstring();
+        Require(RunRemove({barePath, bareSha, (root / "bare-removed.w3x").wstring(), L"war3mapImported\\old.mdx"}) == 0
+            && !MapArchiveSession::Open(root / "bare-removed.w3x").value->HasMember("war3map.imp"), "nothing to list, no table");
+        Require(Run({barePath, bareSha, (root / "bare-added.w3x").wstring(), L"war3mapImported\\Hero.mdx", payload.wstring()}) == 0, "the first file is added");
+        const auto first = Resources::ImportTable::Parse(*MapArchiveSession::Open(root / "bare-added.w3x").value->ReadMember("war3map.imp").value);
+        Require(first.Succeeded() && first.value && first.value->Entries().size() == 1, "and starts the table");
+
         // 头像没有人直接写，写着的是它跟着的模型：没确认不删，确认了也写明跟着谁。
         auto named = members;
         named.front().data = Bytes("function main takes nothing returns nothing\n"

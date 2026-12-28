@@ -25,6 +25,17 @@ struct OpenedSource {
     std::optional<Resources::ImportTable> table;
 };
 
+// 按名字精确核对成员是否存在：未列入文件清单的成员同样计入。
+std::optional<bool> MemberPresent(const MapArchiveSession& archive, const std::string& member, std::vector<Diagnostic>& diagnostics) {
+    const std::array<std::string, 1> names{member};
+    auto exact = archive.CaptureExactMembers(names);
+    if (!exact.Succeeded() || !exact.value || exact.value->size() != 1) {
+        diagnostics = std::move(exact.diagnostics);
+        return std::nullopt;
+    }
+    return exact.value->front().present;
+}
+
 // 打开源图、核对 SHA、确认候选路径不存在并解析导入清单；两种操作共用。
 Receipt OpenSource(const char* subsystem, const std::filesystem::path& source, std::string_view expectedSha256,
     const std::filesystem::path& target, OpenedSource& opened) {
@@ -37,26 +48,22 @@ Receipt OpenSource(const char* subsystem, const std::filesystem::path& source, s
     if (archive.value->SourceSha256() != expectedSha256)
         return Fail(subsystem, {}, "ARCHIVE_SOURCE_STALE",
             "源地图 SHA 与期望不一致：actual=" + archive.value->SourceSha256() + " expected=" + std::string(expectedSha256));
-    auto impBytes = archive.value->ReadMember("war3map.imp");
-    if (!impBytes.Succeeded() || !impBytes.value)
-        return Fail(subsystem, std::move(impBytes.diagnostics), "IMPORT_TABLE_MISSING", "源地图没有可解析的 war3map.imp。");
-    auto parsed = Resources::ImportTable::Parse(*impBytes.value);
-    if (!parsed.Succeeded() || !parsed.value)
-        return Fail(subsystem, std::move(parsed.diagnostics), "IMPORT_TABLE_INVALID", "原导入清单无法安全编辑。");
-    opened.archive.emplace(std::move(*archive.value));
-    opened.table.emplace(std::move(*parsed.value));
-    return Receipt::Success({});
-}
-
-// 按名字精确核对成员是否存在：未列入文件清单的成员同样计入。
-std::optional<bool> MemberPresent(const MapArchiveSession& archive, const std::string& member, std::vector<Diagnostic>& diagnostics) {
-    const std::array<std::string, 1> names{member};
-    auto exact = archive.CaptureExactMembers(names);
-    if (!exact.Succeeded() || !exact.value || exact.value->size() != 1) {
-        diagnostics = std::move(exact.diagnostics);
-        return std::nullopt;
+    std::vector<Diagnostic> causes;
+    const auto listed = MemberPresent(*archive.value, "war3map.imp", causes);
+    if (!listed) return Fail(subsystem, std::move(causes), "MEMBER_PRESENCE_UNKNOWN", "无法确认源地图是否已有导入清单。");
+    auto table = Resources::ImportTable::CreateEmpty(); // 从没导入过文件的图没有清单
+    if (*listed) {
+        auto bytes = archive.value->ReadMember("war3map.imp");
+        if (!bytes.Succeeded() || !bytes.value)
+            return Fail(subsystem, std::move(bytes.diagnostics), "IMPORT_TABLE_INVALID", "原导入清单读不出来。");
+        auto parsed = Resources::ImportTable::Parse(*bytes.value);
+        if (!parsed.Succeeded() || !parsed.value)
+            return Fail(subsystem, std::move(parsed.diagnostics), "IMPORT_TABLE_INVALID", "原导入清单无法安全编辑。");
+        table = std::move(*parsed.value);
     }
-    return exact.value->front().present;
+    opened.archive.emplace(std::move(*archive.value));
+    opened.table.emplace(std::move(table));
+    return Receipt::Success({});
 }
 
 Receipt Publish(const char* subsystem, const MapArchiveSession& archive, const std::filesystem::path& target,
