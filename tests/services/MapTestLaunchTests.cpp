@@ -162,6 +162,20 @@ int wmain(int argc, wchar_t** argv) {
         Require(IO::CannotWriteText("存不了", "x", ERROR_DISK_FULL) == "存不了：磁盘满了。请先腾出一些空间。\nx"
             && IO::CannotWriteText("存不了", "x", 1234).find("1234") != std::string::npos, "known reasons are written out, others keep their number");
         Require(!IO::RunsRestricted(), "a normally started program is not restricted");
+        {
+            // 魔兽认“已经开着一个”用的事件：普通测试先说清楚，多开测试的窗口照开。
+            const auto running = CreateEventA(nullptr, TRUE, FALSE, "Warcraft III Game Application");
+            Require(running != nullptr, "the event of a running game");
+            auto beside = plan; beside.gameMapCopy = task("another-game-runs");
+            const auto told = Script::detail::LaunchVerifiedMapTestPlan(beside);
+            beside.match = true; beside.gameMapCopy = task("match-beside-a-game"); beside.arguments = {L"--exit-code", L"0", L"0"};
+            auto match = Script::detail::LaunchVerifiedMapTestPlan(beside);
+            CloseHandle(running);
+            Require(Code(told, "MAP_TEST_GAME_RUNNING") && told.diagnostics.back().message.find("已经有一个魔兽开着") == 0, "a running game is named before anything starts");
+            Success(match, "match windows run beside another game");
+            WaitTerminal(match.value->lease);
+            Success(match.value->lease->Cleanup(), "match run cleanup");
+        }
         const auto firstMarker = temp.root / "first-child-ended";
         plan.arguments = {L"--parent", firstMarker.wstring(), L"1200"};
         auto first = Script::detail::LaunchVerifiedMapTestPlan(plan); Success(first, "trusted console fixture launch");

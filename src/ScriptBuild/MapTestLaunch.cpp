@@ -78,14 +78,28 @@ struct MapTestLaunchLease::Impl {
         std::string text;
         if (!QueryInformationJobObject(job, JobObjectBasicProcessIdList, &buffer, sizeof(buffer), nullptr)) return text;
         for (DWORD index = 0; index < buffer.list.NumberOfProcessIdsInList && index < 256; ++index) {
-            const auto id = static_cast<DWORD>(buffer.list.ProcessIdList[index]);
-            const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
-            const auto name = process ? ProgramName(process) : std::string();
-            if (process) CloseHandle(process);
-            if (name == "conhost.exe") continue;
-            text += (text.empty() ? "" : "、") + (name.empty() ? std::string("进程") : name) + "（" + std::to_string(id) + "）";
+            const auto program = Program(static_cast<DWORD>(buffer.list.ProcessIdList[index]));
+            if (!program.starts_with("conhost.exe")) text += (text.empty() ? "" : "、") + program;
         }
         return text;
+    }
+    // 给作者看的一个程序：名字和进程号。
+    static std::string Program(DWORD id) {
+        const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
+        const auto name = process ? ProgramName(process) : std::string();
+        if (process) CloseHandle(process);
+        return (name.empty() ? std::string("进程") : name) + "（" + std::to_string(id) + "）";
+    }
+    // 魔兽一启动就看有没有这个事件，有就弹“Warcraft III was unable to initialize.”退出，各个版本都一样。
+    // 已经开着一个时是给作者看的原因，没有时为空。多开测试的窗口各用各的名字，不受它限制。
+    static std::string OtherWarcraft() {
+        const auto running = OpenEventA(SYNCHRONIZE, FALSE, "Warcraft III Game Application");
+        if (!running && GetLastError() != ERROR_ACCESS_DENIED) return {};
+        if (running) CloseHandle(running);
+        DWORD id = 0;
+        GetWindowThreadProcessId(FindWindowW(L"Warcraft III", nullptr), &id);
+        return id ? "已经有一个魔兽开着：" + Program(id) + "。魔兽同时只能开一个，先关掉它再测试；想几个窗口一起测，用“多开测试”。"
+            : "已经有一个魔兽开着，但是没有窗口，多半是上次没有退干净。请在任务管理器里结束它（War3.exe）再测试。";
     }
     // 本次启动以后写下的才算；文件时间和 FILETIME 用同一个起点和刻度。
     std::optional<GameCrashReport> Crash() const {
@@ -743,6 +757,8 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
         CloseHandle(state->job); state->job = nullptr;
         Sleep(100);
     }
+    if (auto why = plan.match ? std::string() : MapTestLaunchLease::Impl::OtherWarcraft(); !why.empty())
+        return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_GAME_RUNNING", std::move(why));
     // 持有所选安装的原目录身份。只在Maps/Audastra下创建本轮短路径副本。
     const auto relative = plan.gameMapCopy.parent_path().lexically_relative(plan.workingDirectory);
     if (relative.empty() || relative.is_absolute() || relative.begin() == relative.end())
