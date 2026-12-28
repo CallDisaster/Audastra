@@ -289,6 +289,8 @@ struct Peer {
         Edit(catalog);
         if (auto step = workspace.RecordLocal(); !step.empty()) steps.push_back(std::move(step));
     }
+    // 两个人同时起了同名的变量时两个都留着，等人改；改好以前存不了盘。
+    [[nodiscard]] bool MaySave(const UiCatalog& catalog) const { return WtgWctCodec{}.Validate(document, catalog).Succeeded(); }
     void RequireValid(const UiCatalog& catalog, const char* where) {
         const auto valid = WtgWctCodec{}.Validate(document, catalog);
         for (const auto& item : valid.diagnostics)

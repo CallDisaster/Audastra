@@ -55,12 +55,37 @@ inline MapBytes LoadMap(const std::filesystem::path& file) {
     return map;
 }
 
+// 房间给的座位号：新建的东西按它分段编号。
+inline void UseSeat(Peer& peer, const WelcomeMessage& place) {
+    peer.source.UseSeat(static_cast<std::uint16_t>(place.member));
+    peer.map.UseCreationNumbers({static_cast<std::int32_t>(kMaximumRoomMembers), static_cast<std::int32_t>(place.seat % kMaximumRoomMembers)});
+}
+inline std::unique_ptr<Peer> OpenPeer(const std::filesystem::path& file, const UiCatalog& catalog, unsigned seed) {
+    const auto map = LoadMap(file);
+    auto parsed = WtgWctCodec{}.Parse(map.wtg, map.wct, catalog);
+    Require(parsed.Succeeded(), "joiner reads the map");
+    auto peer = std::make_unique<Peer>(std::move(*parsed.value), catalog, seed);
+    peer->units = ParseUnits(map.units);
+    return peer;
+}
+inline void Join(Peer& peer, RoomClient& client, const std::string& sha) {
+    UseSeat(peer, client.Room());
+    client.MapReady(peer.workspace, sha, [&peer](const std::string& identities) -> Result<std::map<ItemKey, ItemValue>> {
+        const auto table = TriggerIdentityTable::Decode(identities);
+        if (!table) return Result<std::map<ItemKey, ItemValue>>::Failure("Collab", "TABLE", "table");
+        if (const auto applied = ApplyIdentityTable(peer.document, *table); !applied.Succeeded()) return {std::nullopt, applied.diagnostics};
+        peer.source.UseOrders(*table);
+        return peer.workspace.Capture();
+    });
+}
+
 struct RoomRun {
     const Library& library;
     std::mt19937 random;
     std::filesystem::path root;
     std::string resources;
     RoomHost host{"room-key", "test"};
+    RoomHost::Base base; // 房间现在用的那份地图
     struct Wire {
         SecureChannel guest, host;
         std::string toHost, toGuest;
@@ -108,7 +133,7 @@ struct RoomRun {
         const auto items = own.peer->workspace.Capture();
         Require(items.Succeeded(), "host capture: " + Reason(items.diagnostics));
         own.file = Save(own);
-        host.Open(*items.value, Base(own), {std::move(history), {}, {}, 1 + random() % 60'000});
+        host.Open(*items.value, base = Base(own), {std::move(history), {}, {}, 1 + random() % 60'000});
         own.connection = nextConnection++;
         host.Connected(own.connection, true);
         own.client->Connected();
@@ -119,7 +144,7 @@ struct RoomRun {
                 own.client->MapReady(own.peer->workspace, host.Members().empty() ? "" : Sha(own.file), [items](const std::string&) { return items; });
         }
         Require(own.client->CurrentStage() == RoomClient::Stage::Live && !own.peer->workspace.State().HasIncoming(), "the host is in its own room");
-        UseSeat(own);
+        UseSeat(*own.peer, own.client->Room());
     }
     // 房主的编辑器关掉又重开：账本、成员、版本号都从头来。来宾那边没有退出，只是断了线。
     void Reopen() {
@@ -131,11 +156,6 @@ struct RoomRun {
         own.client = std::make_unique<RoomClient>(MemberProfile{own.name, "picture"}, "test");
         own.peer->steps.clear();
         OpenRoom();
-    }
-    static void UseSeat(Seat& seat) {
-        const auto& place = seat.client->Room();
-        seat.peer->source.UseSeat(static_cast<std::uint16_t>(place.member));
-        seat.peer->map.UseCreationNumbers({static_cast<std::int32_t>(kMaximumRoomMembers), static_cast<std::int32_t>(place.seat % kMaximumRoomMembers)});
     }
     static std::string Sha(const std::filesystem::path& file) { const auto hash = Sha256File(file); Require(hash.Succeeded(), "hash"); return *hash.value; }
     std::filesystem::path Save(Seat& seat) {
@@ -177,20 +197,8 @@ struct RoomRun {
         ++moves;
     }
     void OpenMap(Seat& seat, const std::string& sha) {
-        const auto map = LoadMap(seat.file);
-        auto parsed = WtgWctCodec{}.Parse(map.wtg, map.wct, library.catalog);
-        Require(parsed.Succeeded(), "joiner reads the map");
-        seat.peer = std::make_unique<Peer>(std::move(*parsed.value), library.catalog, random());
-        seat.peer->units = ParseUnits(map.units);
-        auto* peer = seat.peer.get();
-        UseSeat(seat);
-        seat.client->MapReady(peer->workspace, sha, [peer](const std::string& identities) -> Result<std::map<ItemKey, ItemValue>> {
-            const auto table = TriggerIdentityTable::Decode(identities);
-            if (!table) return Result<std::map<ItemKey, ItemValue>>::Failure("Collab", "TABLE", "table");
-            if (const auto applied = ApplyIdentityTable(peer->document, *table); !applied.Succeeded()) return {std::nullopt, applied.diagnostics};
-            peer->source.UseOrders(*table);
-            return peer->workspace.Capture();
-        });
+        seat.peer = OpenPeer(seat.file, library.catalog, random());
+        Join(*seat.peer, *seat.client, sha);
     }
     void Guest(Seat& seat, const std::string& message) {
         const auto type = MessageType(message);
@@ -220,7 +228,7 @@ struct RoomRun {
         }
         if (type == RoomMessage::Welcome) {
             ++(seat.client->Room().resumed ? resumed : compared);
-            if (seat.peer) UseSeat(seat); // 房间重开过时成员号换了
+            if (seat.peer) UseSeat(*seat.peer, seat.client->Room()); // 房间重开过时成员号换了
         }
         if (type == RoomMessage::Stale && seat.client->CurrentStage() == RoomClient::Stage::Comparing) ++healed;
     }
@@ -258,11 +266,11 @@ struct RoomRun {
             if (live && random() % 20 == 0) seat.client->SetPresence(random() % 4 == 0, {{"triggers", "trigger", {}, std::to_string(random() % 50)}, 1, false, {}, {}, "work"});
             break;
         case 6:
-            if (own && !calm && random() % 300 == 0) { // 房主存盘；有时指纹要过一会儿才算好
+            if (own && !calm && random() % 300 == 0 && seat.peer->MaySave(library.catalog)) { // 房主存盘；有时指纹要过一会儿才算好
                 seat.file = Save(seat);
                 auto signature = SignFile(seat.file);
                 Require(signature.Succeeded(), "sign");
-                host.SetBase(Base(seat), std::make_shared<const FileSignature>(std::move(*signature.value)));
+                host.SetBase(base = Base(seat), std::make_shared<const FileSignature>(std::move(*signature.value)));
             }
             break;
         default: break;

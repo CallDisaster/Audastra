@@ -197,8 +197,6 @@ void SharedState::CommitIncoming(const ItemKey& key, const ItemValue& server, It
     UpdateDirty(key, entry);
 }
 
-void SharedState::DropInflight() { inflight_.reset(); }
-
 void SharedState::Rejoin(std::uint32_t member, std::uint64_t sequence, bool related) {
     member_ = member;
     sequence_ = sequence;
@@ -219,10 +217,9 @@ void SharedState::Trace(const ItemKey& key, const Entry& entry, std::uint64_t se
 
 std::optional<std::uint64_t> SharedState::Rewind(std::uint64_t sequence) {
     if (sequence > sequence_) return std::nullopt;
-    auto to = sequence;
+    if (sequence != sequence_) inflight_.reset(); // 一步也不用退时还等着：房间可能已经收下，只是回执没到，补发里就有
+    auto to = (std::max)(sequence, trailFrom_);
     for (auto past = trail_.rbegin(); past != trail_.rend() && past->sequence > to; ++past) to = (std::min)(to, past->from);
-    if (to < trailFrom_) return std::nullopt;
-    if (to != sequence_) inflight_.reset(); // 没往回退时还等着：房间可能已经收下，只是回执没到，补发里就有
     sequence_ = sequence = to;
     for (; !trail_.empty() && trail_.back().sequence > sequence; trail_.pop_back()) {
         auto& past = trail_.back();
@@ -235,6 +232,13 @@ std::optional<std::uint64_t> SharedState::Rewind(std::uint64_t sequence) {
         UpdateDirty(past.key, entry);
     }
     return to;
+}
+
+void SharedState::StartFrom(const ItemKey& key, const ItemValue& common) {
+    auto& entry = items_.at(key);
+    if (!SameValue(entry.base, entry.server)) return; // 还有没并进文档的：分不清文档里的是分开以前还是以后的
+    entry.base = entry.server = common;
+    UpdateDirty(key, entry);
 }
 
 void SharedState::CatchUp(const ItemKey& key, ItemValue server, std::uint64_t version, std::uint64_t sequence) {

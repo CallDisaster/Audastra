@@ -6,6 +6,7 @@ ObjectData::ObjectKey Unit(std::string code) { return {ObjectData::ObjectType::U
 
 // 网络随时断成几块，每一块里由名单上最前面的人接着开房间；接通以后人少的并到人多的那边，也有人的编辑器干脆没了。
 // 分开期间谁加的东西、说的话、领的任务都不能丢，最后大家的地图一样。
+// 还可以让新的人中途进来（那时房间可能正断成几块），或者让房主时不时换掉别人的权限。
 struct SplitRun {
     struct Room {
         RoomHost host{"room-key", "test"};
@@ -29,18 +30,28 @@ struct SplitRun {
         std::optional<Link> link;
         int part = 0;
         bool gone = false;
+        RoomHost::Base base;      // 他手里的地图文件：接手以后，后来的人从这份开始
+        std::int64_t joinAt = -1; // 中途来的人；-1 是一开始就在的
+        bool entered = true;
     };
     const Library& library;
     std::mt19937 random;
     std::vector<Seat> seats;
     bool gentle = false; // 只加东西、不删，用来查有没有丢
-    std::map<std::string, std::size_t> marks, words, tasks, removed; // 谁加的、谁说的、谁删的
+    bool changingRights = false;
+    std::map<std::string, std::size_t> marks, words, tasks, channels, removed; // 谁加的、谁说的、谁删的
+    std::map<std::int32_t, std::size_t> placed; // 摆在地图上的
+    std::map<std::string, RoomHost::Base> files; // 按指纹
+    std::filesystem::path root;
     std::int64_t now = 0;
-    std::size_t told = 0, added = 0, conflicts = 0, takeovers = 0, yields = 0, splits = 0, replaced = 0, crashes = 0;
+    std::size_t told = 0, added = 0, conflicts = 0, takeovers = 0, yields = 0, splits = 0, replaced = 0, crashes = 0, saved = 0, strangers = 0, limits = 0;
 
     SplitRun(const Library& source, unsigned seed, std::size_t members, bool onlyAdding) : library(source), random(seed), gentle(onlyAdding) {
         RoomRun start(source, seed + 5000, members);
         start.Run(4);
+        root = start.root;
+        const auto base = start.base;
+        files[base.map.sha256] = base;
         auto room = std::make_shared<Room>();
         room->host = std::move(start.host);
         for (std::size_t i = 0; i < members; ++i) {
@@ -50,6 +61,7 @@ struct SplitRun {
             seat.peer = std::move(from.peer);
             seat.client = std::move(from.client);
             seat.member = seat.client->Room().member;
+            seat.base = base;
             if (i) { room->host.Disconnected(from.connection, 0); seat.client->Disconnected(); }
             else { seat.own = room; seat.link = Link{room, from.connection}; room->links[from.connection] = 0; }
             (void)seat.client->TakeNews();
@@ -57,6 +69,15 @@ struct SplitRun {
         for (std::size_t i = 0; i < members; ++i) {
             seats[i].client->SetPlaces({static_cast<std::uint16_t>(47800 + i), {"seat " + std::to_string(i)}});
             if (i) Connect(i, room);
+        }
+    }
+    void AddNewcomers(std::size_t count, std::size_t within) {
+        for (; count; --count) {
+            auto& seat = seats.emplace_back();
+            seat.name = "newcomer " + std::to_string(seats.size() - 1);
+            seat.client = std::make_unique<RoomClient>(MemberProfile{seat.name, "picture"}, "test");
+            seat.entered = false;
+            seat.joinAt = static_cast<std::int64_t>(random() % within);
         }
     }
     [[nodiscard]] int Pick(int count) { return static_cast<int>(random() % static_cast<unsigned>(count)); }
@@ -79,7 +100,12 @@ struct SplitRun {
     // 把房主要发的分到各条路上；ask 是正在问谁让谁的那一条，返回给它的回答。
     std::optional<MeetAnswerMessage> Distribute(Room& room, RoomHost::Connection ask = 0) {
         std::optional<MeetAnswerMessage> answer;
-        Require(room.host.TakeRequests().empty(), "everybody is recognised");
+        for (const auto& request : room.host.TakeRequests()) { // 中途来的人，断开以后接手的房主可能还没见过他
+            const auto who = room.links.find(request.connection);
+            Require(who != room.links.end() && seats[who->second].joinAt >= 0, "everybody is recognised");
+            room.host.Decide(request.connection, true, now);
+            ++strangers;
+        }
         const auto road = [&](RoomHost::Connection id) -> Link* {
             const auto seat = room.links.find(id);
             if (seat == room.links.end()) return nullptr;
@@ -107,7 +133,43 @@ struct SplitRun {
         seat.link->down.pop_front();
         if (!message) { seat.link.reset(); seat.client->Disconnected(); return; }
         Require(seat.client->Received(*message), seat.name + " accepts message " + std::to_string(static_cast<int>((*message)[0])));
-        Require(seat.client->CurrentStage() != RoomClient::Stage::Opening && seat.client->CurrentStage() != RoomClient::Stage::Ended, seat.name + " stays inside");
+        const auto stage = seat.client->CurrentStage();
+        Require((stage != RoomClient::Stage::Opening || !seat.entered) && stage != RoomClient::Stage::Ended, seat.name + " stays inside");
+        if (MessageType(*message) == RoomMessage::Welcome) {
+            Require(seat.joinAt >= 0 || seat.member == seat.client->Room().member, seat.name + " keeps his number");
+            seat.member = seat.client->Room().member;
+            if (seat.peer) UseSeat(*seat.peer, seat.client->Room());
+        }
+        if (seat.entered || stage != RoomClient::Stage::Live) return;
+        seat.entered = true;
+        seat.client->SetPlaces({static_cast<std::uint16_t>(47800 + index), {"seat " + std::to_string(index)}});
+    }
+    // 中途来的人把地图打开；房间不认得他打开的那份时会再说一遍要哪份。编辑器有时用已经打开的，有时重新打开。
+    void Open(std::size_t index) {
+        auto& seat = seats[index];
+        const auto& sha = seat.client->Room().map.sha256;
+        if (!seat.peer || seat.base.map.sha256 != sha || Pick(2)) {
+            seat.peer.reset();
+            seat.base = files.at(sha);
+            seat.peer = OpenPeer(seat.base.file, library.catalog, random());
+        }
+        Join(*seat.peer, *seat.client, sha);
+    }
+    void Save(std::size_t index) { // 房主存盘：后来的人从新的一份开始
+        auto& seat = seats[index];
+        if (!seat.peer->MaySave(library.catalog)) return;
+        const auto file = root / ("split" + std::to_string(saved++) + ".map");
+        SaveMap(file, *seat.peer, library.catalog, "resources");
+        seat.base = {{"map.w3x", RoomRun::Sha(file), std::filesystem::file_size(file)}, file, seat.peer->source.Binding().IdentityTable(seat.peer->document).Encode()};
+        files[seat.base.map.sha256] = seat.base;
+        seat.own->host.SetBase(seat.base, nullptr);
+    }
+    void ChangeRights(std::size_t host) {
+        static constexpr RoomRights some[]{kEveryArea, kEveryArea, 0, kTriggerArea, kObjectArea | kWorldArea};
+        const auto& other = seats[static_cast<std::size_t>(Pick(static_cast<int>(seats.size())))];
+        if (other.member) seats[host].own->host.SetRights(other.member, some[Pick(5)]);
+        Distribute(*seats[host].own);
+        ++limits;
     }
     // 断了：路上的有几条还到得了，其余的没了。房主有时过一会儿才发现。
     void Cut(std::size_t index) {
@@ -135,11 +197,12 @@ struct SplitRun {
         for (std::size_t i = 0; i < seats.size(); ++i) if (i != index && seats[i].link && seats[i].link->room == seat.own) Cut(i);
         if (seat.own) seat.own->open = false;
         seat.link.reset();
-        // 只有他自己见过的，跟着没了。
-        std::erase_if(marks, [&](const auto& mark) { return mark.second == index && std::ranges::none_of(seats, [&](const auto& other) { return !other.gone && other.peer->units->FindObject(Unit(mark.first)); }); });
+        // 只有他自己见过的，跟着没了。还没进来的人打开的是他存的那份，多出来的不算：进来时以房间里的为准。
+        std::erase_if(marks, [&](const auto& mark) { return mark.second == index && std::ranges::none_of(seats, [&](const auto& other) { return !other.gone && other.entered && other.peer->units->FindObject(Unit(mark.first)); }); });
+        std::erase_if(placed, [&](const auto& mark) { return mark.second == index && std::ranges::none_of(seats, [&](const auto& other) { return !other.gone && other.entered && HasPlaced(other, mark.first); }); });
         std::erase_if(words, [&](const auto& word) { return word.second == index; });
-        std::erase_if(tasks, [&](const auto& task) { const auto gone = removed.find(task.first); return task.second == index || (gone != removed.end() && gone->second == index); });
-        std::erase_if(removed, [&](const auto& task) { return task.second == index; });
+        for (auto* list : {&tasks, &channels}) std::erase_if(*list, [&](const auto& one) { const auto gone = removed.find(one.first); return one.second == index || (gone != removed.end() && gone->second == index); });
+        std::erase_if(removed, [&](const auto& one) { return one.second == index; });
     }
 
     // ---- 换房主：和编辑器里的规则相同，只是不计时 ----
@@ -164,7 +227,7 @@ struct SplitRun {
         auto& seat = seats[index];
         seat.own = std::make_shared<Room>();
         seat.own->owner = index;
-        seat.own->host.TakeOver(seat.client->Inherit(), {{"map.w3x", "00", 1}, "nowhere", {}}, 1 + random() % 60'000);
+        seat.own->host.TakeOver(seat.client->Inherit(), seat.base, 1 + random() % 60'000);
         Keeper(seat, true);
         Connect(index, seat.own);
     }
@@ -181,7 +244,7 @@ struct SplitRun {
             other.own->host.Disconnected(ask, now);
             Require(answer.has_value(), "and answered");
             if (!answer->come) continue;
-            Require(answer->host.member == other.member, "the host says who he is");
+            Require(answer->host.member == other.member, "the host says who he is: " + std::to_string(answer->host.member) + ", not " + std::to_string(other.member) + State());
             return HandOver(index, i);
         }
     }
@@ -202,22 +265,57 @@ struct SplitRun {
     void Edit(std::size_t index) {
         auto& seat = seats[index];
         if (!gentle) return seat.peer->EditOrUndo(library.catalog);
-        static constexpr char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+        if (Pick(4)) return Pick(3) || seat.joinAt >= 0 ? AddUnit(index) : PlaceUnit(index); // 分成好几块时，各块新来的人编号仍可能撞上
         seat.peer->objects.Touch(ObjectData::ObjectType::Unit);
-        if (Pick(4)) {
-            const auto number = ++added; // 编号只用一次：编辑器没了的人加的，可能还在路上，晚些才到别人那里
-            const std::string code{'m', digits[number / 1296 % 36], digits[number / 36 % 36], digits[number % 36]};
-            Require(seat.peer->units->AddObject(code, "hfoo").Succeeded(), "add a unit");
-            marks[code] = index;
-        } else (void)seat.peer->units->SetModification(Unit("u001"), {"uhpm", std::nullopt, std::nullopt, std::nullopt}, ObjectData::Value(std::int32_t(Pick(900)))); // 大家抢着改的一处
+        (void)seat.peer->units->SetModification(Unit("u001"), {"uhpm", std::nullopt, std::nullopt, std::nullopt}, ObjectData::Value(std::int32_t(Pick(900)))); // 大家抢着改的一处
         (void)seat.peer->workspace.RecordLocal();
+    }
+    void AddUnit(std::size_t index) {
+        static constexpr char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+        auto& peer = *seats[index].peer;
+        peer.objects.Touch(ObjectData::ObjectType::Unit);
+        const auto number = ++added; // 编号只用一次：编辑器没了的人加的，可能还在路上，晚些才到别人那里
+        const std::string code{'m', digits[number / 1296 % 36], digits[number / 36 % 36], digits[number % 36]};
+        Require(peer.units->AddObject(code, "hfoo").Succeeded(), "add a unit");
+        marks[code] = index;
+        (void)peer.workspace.RecordLocal();
+    }
+    void PlaceUnit(std::size_t index) { // 在地图上摆一个单位，金子数当记号
+        auto& peer = *seats[index].peer;
+        const auto map = peer.map.SharedSnapshot();
+        auto file = *map->Units();
+        auto unit = *std::ranges::find_if(file.units, [](const auto& row) { return row.rawcode != "sloc"; });
+        unit.gold = static_cast<std::int32_t>(100'000 + ++added);
+        unit.creationId = *map->Numbers().After(std::ranges::max(file.units, {}, &UnitPlacement::creationId).creationId);
+        placed[unit.gold] = index;
+        file.units.push_back(std::move(unit));
+        const auto done = peer.map.EditUnits(file);
+        Require(done.Succeeded(), "place a unit: " + Reason(done.diagnostics));
+        (void)peer.workspace.RecordLocal();
+    }
+    [[nodiscard]] static bool HasPlaced(const Seat& seat, std::int32_t gold) {
+        const auto file = *seat.peer->map.SharedSnapshot()->Units();
+        return std::ranges::count(file.units, gold, &UnitPlacement::gold) == 1;
     }
     void Talk(std::size_t index) {
         auto& client = *seats[index].client;
         const auto text = seats[index].name + " adds " + std::to_string(++told);
-        if (Pick(3)) { words[text] = index; client.Say({false, "all", text, {}}); return; }
+        // 权限换来换去时房主不一定收；中途来的人换到没见过他的房间，会把话再说一遍。这两种只看最后大家是不是一样。
+        const bool sure = !changingRights && seats[index].joinAt < 0;
+        const auto keep = [&](auto& list, const std::string& name) { if (sure) list[name] = index; };
+        if (Pick(3)) { keep(words, text); client.Say({false, "all", text, {}}); return; }
+        if (changingRights || seats.size() > 5) if (Pick(4) == 0) {
+            const auto& list = client.Channels();
+            if (list.size() < 10) { keep(channels, text); client.EditChannel({EditChannelMessage::Action::Add, {}, text}); return; }
+            const auto& channel = list[static_cast<std::size_t>(Pick(static_cast<int>(list.size())))];
+            if (!sure) return;
+            removed[channel.name] = index;
+            client.EditChannel({EditChannelMessage::Action::Remove, channel.id, {}});
+            return;
+        }
         if (const auto& list = client.Tasks(); !list.empty() && Pick(4) == 0) {
             const auto& task = list[static_cast<std::size_t>(Pick(static_cast<int>(list.size())))];
+            if (!sure) return;
             removed[task.text] = index;
             EditTaskMessage message;
             message.action = EditTaskMessage::Action::Remove;
@@ -225,7 +323,7 @@ struct SplitRun {
             client.EditTask(std::move(message));
             return;
         }
-        tasks[text] = index;
+        keep(tasks, text);
         client.EditTask({EditTaskMessage::Action::Add, false, 0, text, {}});
     }
     void Step(bool calm) {
@@ -239,12 +337,23 @@ struct SplitRun {
             seat.own->late.pop_back();
             Distribute(*seat.own);
         }
-        if (!seat.link) { if (Pick(20) == 0) Seek(index); return; }
+        if (!seat.link) {
+            if (Pick(20)) return;
+            if (seat.entered) return Seek(index);
+            if (now >= seat.joinAt) for (const auto& other : seats) if (Reach(seat, other.own)) return Connect(index, other.own); // 用邀请码找到的
+            return;
+        }
         if (seat.own && Pick(40) == 0) { MeetOthers(index); if (!seat.link) return; }
+        if (seat.own && !calm && Pick(300) == 0 && seats.size() > 5) Save(index);
+        if (seat.own && changingRights) {
+            if (!calm) { if (Pick(60) == 0) ChangeRights(index); }
+            else for (const auto& member : seat.own->host.Members()) if (member.rights != kEveryArea) { seat.own->host.SetRights(member.id, kEveryArea); Distribute(*seat.own); }
+        }
+        if (seat.client->CurrentStage() == RoomClient::Stage::Opening && Pick(10) == 0) Open(index);
         for (auto& message : seat.client->TakeOutgoing()) seat.link->up.push_back(std::make_shared<const std::string>(std::move(message)));
         const bool live = seat.client->CurrentStage() == RoomClient::Stage::Live;
         switch (Pick(9)) {
-        case 0: if (!calm && Pick(3) == 0) Edit(index); break;
+        case 0: if (!calm && seat.entered && Pick(3) == 0) Edit(index); break;
         case 1: if (live) { (void)seat.client->TakeBack(); (void)seat.client->Flush("edit", now); } break;
         case 2:
             if (live && seat.peer->workspace.HasIncoming()) {
@@ -253,7 +362,7 @@ struct SplitRun {
                 conflicts += outcome.notices.size();
             }
             break;
-        case 3: if (!calm && Pick(12) == 0) Talk(index); break;
+        case 3: if (!calm && seat.entered && Pick(12) == 0) Talk(index); break;
         case 4: case 5: for (auto left = Pick(6); left && seat.link && !seat.link->up.empty(); --left) ToHost(index); break;
         default: for (auto left = Pick(12); left && seat.link && !seat.link->down.empty(); --left) ToSeat(index); break;
         }
@@ -262,7 +371,7 @@ struct SplitRun {
         const Room* room = nullptr;
         for (const auto& seat : seats) {
             if (seat.gone) continue;
-            if (!seat.link || (room && room != seat.link->room.get())) return false;
+            if (!seat.link || !seat.entered || (room && room != seat.link->room.get())) return false;
             room = seat.link->room.get();
             const auto& state = seat.peer->workspace.State();
             if (seat.client->CurrentStage() != RoomClient::Stage::Live || !seat.link->up.empty() || !seat.link->down.empty() || state.HasUnsent() || state.HasIncoming()) return false;
@@ -272,6 +381,7 @@ struct SplitRun {
     [[nodiscard]] std::string State() const {
         std::string text;
         for (const auto& seat : seats) {
+            if (!seat.peer) { text += "\n  " + seat.name + " stage " + std::to_string(static_cast<int>(seat.client->CurrentStage())); continue; }
             const auto& state = seat.peer->workspace.State();
             text += "\n  " + seat.name + (seat.gone ? " gone" : "") + (seat.own ? " hosts" : "") + " part " + std::to_string(seat.part) + " stage " + std::to_string(static_cast<int>(seat.client->CurrentStage()))
                 + " at " + std::to_string(state.Sequence()) + (state.HasUnsent() ? " unsent" : "") + (state.Waiting() ? " waiting" : "") + (state.HasIncoming() ? " incoming" : "")
@@ -289,16 +399,21 @@ struct SplitRun {
             }
         }
         for (auto& seat : seats) seat.part = 0;
-        Settle();
-        Check();
+        if (Settle()) Check();
     }
-    void Settle() {
+    // 房主把大家的权限都收了，接着他的编辑器没了：剩下的人都没资格接手，这个房间就到此为止。
+    [[nodiscard]] bool Over() const {
+        return changingRights && std::ranges::none_of(seats, [](const auto& seat) { return !seat.gone && ((seat.own && seat.own->open) || seat.client->MayTakeOver()); });
+    }
+    bool Settle() {
         std::size_t quiet = 0;
         for (std::size_t step = 0; quiet < 50; ++step) {
+            if (Over()) return false;
             Require(step < 400'000, "one room is left and it settles:" + State());
             Step(true);
             quiet = Settled() ? quiet + 1 : 0;
         }
+        return true;
     }
     void HostIsGone() { // 房主的编辑器没了，由第二个人接着开；第三个人先到，第四个人晚一点
         Gone(0);
@@ -402,6 +517,121 @@ struct SplitRun {
         Settle();
         Check();
     }
+    void SendsUnit(std::size_t index) {
+        AddUnit(index);
+        Require(seats[index].client->Flush("a unit", now), "it is sent");
+        Send(index); Receive(index);
+    }
+    std::size_t Newcomer(std::size_t host = 0) { // 新来的人
+        AddNewcomers(1, 1);
+        const auto index = seats.size() - 1;
+        auto& seat = seats[index];
+        Connect(index, seats[host].own);
+        for (int i = 0; i < 8; ++i) {
+            if (seat.client->CurrentStage() == RoomClient::Stage::Opening) Open(index);
+            Send(index); Receive(index);
+        }
+        Require(seat.entered, "he is in");
+        (void)seat.peer->workspace.Integrate();
+        return index;
+    }
+    // 刚进来的人加了东西，房主收下了，别人还没听说有这个人，房主就没了：接手的人不认得他，他加的也不能丢。
+    // behind：接手的人连他进来以前的那次修改都没收到，他手里最早的内容比两边分开时还晚。
+    void StrangerKeepsHisWork(bool behind) {
+        Settle();
+        if (behind) SendsUnit(2);
+        const auto index = Newcomer();
+        auto& seat = seats[index];
+        AddUnit(index);
+        SetLife(index, 333);
+        Require(seat.client->Flush("a unit", now), "it is sent");
+        Send(index); Receive(index);
+        Require(!seat.peer->workspace.State().HasUnsent(), "and accepted");
+        const auto known = strangers;
+        Gone(0);
+        TakeOver(1);
+        Connect(2, seats[1].own); Connect(index, seats[1].own);
+        Settle();
+        Check();
+        Require(strangers == known + 1, "the new host has never heard of him");
+        for (std::size_t i = 1; i < seats.size(); ++i) Require(HasLife(i, 333), "what he changed stays, seen by " + seats[i].name);
+    }
+    // 房主没了以前进来一个人，接手的人还没听说；接手以后又进来一个。两个人各摆了一个单位，都要留着。
+    void SomebodyNewOnBothSides() {
+        Settle();
+        const auto places = [&](std::size_t who) {
+            PlaceUnit(who);
+            Require(seats[who].client->Flush("a unit", now), "it is sent");
+            Send(who); Receive(who);
+        };
+        const auto first = Newcomer();
+        places(first);
+        Gone(0);
+        TakeOver(1);
+        Connect(2, seats[1].own);
+        for (int i = 0; i < 4; ++i) for (const std::size_t who : {1, 2}) { Send(who); Receive(who); }
+        const auto second = Newcomer(1);
+        places(second);
+        Connect(first, seats[1].own);
+        Settle();
+        Check();
+        Require(placed.size() == 2, "two units");
+    }
+    // 他换到不认得他的房间，接班的名单里有他了、座位表还没到，那边的房主就没了：手里那份座位表是上一个房间的，里面没有他现在的编号。
+    void ListedWithoutTheWill() {
+        Settle();
+        const auto index = Newcomer();
+        Gone(0);
+        TakeOver(1);
+        Connect(index, seats[1].own);
+        Send(index); Receive(index);
+        Send(index); // 房主知道了他的地址，才把他排进去
+        for (auto& down = seats[index].link->down; MessageType(*down.front()) != RoomMessage::Will;) {
+            ToSeat(index);
+            Require(!down.empty(), "there is a will");
+        }
+        Gone(1);
+        Require(!seats[index].client->MayTakeOver(), "he waits for somebody who knows everybody");
+        TakeOver(2);
+        Connect(index, seats[2].own);
+        Settle();
+        Check();
+    }
+    // 他换到另一边，那边的聊天到了、内容还没对照完就断开，又回原来的房间：聊天要是原来这边的。
+    void TurnsBackHalfway() {
+        Settle();
+        const auto room = seats[0].own;
+        room->host.Disconnected(seats[1].link->id, now);
+        Distribute(*room);
+        Drop(1);
+        SendsUnit(2);
+        const auto index = Newcomer();
+        const auto says = [&](std::size_t who, const char* text) {
+            words[text] = who;
+            seats[who].client->Say({false, "all", text, {}});
+            Send(who);
+        };
+        TakeOver(1);
+        Send(1); Receive(1);
+        for (const auto* text : {"here 1", "here 2"}) says(2, text);
+        for (const auto* text : {"there 1", "there 2", "there 3", "there 4", "there 5"}) says(1, text);
+        Receive(index);
+        room->host.Disconnected(seats[index].link->id, now);
+        Drop(index);
+        Connect(index, seats[1].own);
+        Send(index); Receive(index);
+        Require(seats[index].client->CurrentStage() == RoomClient::Stage::Comparing && std::ranges::count(seats[index].client->Chat(), "there 5", &ChatEntry::text), "he has not compared yet:" + State());
+        seats[1].own->host.Disconnected(seats[index].link->id, now);
+        Drop(index);
+        Connect(index, room);
+        for (int i = 0; i < 4; ++i) { Send(index); Receive(index); }
+        Require(seats[index].client->CurrentStage() == RoomClient::Stage::Live && SameChat(*seats[index].client, room->host), "what was said here");
+        Settle();
+        Check();
+    }
+    [[nodiscard]] static bool SameChat(const RoomClient& client, const RoomHost& host) {
+        return std::ranges::equal(client.Chat(), host.Chat(), [](const auto& mine, const auto& theirs) { return mine.number == theirs.number && mine.member == theirs.member && mine.text == theirs.text; });
+    }
     // 这句话在房间里出现在哪里，前后各是谁说的第几句。
     static std::string Story(const RoomHost& host, const RoomLineage& lineage, const std::string& text) {
         std::string told = " eras";
@@ -423,8 +653,9 @@ struct SplitRun {
                 Require(found != items.end() && found->second.version == entry.version && SameValue(found->second.server, entry.value),
                     seat.name + " knows what is in the room: item " + std::to_string(static_cast<int>(key.kind)) + "/" + std::to_string(ItemStableId(key)) + " is at " + std::to_string(entry.version));
             }
-            Require(seat.client->Chat().size() == host.Chat().size() && seat.client->Tasks() == host.Tasks(), "chat and tasks agree");
+            Require(SameChat(*seat.client, host) && seat.client->Tasks() == host.Tasks() && seat.client->Channels() == host.Channels(), "chat, tasks and channels agree");
             for (const auto& [code, author] : marks) Require(seat.peer->units->FindObject(Unit(code)) != nullptr, code + " by " + seats[author].name + " is still there, seen by " + seat.name);
+            for (const auto& [gold, author] : placed) Require(HasPlaced(seat, gold), "the unit placed by " + seats[author].name + " is still there, seen by " + seat.name);
         }
         for (const auto& [text, author] : words) {
             const auto times = std::ranges::count(host.Chat(), text, &ChatEntry::text);
@@ -434,9 +665,15 @@ struct SplitRun {
             const auto times = std::ranges::count(host.Tasks(), text, &RoomTask::text);
             Require(times == (removed.contains(text) ? 0 : 1), "one task: " + text + ", " + std::to_string(times) + (removed.contains(text) ? " after it was removed" : ""));
         }
-        for (const auto& [text, who] : removed) Require(std::ranges::find(host.Tasks(), text, &RoomTask::text) == host.Tasks().end(), "removed for good: " + text);
+        for (const auto& [text, author] : channels) {
+            const auto times = std::ranges::count(host.Channels(), text, &RoomChannel::name);
+            Require(times == (removed.contains(text) ? 0 : 1), "one channel: " + text + ", " + std::to_string(times) + (removed.contains(text) ? " after it was removed" : ""));
+        }
+        for (const auto& [text, who] : removed)
+            Require(std::ranges::find(host.Tasks(), text, &RoomTask::text) == host.Tasks().end() && std::ranges::find(host.Channels(), text, &RoomChannel::name) == host.Channels().end(), "removed for good: " + text);
         std::cout << "split: members " << seats.size() << " splits " << splits << " takeovers " << takeovers << " yields " << yields << " crashes " << crashes << " reconnects " << replaced
-                  << " changes " << host.Ledger().Sequence() - 1 << " units " << marks.size() << " words " << words.size() << " tasks " << tasks.size() << " removed " << removed.size() << std::endl;
+                  << " changes " << host.Ledger().Sequence() - 1 << " units " << marks.size() << " words " << words.size() << " tasks " << tasks.size() << " channels " << channels.size() << " removed " << removed.size()
+                  << " strangers " << strangers << " saves " << saved << " limits " << limits << std::endl;
     }
 };
 
@@ -472,7 +709,12 @@ void TestRewind() {
     const auto sent = state.TakeOutgoing("", 0);
     Require(sent && state.OnAccepted(sent->clientNumber, 7), "own change");
     remote(8, 2, value("b8")); // 还没并进文档
-    Require(!state.Rewind(9) && !state.Rewind(4), "neither forward nor before the beginning");
+    Require(!state.Rewind(9), "not forward");
+    auto late = state; // 分开以后才进来的：退到进来的那时为止
+    Require(late.Rewind(4) == 5 && late.Sequence() == 5 && *late.Items().at(key(1)).server == "a" && *late.Items().at(key(1)).base == "a" && *late.Items().at(key(1)).doc == "mine 7", "no further than the beginning");
+    late.StartFrom(key(1), value("a4"));
+    late.StartFrom(key(2), nullptr);
+    Require(*late.Items().at(key(1)).base == "a4" && late.Unsent().contains(key(1)) && late.Unsent().contains(key(2)) && late.Unmerged().empty(), "what the others left alone is an own change");
     Require(state.Rewind(6) == 6 && state.Sequence() == 6, "go back");
     Require(*entry(1).server == "a6" && entry(1).version == 6 && *entry(1).base == "a6" && *entry(1).doc == "mine 7" && state.Unsent().contains(key(1)) && !state.Unmerged().contains(key(1)),
         "what was accepted after that is an own change again");
@@ -488,7 +730,7 @@ void TestRewind() {
     remote(21, 2, value("b21"));
     Require(state.Rewind(20) == 20 && *entry(2).server == "b19" && state.Rewind(14) == 5 && state.Sequence() == 5 && *entry(2).server == "b" && !entry(3).server, "in one go");
     state.Rejoin(7, 30, false);
-    Require(!state.Rewind(29) && state.Rewind(30) == 30, "no way back past a new beginning");
+    Require(state.Rewind(29) == 30 && state.Rewind(30) == 30, "no way back past a new beginning");
 }
 
 // 换房主以前删掉的任务不会回来，后来由别人接过去的也还是他的。
@@ -614,6 +856,14 @@ void TestLeak() {
 }
 } // namespace
 
+// 人更多：有的中途才来，有的场次房主还时不时换掉别人的权限。
+void Busy(const Library& library, unsigned seed) {
+    SplitRun run(library, seed, 3 + seed % 2, seed % 3 == 0);
+    run.AddNewcomers(3, 15'000);
+    run.changingRights = seed % 3 == 1;
+    run.Run(24'000, seed % 5 ? 0 : 1);
+}
+
 int main(int argc, char** argv) {
     try {
         const Library library;
@@ -625,7 +875,8 @@ int main(int argc, char** argv) {
             for (int i = 1; i < argc; ++i) {
                 const auto seed = static_cast<unsigned>(std::stoul(argv[i]));
                 std::cout << "seed " << seed << std::endl;
-                SplitRun(library, seed, 2 + seed % 4, seed % 2 == 0).Run(20'000, seed % 5 ? 0 : 1);
+                if (seed < 1'000'000) SplitRun(library, seed, 2 + seed % 4, seed % 2 == 0).Run(20'000, seed % 5 ? 0 : 1);
+                else Busy(library, seed);
             }
             return 0;
         }
@@ -636,12 +887,19 @@ int main(int argc, char** argv) {
         TestSettledTasksStaySettled(library); lap("settled tasks");
         TestUnansweredChange(library); lap("unanswered change");
         SplitRun(library, 63, 4, true).FetchedLaterThanListed(); lap("fetched later than listed");
+        for (const bool behind : {false, true}) SplitRun(library, 64, 3, true).StrangerKeepsHisWork(behind);
+        lap("a stranger's work");
+        SplitRun(library, 65, 3, true).TurnsBackHalfway(); lap("turns back halfway");
+        SplitRun(library, 66, 3, true).ListedWithoutTheWill(); lap("listed without the will");
+        SplitRun(library, 67, 3, true).SomebodyNewOnBothSides(); lap("somebody new on both sides");
         for (unsigned seed = 1; seed <= 10; ++seed) std::cout << "seed " << seed << std::endl, SplitRun(library, seed, 3 + seed % 3, true).Run(20'000);
         lap("nothing is lost");
         for (unsigned seed = 21; seed <= 26; ++seed) SplitRun(library, seed, 3 + seed % 3, true).Run(20'000, 1 + seed % 2);
         lap("editors that are gone");
         for (unsigned seed = 41; seed <= 50; ++seed) SplitRun(library, seed, 3 + seed % 3, false).Run(12'000, seed % 3 ? 0 : 1);
         lap("everything at once");
+        for (unsigned seed = 1'000'001; seed <= 1'000'012; ++seed) Busy(library, seed);
+        lap("newcomers and rights");
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "FAILED: " << error.what() << '\n';

@@ -175,16 +175,17 @@ public:
     [[nodiscard]] bool Waiting() const noexcept { return inflight_.has_value(); }
     [[nodiscard]] std::uint64_t WaitingNumber() const noexcept { return inflight_ ? inflight_->clientNumber : 0; }
     [[nodiscard]] const SharedChange* WaitingChange() const noexcept { return inflight_ ? &*inflight_ : nullptr; }
-    // 断线后回到“没有在等回执”；没有确认的内容仍算本机修改，重新连上后再发。
-    void DropInflight();
     // 断线太久、修改记录补不齐时，直接告知这一条在房间里的现状；全部告知后用 Rejoin 接上顺序。
     // sequence 是房间走到了第几次修改；related 为 false 时房间的号数和以前的没有关系，以后退不回这之前。
+    // 接上以后就没有在等的回执了：没有确认的内容仍算本机修改，之后再发。
     void CatchUp(const ItemKey& key, ItemValue server, std::uint64_t version, std::uint64_t sequence);
     void Rejoin(std::uint32_t member, std::uint64_t sequence, bool related);
     // 房间换过房主，从第 sequence 次修改起两边各走各的：那以后收下的都不作数，文档里已经有的重新算作本机的修改，
-    // 之后照常并入、发送。返回实际退到了哪里：当中有一段是整份对照补齐的，就只能退到那一段之前。
-    // 早先的内容已经不留着、退不回去时为空，什么也不变。
+    // 之后照常并入、发送。返回实际退到了哪里：当中有一段是整份对照补齐的，就退到那一段之前；早先的内容没有留着
+    // （分开以后才进来的），就停在还留着的最早一处，比要的晚。本机还没走到那里时为空，什么也不变。
     [[nodiscard]] std::optional<std::uint64_t> Rewind(std::uint64_t sequence);
+    // 退不到分开的那一步、改为逐条对照时用：房间那边从分开起没动过这一条，common 就是分开时的样子，本机后来的样子算本机的修改。
+    void StartFrom(const ItemKey& key, const ItemValue& common);
     static constexpr std::size_t kMaximumTrailBytes = 64u * 1024u * 1024u;
 
 private:

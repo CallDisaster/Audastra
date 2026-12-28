@@ -204,7 +204,10 @@ std::uint32_t RoomHost::FreeSeat() {
     std::array<Member*, kMaximumMembers + 1> holders{};
     for (auto& [id, member] : members_) if (member.seat) holders[member.seat] = &member;
     std::uint32_t oldest = 0;
-    for (std::uint32_t seat = 1; seat < holders.size(); ++seat) {
+    // 每换一次房主往后挪八个再发：两边都开着、或者有人刚进来就换了房主时，新来的人不会拿到同一个，他们摆的东西编号就不会撞。
+    const auto first = static_cast<std::uint32_t>((lineage_.size() - 1) % 4 * 8);
+    for (std::uint32_t i = 0; i < kMaximumMembers; ++i) {
+        const auto seat = (first + i) % kMaximumMembers + 1;
         if (!holders[seat]) return seat;
         if (!holders[seat]->info.online && (!oldest || holders[seat]->leftMs < holders[oldest]->leftMs)) oldest = seat;
     }
@@ -246,8 +249,9 @@ void RoomHost::Admit(Connection connection, std::int64_t nowMs, RoomRights right
     member.presence.clear();
     link.member = id;
 
-    // 他手里的内容和这里是从哪里开始不一样的，就从哪里补起。
-    const auto common = known == members_.end() ? std::nullopt : WhereTheyPart(hello.lineage, Now());
+    // 他手里的内容和这里是从哪里开始不一样的，就从哪里补起。没见过他也一样：他可能刚进来，那时的房主就没了，还没来得及告诉接手的人；
+    // 从头对照的话，他在那边已经被收下的修改会当成这里删掉的，从他手里也没了。
+    const auto common = WhereTheyPart(hello.lineage, Now());
     std::optional<std::vector<std::shared_ptr<const SharedChange>>> missed;
     if (common) missed = ledger_.Since(common->sequence);
     Welcome(connection, member, common.value_or(CommonPoint{}), missed.has_value());

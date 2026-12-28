@@ -118,7 +118,7 @@ private:
     void Compare();
     [[nodiscard]] bool FinishCompare();
     void AfterResume();
-    [[nodiscard]] RoomLineage Position() const { return LineageAt(lineage_, entered_ ? workspace_->State().Sequence() : 0, chat_.empty() ? 0 : chat_.back().number); }
+    [[nodiscard]] RoomLineage Position() const;
 
     MemberProfile profile_;
     std::string version_, hostVersion_, failure_;
@@ -141,8 +141,9 @@ private:
     bool tasksHidden_ = false; // 清单到了，可是本机刚动的还没算进去
     std::uint64_t sentAt_ = 0;    // 在途那份发出时本机到了第几号
     unsigned diverged_ = 0;       // 连续几次发现版本号和房间对不上
-    bool trustVersions_ = true;   // 对照时版本号相同就当内容相同；对不上过以后这一次逐条比内容
+    std::uint64_t trustUpTo_ = UINT64_MAX; // 对照时版本号相同、又不比这更晚的，就当内容相同：再往后两边各编各的号。对不上过以后逐条比内容，是 0
     bool related_ = true;         // 房间的号数和本机记的是同一套
+    std::optional<CommonPoint> parted_; // 退不到两边分开的那一步、还在逐条对照：是从哪里分开的
     bool names_ = false, toldNames_ = false; // 见 FileNamesMessage；toldNames_：这一次连上以后房主说过
 
     std::optional<SnapshotMessage> snapshot_;

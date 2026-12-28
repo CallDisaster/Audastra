@@ -113,6 +113,12 @@ RoomInheritance RoomClient::Inherit() const {
     return all;
 }
 
+RoomLineage RoomClient::Position() const {
+    auto chat = chat_.empty() ? 0 : chat_.back().number;
+    if (parted_) chat = (std::min)(chat, parted_->chat); // 修改还停在原来的房间里，聊天已经换成这一个的了：两边都有的只到分开的那一条
+    return LineageAt(lineage_, entered_ ? workspace_->State().Sequence() : 0, chat);
+}
+
 MeetMessage RoomClient::Greeting() const {
     return {Position(), static_cast<std::uint32_t>(std::ranges::count_if(members_, [](const auto& item) { return item.second.online; })), will_ ? will_->rank : 0};
 }
@@ -155,7 +161,8 @@ bool RoomClient::Flush(std::string label, std::int64_t nowMs) {
 void RoomClient::AfterResume() {
     if (!resumeUntil_ || workspace_->State().Sequence() < *resumeUntil_) return;
     resumeUntil_.reset();
-    workspace_->State().DropInflight(); // 补发完了仍没有回执，说明断线时没送到
+    auto& state = workspace_->State();
+    state.Rejoin(welcome_.member, state.Sequence(), true); // 补发完了仍没有回执，说明断线时没送到；接手的人不认得他时，编号也是新的
     news_.items = true;
     for (const auto& [agent, presence] : ownPresence_) Send(SetPresenceMessage{agent, presence});
 }
@@ -244,7 +251,7 @@ void RoomClient::Compare() {
         if (entered_) {
             const auto found = workspace_->State().Items().find(header.key);
             if (found != workspace_->State().Items().end()) {
-                if (found->second.version == header.version && trustVersions_) continue;
+                if (found->second.version == header.version && header.version <= trustUpTo_) continue;
                 known = found->second.server;
             }
         } else if (const auto found = local_.find(header.key); found != local_.end()) known = found->second;
@@ -280,7 +287,12 @@ bool RoomClient::FinishCompare() {
     // 补来的内容可能比清单新：要的时候房间又往前走了。中间每一次各是什么样，这里不知道，所以从原来的地方一步走到最新的那次；
     // 记成清单那时就是这样的话，以后房间从中间分开，退回去的就是错的，而且谁也看不出来。
     auto sequence = snapshot_->sequence;
-    for (const auto& [key, item] : room_) sequence = (std::max)(sequence, item.version);
+    for (const auto& [key, item] : room_) {
+        sequence = (std::max)(sequence, item.version);
+        if (!parted_ || item.version > parted_->sequence) continue;
+        auto& state = workspace_->State();
+        if (const auto mine = state.Items().find(key); mine != state.Items().end() && mine->second.version > parted_->sequence) state.StartFrom(key, item.value);
+    }
     if (sequence != snapshot_->sequence && (queued_.empty() || queued_.back().sequence < sequence)) return false; // 那几次修改排在前面，应该已经到了
     for (const auto& change : queued_) {
         if (change.sequence <= snapshot_->sequence || change.sequence > sequence) continue;
@@ -296,7 +308,8 @@ bool RoomClient::FinishCompare() {
         entered_ = true;
     }
     lineage_ = welcome_.lineage;
-    trustVersions_ = true;
+    trustUpTo_ = UINT64_MAX;
+    parted_.reset();
     snapshot_.reset(); local_.clear(); room_.clear();
     news_.items = true;
     SetStage(Stage::Live);
@@ -331,11 +344,12 @@ bool RoomClient::Received(std::string_view bytes) {
         if (!message || !message->member || message->member > UINT16_MAX || !message->seat || message->seat > kMaximumRoomMembers || (message->resumed && !entered_)
             || message->lineage.empty() || message->lineage.size() > kLongestLineage) return false;
         const bool related = WhereTheyPart(lineage_, message->lineage).has_value();
-        welcome_ = std::move(*message);
+        const auto before = std::exchange(welcome_, std::move(*message)).member;
         welcomed_ = true;
         toldNames_ = false;
         handedTo_ = 0;
         heardBy_.clear(); // 是照上一个房主的清单数的，这一个的还没到
+        if (before != welcome_.member) will_.reset(); // 上一个房间的座位表里没有这个编号：照它接着开的话，连自己都不认得
         // 换过房主、或者重新开过房：两边不一样的那一段聊天重新收，那一段里的改动记录也不算了。
         const auto& common = welcome_.common;
         if (!chat_.empty() && chat_.back().number > common.chat) {
@@ -350,6 +364,8 @@ bool RoomClient::Received(std::string_view bytes) {
         }
         // 新房主没听到的再说一遍。重新开的房间留着以前的聊天，只补当时没送到的。
         heard_ = related ? welcome_.heard : (std::max)(heard_, welcome_.heard);
+        if (related && before != welcome_.member) // 接手的人不认得他，换了编号：以前那个编号说过、两边都有的不用再说
+            for (const auto& entry : chat_) if (entry.member == before) heard_ = (std::max)(heard_, entry.word);
         for (const auto& [number, words] : words_) if (number > heard_) outgoing_.push_back(words);
         if (ownPlaces_ != RoomPlaces{}) Send(SetPlacesMessage{ownPlaces_});
         resumeUntil_.reset();
@@ -363,9 +379,10 @@ bool RoomClient::Received(std::string_view bytes) {
         auto& state = workspace_->State();
         const auto reached = state.Sequence();
         const auto at = common.sequence ? state.Rewind(common.sequence) : std::nullopt;
-        related_ = at.has_value();
-        lineage_ = related_ ? welcome_.lineage : RoomLineage{};
-        trustVersions_ = trustVersions_ && related_; // 号数对不上：逐条比内容，比完才算走到了这个房间里
+        related_ = at && *at <= common.sequence;
+        parted_ = at && !related_ ? std::optional(common) : std::nullopt;
+        if (related_) lineage_ = welcome_.lineage; else if (!at) lineage_ = {}; // 比完才算走到了这个房间里
+        trustUpTo_ = at ? (std::min)(trustUpTo_, common.sequence) : 0;
         if (reached != at) workspace_->RetryRefused();
         news_.items = true;
         if (at == common.sequence && welcome_.resumed) {
@@ -412,7 +429,7 @@ bool RoomClient::Received(std::string_view bytes) {
         // 让它过期的那份修改总是先到。没有新修改却过期，说明记的版本号不对：再发多少次都一样，重新逐条对照。
         if (state.Sequence() != sentAt_) { diverged_ = 0; return true; }
         if (++diverged_ > 3) return false;
-        trustVersions_ = false;
+        trustUpTo_ = 0;
         SetStage(Stage::Comparing);
         Send(WantSnapshotMessage{});
         return true;
