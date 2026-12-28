@@ -391,6 +391,11 @@ struct SplitRun {
                 + " at " + std::to_string(state.Sequence()) + (state.HasUnsent() ? " unsent" : "") + (state.Waiting() ? " waiting" : "") + (state.HasIncoming() ? " incoming" : "")
                 + (seat.link ? " with " + seats[seat.link->room->owner].name + " " + std::to_string(seat.link->up.size()) + "/" + std::to_string(seat.link->down.size()) : " alone") + " heirs";
             for (const auto member : seat.client->Succession().heirs) text += " " + std::to_string(SeatOf(member));
+            for (const auto& key : state.Unsent()) {
+                const auto& entry = state.Items().at(key);
+                text += "\n    unsent " + std::to_string(static_cast<int>(key.kind)) + "/" + std::to_string(ItemStableId(key)) + (seat.peer->workspace.Allowed(key) ? "" : ", not allowed") + (seat.peer->workspace.Held(key) ? ", held" : "")
+                    + (ReadableItem(key, entry.doc) ? "" : ", unreadable") + "\n      base " + (entry.base ? Visible(*entry.base) : "none") + "\n      doc  " + (entry.doc ? Visible(*entry.doc) : "none");
+            }
         }
         return text;
     }
@@ -580,6 +585,24 @@ struct SplitRun {
         Settle();
         Check();
         Require(placed.size() == 2, "two units");
+    }
+    // 房主刚收了他的权限，他听到了，接班的名单却还是旧的，房主就没了：由下一个人接着开，他的权限照旧。
+    void JustRestricted() {
+        Settle();
+        auto& down = seats[1].link->down;
+        seats[0].own->host.SetRights(seats[1].member, kTriggerArea);
+        Distribute(*seats[0].own);
+        for (bool heard = false; !heard; ToSeat(1)) heard = MessageType(*down.front()) == RoomMessage::Members;
+        const auto& heirs = seats[1].client->Succession().heirs;
+        Require(!down.empty() && std::ranges::find(heirs, seats[1].member) != heirs.end() && !seats[1].client->MayTakeOver(), "the list is old, his rights are not");
+        Receive(2);
+        Gone(0);
+        Require(seats[2].client->MayTakeOver(), "the next one may");
+        TakeOver(2);
+        Connect(1, seats[2].own);
+        Settle();
+        Check();
+        Require(seats[2].client->Rights() == kEveryArea && seats[1].client->Rights() == kTriggerArea, "as it was before");
     }
     // 他换到不认得他的房间，接班的名单里有他了、座位表还没到，那边的房主就没了：手里那份座位表是上一个房间的，里面没有他现在的编号。
     void ListedWithoutTheWill() {
@@ -896,6 +919,7 @@ int main(int argc, char** argv) {
         SplitRun(library, 65, 3, true).TurnsBackHalfway(); lap("turns back halfway");
         SplitRun(library, 66, 3, true).ListedWithoutTheWill(); lap("listed without the will");
         SplitRun(library, 67, 3, true).SomebodyNewOnBothSides(); lap("somebody new on both sides");
+        SplitRun(library, 68, 3, true).JustRestricted(); lap("just restricted");
         for (unsigned seed = 1; seed <= 10; ++seed) std::cout << "seed " << seed << std::endl, SplitRun(library, seed, 3 + seed % 3, true).Run(20'000);
         lap("nothing is lost");
         for (unsigned seed = 21; seed <= 26; ++seed) SplitRun(library, seed, 3 + seed % 3, true).Run(20'000, 1 + seed % 2);
