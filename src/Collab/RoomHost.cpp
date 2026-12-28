@@ -90,6 +90,10 @@ void RoomHost::TakeOver(RoomInheritance from, Base base, std::uint32_t firstMemb
     chat_ = std::move(from.chat);
     tasks_ = std::move(from.tasks);
     channels_ = std::move(from.channels);
+    // 他接回来时，删掉了哪些先到、新的清单后到；停在这中间就断了的话，手里还是断线以前的清单。
+    const auto gone = [this](std::uint64_t number) { return std::ranges::find(gone_, number) != gone_.end(); };
+    std::erase_if(tasks_, [&](const auto& task) { return gone(task.id); });
+    std::erase_if(channels_, [&](const auto& channel) { return gone(NumberOf(channel.id)); });
     SetBase(std::move(base), nullptr);
     open_ = taken_ = true;
 }

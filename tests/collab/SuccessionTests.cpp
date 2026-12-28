@@ -477,6 +477,48 @@ struct SplitRun {
         Require(channels("a channel") == 1 && channels("a short channel") == 0, "one channel");
         return all;
     }
+    // 第二个人断线时，第三个人把大家都有的任务和频道删了，自己也走了；第二个人接回来，刚收到前面几条，房主的编辑器就没了，由他接着开。
+    // 他听说了哪些已经删掉，就不能再把手里的旧清单摆出来：没有人会再说一遍。outdated 记下“听说了、清单还是旧的”遇到过没有。
+    std::size_t HearsWhatIsGone(std::size_t received, bool& outdated) {
+        Settle();
+        seats[2].client->EditTask({EditTaskMessage::Action::Add, false, 0, "an old task", {}});
+        seats[2].client->EditChannel({EditChannelMessage::Action::Add, {}, "an old channel"});
+        Settle();
+        const auto room = seats[0].own;
+        const auto& late = *seats[1].client;
+        const auto task = std::ranges::find(late.Tasks(), "an old task", &RoomTask::text)->id;
+        const auto channel = std::ranges::find(late.Channels(), "an old channel", &RoomChannel::name)->id;
+        const auto leaves = [&](std::size_t index) {
+            room->host.Disconnected(seats[index].link->id, now);
+            Distribute(*room);
+            Drop(index);
+        };
+        leaves(1);
+        EditTaskMessage remove;
+        remove.action = EditTaskMessage::Action::Remove;
+        remove.id = task;
+        seats[2].client->EditTask(remove);
+        seats[2].client->EditChannel({EditChannelMessage::Action::Remove, channel, {}});
+        Send(2);
+        leaves(2);
+        seats[2].gone = true;
+        Connect(1, room);
+        Send(1);
+        const auto all = seats[1].link->down.size();
+        for (auto left = (std::min)(received, all); left; --left) ToSeat(1);
+        const auto gone = late.Inherit().gone;
+        const bool heard = std::ranges::find(gone, task) != gone.end();
+        outdated = outdated || (heard && std::ranges::find(late.Tasks(), task, &RoomTask::id) != late.Tasks().end());
+        Gone(0);
+        TakeOver(1);
+        Connect(3, seats[1].own);
+        Settle();
+        Check();
+        const auto& host = seats[1].own->host;
+        const bool back = std::ranges::find(host.Tasks(), task, &RoomTask::id) != host.Tasks().end() || std::ranges::find(host.Channels(), channel, &RoomChannel::id) != host.Channels().end();
+        Require(!heard || !back, "what he knows is gone stays gone");
+        return all;
+    }
     // ---- 一步一步安排好的 ----
     void SetLife(std::size_t index, int value) { // 大家都有的那个单位的生命值
         auto& peer = *seats[index].peer;
@@ -822,12 +864,19 @@ void TestUnansweredChange(const Library& library) {
 }
 
 void TestComingBackHalfway(const Library& library) {
-    std::size_t all = 1;
-    for (std::size_t received = 0; received <= all; ++received) {
-        try { all = SplitRun(library, 60, 4, true).ComesBackHalfway(received); }
-        catch (const std::exception& error) { Require(false, "back halfway, " + std::to_string(received) + " received: " + error.what()); }
-    }
-    Require(all > 5, "the host tells him all at once");
+    const auto stoppedAnywhere = [&](const std::string& name, auto&& comeBack) {
+        std::size_t all = 1;
+        for (std::size_t received = 0; received <= all; ++received) {
+            SplitRun run(library, 60, 4, true);
+            try { all = comeBack(run, received); }
+            catch (const std::exception& error) { Require(false, name + ", " + std::to_string(received) + " received: " + error.what()); }
+        }
+        Require(all > 5, "the host tells him all at once");
+    };
+    stoppedAnywhere("back halfway", [](SplitRun& run, std::size_t received) { return run.ComesBackHalfway(received); });
+    bool outdated = false;
+    stoppedAnywhere("hears what is gone", [&](SplitRun& run, std::size_t received) { return run.HearsWhatIsGone(received, outdated); });
+    Require(outdated, "he hears what is gone before he gets the new list");
 }
 
 // 能接手的人都有一份凭证。其中有人被请出去，或者不让他接手了，留下的人要知道，接手的人也接着知道。
