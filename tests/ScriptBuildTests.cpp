@@ -488,6 +488,18 @@ void TestChineseNames(const std::filesystem::path& root) {
     Require(!punctuation.Succeeded() && std::any_of(punctuation.diagnostics.begin(), punctuation.diagnostics.end(),
         [](const auto& row) { return row.message.find("（") != std::string::npos; }), "全角括号整个写进报错"
         + (punctuation.diagnostics.empty() ? std::string() : "：" + punctuation.diagnostics.front().message));
+    // 库会挪到最前面：它用到写在外面的函数时，说明这一点；库外面自己写反了次序的不提库。
+    options.workDir = root / "order";
+    const auto order = CompileMapScript("function 外面的 takes nothing returns nothing\nendfunction\nlibrary 开场 initializer 开始\n"
+        "private function 开始 takes nothing returns nothing\ncall 外面的()\nendfunction\nendlibrary\n"
+        "function main takes nothing returns nothing\ncall InitBlizzard()\ncall 后面的()\nendfunction\nfunction 后面的 takes nothing returns nothing\nendfunction\n", options, {});
+    const auto said = [&](std::string_view name) {
+        const auto found = std::ranges::find_if(order.diagnostics, [&](const auto& row) {
+            return row.code == "JASS_DECLARATION_ORDER" && row.message.find(name) != std::string::npos; });
+        return found == order.diagnostics.end() ? std::string() : found->message;
+    };
+    Require(said("外面的").find("“开场” 是库") != std::string::npos && !said("后面的").empty() && said("后面的").find("是库") == std::string::npos,
+        "库里用到外面的函数时说明原因：" + said("外面的") + "|" + said("后面的"));
     // 没有中文名字的脚本不多出这一步。
     options.workDir = root / "plain";
     const auto plain = CompileMapScript("function main takes nothing returns nothing\ncall ExecuteFunc(\"main\")// 说明\nendfunction\n", options, {});

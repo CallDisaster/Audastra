@@ -527,6 +527,21 @@ bool CheckFrameworkPragmas(PipelineResult& result, std::string_view text, const 
     }
 }
 
+// 展开 vJass 时库会挪到脚本最前面，它用到的写在外面的函数就成了“还没声明”。作者写的次序看着是对的，所以说明原因。
+void ExplainLibraryOrder(std::vector<Diagnostic>& diagnostics, std::size_t first, std::string_view script) {
+    constexpr std::string_view mark = "\n//library ", end = " ends"; // 我们的展开和 jasshelper 都在库的前后写这样的注释
+    for (std::size_t index = first; index < diagnostics.size(); ++index) {
+        auto& diagnostic = diagnostics[index];
+        if (diagnostic.code != "JASS_DECLARATION_ORDER" || !diagnostic.origin) continue;
+        const auto found = script.rfind(mark, static_cast<std::size_t>(diagnostic.origin->offset));
+        if (found == std::string_view::npos) continue;
+        const auto begin = found + mark.size();
+        const auto name = script.substr(begin, script.find_first_of(":\r\n", begin) - begin);
+        if (name.ends_with(end)) continue; // 这一行在库外面
+        diagnostic.message += "。“" + std::string(name) + "” 是库，展开时会挪到脚本最前面：它用到的函数要写在这个库里，或者写在它 requires 的库里";
+    }
+}
+
 bool RunBuiltinCheck(PipelineResult& result, const ToolchainOptions& options, const GameScripts& scripts, std::string_view script) {
     auto& stage = BeginStage(result, options, "check", {});
     const auto started = Clock::now();
@@ -565,6 +580,7 @@ bool RunBuiltinCheck(PipelineResult& result, const ToolchainOptions& options, co
         auto roots = options.jassDirs;
         if (options.layout) roots.push_back(options.layout->root / "jass");
         AppendMissingIncludeHints(result.diagnostics, firstCheckDiagnostic, roots);
+        ExplainLibraryOrder(result.diagnostics, firstCheckDiagnostic, script);
     }
     return succeeded;
 }
