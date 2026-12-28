@@ -16,7 +16,7 @@ struct GameCrashReport {
     std::filesystem::path file;
     std::vector<std::string> reasons; // 如 Exception: 0xC0000005 (ACCESS_VIOLATION) at 0023:73307840
     std::vector<std::string> stack;   // 由里到外，如 Game.dll 0001:00196840；只有模块名和模块内的位置
-    // 错误和出错的位置，如“0xC0000005 (ACCESS_VIOLATION)，Game.dll 0001:00196840”。
+    // 错误和出错的位置，如“0xC0000005 (ACCESS_VIOLATION)，Game.dll 0001:00196840”。停在系统库里时，写调用它的那个模块。
     [[nodiscard]] std::string Summary() const;
     // 从报告就看得出该怎么办时的一句话；看不出时为空。
     [[nodiscard]] std::string Advice(const std::optional<IO::FileVersion>& game) const;

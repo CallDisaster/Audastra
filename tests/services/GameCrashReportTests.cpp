@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
 #include <stdexcept>
 
@@ -74,6 +75,30 @@ void SaysWhichGameTheRuntimeNeeds() {
     Require(Script::ParseGameCrashReport(kReport)->Advice(IO::FileVersion{1, 23, 0, 6352}).empty(), "the game itself crashed");
 }
 
+// 停在系统库里的那几行说明不了什么，看是谁调用的；是显卡驱动时写明换哪一种渲染方式。
+void NamesTheDriverBehindSystemLibraries() {
+    const auto crash = [](std::initializer_list<const char*> modules) {
+        std::string text = "encountered a critical error:\nException:\t0xC0000005 (ACCESS_VIOLATION) at 0023:6F001234\n---\nAddress  Frame    Logical addr  Module\n";
+        for (const auto* module : modules) text += "6F001234 0019F000 0001:00000234 C:\\Windows\\Some Folder\\" + std::string(module) + "\n";
+        return *Script::ParseGameCrashReport(text);
+    };
+    const IO::FileVersion game{1, 27, 0, 52240};
+    const auto driver = crash({"ntdll.dll", "KERNELBASE.dll", "nvd3dum.dll", "d3d9.dll", "Game.dll", "KERNEL32.DLL"});
+    Require(driver.Summary() == "0xC0000005 (ACCESS_VIOLATION)，nvd3dum.dll 0001:00000234", "the caller instead of the system library");
+    Require(driver.Lines().find("ntdll.dll 0001:00000234") != std::string::npos, "the log keeps every line");
+    for (const auto* module : {"nvd3dum.dll", "nvd3dumx_cfg.dll", "atiumdag.dll", "aticfx32.dll", "igdumdim32.dll"}) {
+        const auto advice = crash({"ntdll.dll", module, "Game.dll"}).Advice(game);
+        Require(advice.find("换成 OpenGL") != std::string::npos && advice.find("设置 → 地图测试") != std::string::npos, "the Direct3D half of the driver");
+    }
+    for (const auto* module : {"nvoglv32.dll", "atioglxx.dll", "ig9icd32.dll"})
+        Require(crash({module, "opengl32.dll", "Game.dll"}).Advice(std::nullopt).find("换成 Direct3D") != std::string::npos, "the OpenGL half of the driver");
+    Require(crash({"Game.dll", "nvd3dum.dll"}).Advice(game).empty() && crash({"d3d9.dll", "nvd3dum.dll"}).Advice(game).empty(), "somebody else crashed");
+    Require(crash({"nvoglv32.dll", "d3d9.dll", "Game.dll"}).Advice(game).empty(), "another renderer in the place of Direct3D");
+    const auto system = crash({"ntdll.dll", "KERNEL32.DLL"});
+    Require(system.Summary().ends_with("ntdll.dll 0001:00000234") && system.Advice(game).empty(), "nothing but system libraries");
+    Require(crash({"ntdll.dll", "ydwar3.dll"}).Advice(IO::FileVersion{1, 23, 0, 6352}).find("1.24") != std::string::npos, "the runtime behind a system library");
+}
+
 void FindsTheNewestOneOfThisRun() {
     using namespace std::chrono_literals;
     const auto root = std::filesystem::temp_directory_path() / ("audastra-crash-report-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -97,7 +122,7 @@ void FindsTheNewestOneOfThisRun() {
 }
 
 int main() {
-    try { KeepsTheUsefulLinesOnly(); OtherErrorsAndDamagedText(); SaysWhichGameTheRuntimeNeeds(); FindsTheNewestOneOfThisRun();
+    try { KeepsTheUsefulLinesOnly(); OtherErrorsAndDamagedText(); SaysWhichGameTheRuntimeNeeds(); NamesTheDriverBehindSystemLibraries(); FindsTheNewestOneOfThisRun();
         std::cout << "Game crash report tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

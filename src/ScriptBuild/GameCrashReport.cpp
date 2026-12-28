@@ -3,6 +3,7 @@
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/Text/TextUtil.h"
 
+#include <algorithm>
 #include <array>
 #include <sstream>
 #include <system_error>
@@ -31,6 +32,15 @@ std::string StackEntry(const std::string& line) {
     if (const auto slash = module.find_last_of("\\/"); slash != std::string::npos) module.erase(0, slash + 1);
     module = Text::TrimAsciiControlSpaceCopy(module);
     return logical.find(':') == std::string::npos || module.empty() ? std::string() : module + ' ' + logical;
+}
+
+std::string Module(std::string_view entry) { return Text::LowerAscii(entry.substr(0, entry.rfind(' '))); }
+
+// 出错的位置常常停在系统库里，看不出什么；从里往外第一个不是系统库的，才说明得了问题。
+const std::string* Culprit(const std::vector<std::string>& stack) {
+    static constexpr std::array<std::string_view, 5> system{"ntdll.dll", "kernel32.dll", "kernelbase.dll", "msvcrt.dll", "ucrtbase.dll"};
+    for (const auto& entry : stack) if (std::ranges::find(system, Module(entry)) == system.end()) return &entry;
+    return stack.empty() ? nullptr : &stack.front();
 }
 } // namespace
 
@@ -94,15 +104,25 @@ std::string GameCrashReport::Summary() const {
         text = Text::TrimAsciiControlSpaceCopy(std::string_view(text).substr(prefix.size()));
         if (const auto at = text.find(" at "); at != std::string::npos) text.erase(at);
     }
-    if (!stack.empty()) text += (text.empty() ? "" : "，") + stack.front();
+    if (const auto* place = Culprit(stack)) text += (text.empty() ? "" : "，") + *place;
     return text;
 }
 
-// YDWE 1.32.13 的 ydwar3.dll 在 1.22 和 1.23 里开局几秒就出错，1.24 以后的都正常。
 std::string GameCrashReport::Advice(const std::optional<IO::FileVersion>& game) const {
-    if (!game || *game < IO::FileVersion{1, 22} || *game >= IO::FileVersion{1, 24}
-        || stack.empty() || !Text::LowerAscii(stack.front()).starts_with("yd")) return {};
-    return "YDWE 的运行库在 1.22 和 1.23 里会这样出错，设置里选的魔兽是 " + IO::VersionText(*game) + "，请换成 1.24 到 1.27 的。";
+    const auto* place = Culprit(stack);
+    const auto module = place ? Module(*place) : std::string();
+    // YDWE 1.32.13 的 ydwar3.dll 在 1.22 和 1.23 里开局几秒就出错，1.24 以后的都正常。
+    if (module.starts_with("yd") && game && *game >= IO::FileVersion{1, 22} && *game < IO::FileVersion{1, 24})
+        return "YDWE 的运行库在 1.22 和 1.23 里会这样出错，设置里选的魔兽是 " + IO::VersionText(*game) + "，请换成 1.24 到 1.27 的。";
+    // 显卡驱动给 Direct3D 和 OpenGL 各有一个模块，一个出错时另一个常常好用。NVIDIA 的 Vulkan 也在 nvoglv 里：
+    // 经过 d3d9.dll 走到那里的，是换掉了 d3d9.dll 的渲染器，不是选了 OpenGL。
+    const auto begins = [&](const auto&... names) { return (module.starts_with(names) || ...); };
+    const bool openGl = (begins("nvoglv", "atiogl", "atio6") || (module.starts_with("ig") && module.ends_with("icd32.dll")))
+        && std::ranges::none_of(stack, [](const auto& entry) { return Module(entry).starts_with("d3d"); });
+    if (openGl || begins("nvd3dum", "atiu", "aticfx", "atidx", "amdxx", "igdumd", "igd9"))
+        return std::string("出错的地方在显卡驱动里，可能是驱动，也可能是图里的模型或贴图。可以在“设置 → 地图测试”把渲染方式换成 ")
+            + (openGl ? "Direct3D" : "OpenGL") + " 再试，也可以换一个版本的显卡驱动。";
+    return {};
 }
 
 std::string GameCrashReport::Lines() const {
