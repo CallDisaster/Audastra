@@ -36,7 +36,7 @@ struct SplitRun {
     bool gentle = false; // 只加东西、不删，用来查有没有丢
     std::map<std::string, std::size_t> marks, words, tasks, removed; // 谁加的、谁说的、谁删的
     std::int64_t now = 0;
-    std::size_t told = 0, added = 0, takeovers = 0, yields = 0, splits = 0, replaced = 0, crashes = 0;
+    std::size_t told = 0, added = 0, conflicts = 0, takeovers = 0, yields = 0, splits = 0, replaced = 0, crashes = 0;
 
     SplitRun(const Library& source, unsigned seed, std::size_t members, bool onlyAdding) : library(source), random(seed), gentle(onlyAdding) {
         RoomRun start(source, seed + 5000, members);
@@ -250,6 +250,7 @@ struct SplitRun {
             if (live && seat.peer->workspace.HasIncoming()) {
                 const auto outcome = seat.peer->workspace.Integrate();
                 RequireWritten(*seat.peer, outcome);
+                conflicts += outcome.notices.size();
             }
             break;
         case 3: if (!calm && Pick(12) == 0) Talk(index); break;
@@ -436,6 +437,7 @@ void TestRewind() {
     Require(*entry(2).server == "b" && entry(2).version == 1 && *entry(2).doc == "b" && !state.Unsent().contains(key(2)) && !state.Unmerged().contains(key(2)), "what was never merged leaves no trace");
     const auto again = state.TakeOutgoing("", 0);
     Require(again && again->writes.size() == 1 && again->writes.front().baseVersion == 6 && *again->writes.front().value == "mine 7", "and is sent again");
+    Require(state.Rewind(6) == 6 && state.WaitingNumber() == again->clientNumber, "nothing is undone: the answer may still come");
     Require(state.Rewind(5) == 5 && *entry(1).server == "a" && *entry(1).base == "a" && !state.Waiting() && state.Rewind(5) == 5, "further back, twice");
     // 整份对照补齐的那一段只能整段退。
     state.CatchUp(key(2), value("b19"), 19, 20);
@@ -474,6 +476,48 @@ void TestSettledTasksStaySettled(const Library& library) {
         std::string now;
         for (const auto& one : host().Tasks()) now += " " + one.text + "/" + std::to_string(static_cast<int>(one.state)) + "/" + std::to_string(one.owner);
         Require(host().Tasks() == before, std::string(leaves ? "handed over" : "gone") + ": the list is the same:" + now);
+    }
+}
+
+// 改了一处，房主收下了，可是回执还没到就断了线，接着又改了同一处：接回来以后是后改的那个，不算和别人冲突。
+void TestUnansweredChange(const Library& library) {
+    for (const bool hostStays : {true, false}) {
+        SplitRun run(library, 62, 3, true);
+        run.Settle();
+        auto& seat = run.seats[2];
+        const auto life = [&](int value) {
+            seat.peer->objects.Touch(ObjectData::ObjectType::Unit);
+            Require(seat.peer->units->SetModification(Unit("u001"), {"uhpm", std::nullopt, std::nullopt, std::nullopt}, ObjectData::Value(std::int32_t(value))).Succeeded(), "edit");
+            (void)seat.peer->workspace.RecordLocal();
+        };
+        const auto before = run.seats[0].own->host.Ledger().Sequence();
+        life(111);
+        Require(seat.client->Flush("first", 1), "it is sent");
+        for (auto& message : seat.client->TakeOutgoing()) seat.link->up.push_back(std::make_shared<const std::string>(std::move(message)));
+        while (!seat.link->up.empty()) run.ToHost(2);
+        while (!run.seats[1].link->down.empty()) run.ToSeat(1);
+        Require(run.seats[0].own->host.Ledger().Sequence() == before + 1 && seat.peer->workspace.State().Waiting(), "the host has it, the answer is still on the way");
+        const auto conflicts = run.conflicts;
+        if (hostStays) {
+            const auto id = seat.link->id;
+            seat.link.reset();
+            seat.client->Disconnected();
+            run.seats[0].own->host.Disconnected(id, run.now);
+            (void)run.Distribute(*run.seats[0].own);
+            life(222);
+        } else {
+            life(222);
+            run.HostIsGone();
+        }
+        run.Settle();
+        run.Check();
+        for (const auto& one : run.seats) {
+            if (one.gone) continue;
+            const auto* unit = one.peer->units->FindObject(Unit("u001"));
+            const auto field = std::ranges::find(unit->modifications, std::string("uhpm"), [](const auto& row) { return row.key.fieldId; });
+            Require(field != unit->modifications.end() && field->value == ObjectData::Value(std::int32_t(222)), std::string(hostStays ? "same host" : "new host") + ": the later value stays, seen by " + one.name);
+        }
+        Require(run.conflicts == conflicts, "nobody has a conflict with himself");
     }
 }
 
@@ -559,6 +603,7 @@ int main(int argc, char** argv) {
         TestLeak(); lap("leak");
         TestComingBackHalfway(library); lap("back halfway");
         TestSettledTasksStaySettled(library); lap("settled tasks");
+        TestUnansweredChange(library); lap("unanswered change");
         for (unsigned seed = 1; seed <= 10; ++seed) std::cout << "seed " << seed << std::endl, SplitRun(library, seed, 3 + seed % 3, true).Run(20'000);
         lap("nothing is lost");
         for (unsigned seed = 21; seed <= 26; ++seed) SplitRun(library, seed, 3 + seed % 3, true).Run(20'000, 1 + seed % 2);

@@ -222,7 +222,7 @@ std::optional<std::uint64_t> SharedState::Rewind(std::uint64_t sequence) {
     auto to = sequence;
     for (auto past = trail_.rbegin(); past != trail_.rend() && past->sequence > to; ++past) to = (std::min)(to, past->from);
     if (to < trailFrom_) return std::nullopt;
-    inflight_.reset();
+    if (to != sequence_) inflight_.reset(); // 没往回退时还等着：房间可能已经收下，只是回执没到，补发里就有
     sequence_ = sequence = to;
     for (; !trail_.empty() && trail_.back().sequence > sequence; trail_.pop_back()) {
         auto& past = trail_.back();
