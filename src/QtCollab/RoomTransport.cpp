@@ -258,6 +258,7 @@ void HostWorker::Beat() {
     for (auto* link : silent) link->Break();
     if (!host_) return;
     host_->Matches().Beat(Now());
+    host_->Check(Now());
     Pump();
 }
 

@@ -454,6 +454,30 @@ void TestUnreliableHost(const Library& library) {
         Require(client.Received(PackMessage(SnapshotMessage{1, identities, {{key, 1, true, {}}}, true})), "a row to ask for");
         Require(!client.Received(PackMessage(ItemsMessage{{{key, 1, MakeItemValue("broken")}}})), "its content is checked when it arrives");
     });
+
+    // 核对的指纹怎么都对不上：重新对照几次就算了，不会没完没了地来回传整份清单。
+    std::size_t asked = 0;
+    for (int round = 0; round < 6; ++round) {
+        Require(seat.client->Received(PackMessage(CheckMessage{0, seat.peer->workspace.State().Sequence(), {}})), "a check that never fits");
+        for (const auto& message : seat.client->TakeOutgoing()) {
+            asked += MessageType(message) == RoomMessage::WantSnapshot;
+            Require(run.host.Received(seat.connection, message, 1), "the host answers");
+        }
+        for (const auto& out : run.host.TakeOutgoing()) if (out.to == seat.connection) Require(seat.client->Received(*out.message), "compared again");
+        Require(seat.client->CurrentStage() == RoomClient::Stage::Live, "and back in the room");
+        const auto news = seat.client->TakeNews();
+        Require(news.astray == (round < 3 ? std::optional<std::size_t>(0) : std::nullopt), "nothing was different");
+    }
+    Require(asked == 3 && Fingerprint(seat.peer->document, seat.peer->workspace.State().Items()) == before, "only so many times, and nothing changes");
+
+    // 拿到清单以后从头核对一次，再往后只核对新动过的。刚拿到的时候他还在对照，先不核对。
+    const auto since = [&] {
+        run.host.Check(1, 0);
+        std::optional<std::uint64_t> from;
+        for (const auto& out : run.host.TakeOutgoing()) if (const auto check = UnpackMessage<CheckMessage>(*out.message); check && out.to == seat.connection) from = check->since;
+        return from;
+    };
+    Require(!since() && since() == 0u && !since(), "checked from the start once, but not while he compares");
 }
 
 // 还没进来过时，编辑器随时会关掉地图换一份：说了要重新准备以后，客户端不能再碰原来那份。
@@ -569,11 +593,12 @@ void TestFileNames() {
         if (const auto change = UnpackMessage<ChangeMessage>(message)) return plain(change->change.writes);
         if (const auto snapshot = UnpackMessage<SnapshotMessage>(message)) return plain(snapshot->items);
         if (const auto items = UnpackMessage<ItemsMessage>(message)) return plain(items->items);
-        return MessageType(message) != RoomMessage::FileNames && MessageType(message) != RoomMessage::HeardBy;
+        return MessageType(message) != RoomMessage::FileNames && MessageType(message) != RoomMessage::HeardBy && MessageType(message) != RoomMessage::Check;
     };
     const auto talk = [&] {
         for (bool more = true; more;) {
             more = false;
+            host.Check(1, 0);
             for (auto& [connection, person] : people) {
                 auto& client = person->client;
                 if (client.CurrentStage() == Stage::Opening) client.MapReady(person->workspace, "00", [&](const std::string&) { return person->workspace.Capture(); });
@@ -681,6 +706,8 @@ void TestFileNames() {
 void TestDivergedVersions(const Library& library) {
     for (unsigned seed = 931; seed < 934; ++seed) {
         RoomRun run(library, seed, 3);
+        run.checks = false; // 对方还是不会核对的旧版本
+        run.spoiled = true;
         run.Run(20);
         auto& state = run.seats[1].peer->workspace.State();
         std::vector<std::tuple<ItemKey, ItemValue, std::uint64_t>> wrong;
@@ -689,6 +716,41 @@ void TestDivergedVersions(const Library& library) {
         state.CatchUp({ItemKind::Object, std::string(1, char(ObjectData::ObjectType::Unit)) + "zzzz"}, nullptr, 9, state.Sequence());
         run.Run(50);
         Require(run.healed > 0, "the wrong versions were noticed");
+    }
+}
+
+// 有一台记着的内容悄悄差了一处，号数却对得上：发修改不会过期，谁也看不出来，只有核对才发现得了。
+void TestAstray(const Library& library) {
+    for (unsigned seed = 941; seed < 947; ++seed) {
+        RoomRun run(library, seed, 3);
+        run.Run(20);
+        auto& state = run.seats[1 + seed % 2].peer->workspace.State();
+        const auto older = state.Items();
+        const auto since = state.Sequence();
+        run.checks = false;
+        run.Run(60);
+        run.checks = run.spoiled = true;
+        const auto pick = [&](auto wanted) { // 上次核对以后动过的
+            for (const auto& [key, entry] : state.Items()) if (entry.server && entry.version > since && wanted(key, entry)) return key;
+            Require(false, "something to spoil");
+            return ItemKey{};
+        };
+        if (seed % 3 == 0) { // 还是以前的内容
+            const auto key = pick([&](const ItemKey& at, const SharedState::Entry& entry) {
+                const auto past = older.find(at);
+                return past != older.end() && past->second.server && !SameValue(past->second.server, entry.server);
+            });
+            state.CatchUp(key, older.at(key).server, state.Items().at(key).version, state.Sequence());
+        } else if (seed % 3 == 1) { // 当作已经删掉了
+            const auto key = pick([](const ItemKey& at, const auto&) { return at.kind == ItemKind::Object; });
+            state.CatchUp(key, nullptr, state.Items().at(key).version, state.Sequence());
+        } else { // 多出来一个房间里没有的
+            const auto from = pick([](const ItemKey& at, const auto&) { return at.kind == ItemKind::Object; });
+            state.CatchUp({ItemKind::Object, from.id.substr(0, 1) + "zzzz"}, state.Items().at(from).server, state.Sequence(), state.Sequence());
+        }
+        for (int i = 0; i < 2; ++i) run.host.Check(0, 0); // 前面断线回来的，头一次只是记下他在
+        run.Run(90);
+        Require(run.astray == 1, "it was noticed and put right at once, seed " + std::to_string(seed) + ", " + std::to_string(run.astray));
     }
 }
 
@@ -763,6 +825,7 @@ int main(int argc, char** argv) {
         for (unsigned seed = 1; seed <= 8; ++seed) RoomRun(library, seed, 2 + seed % 4).Run(80);
         lap("rooms");
         TestDivergedVersions(library); lap("wrong versions");
+        TestAstray(library); lap("strayed");
         TestReopenedRoom(library); lap("reopened rooms");
         TestViewOnly(library); lap("view only");
         return 0;

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstdlib>
 #include <set>
 #include <tuple>
 #include <type_traits>
@@ -541,8 +542,25 @@ bool RoomHost::SendSnapshot(Connection connection, const std::string& sha256) {
         part.items.push_back({key, entry.version, entry.value != nullptr, entry.value ? DigestOf(*entry.value) : ItemDigest{}});
     }
     Send(connection, part);
-    links_.at(connection).live = true;
+    auto& link = links_.at(connection);
+    link.live = true;
+    link.checked = 0;
+    link.due = false;
     return true;
+}
+
+void RoomHost::Check(std::int64_t nowMs, std::int64_t everyMs) {
+    if (!open_ || match_.Playing() || std::abs(nowMs - checkedMs_) < everyMs) return; // 正在一起测试的话，别耽误游戏说话
+    const auto sequence = ledger_.Sequence();
+    std::map<std::uint64_t, CheckMessage> messages; // 从哪一次以后核对起：刚进来的和别人不一样
+    for (auto& [connection, link] : links_) {
+        if (!link.live || link.checked == sequence || !HasAbility(link.hello->version, kCheckAbility) || !std::exchange(link.due, true)) continue;
+        auto& message = messages[link.checked];
+        if (!message.sequence) message = {link.checked, sequence, DigestSince(link.checked, ledger_.Items(), &RoomLedger::Entry::value)};
+        Send(connection, message);
+        link.checked = sequence;
+        checkedMs_ = nowMs;
+    }
 }
 
 void RoomHost::SendFileInfo(Connection connection) {

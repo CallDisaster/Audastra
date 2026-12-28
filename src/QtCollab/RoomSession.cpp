@@ -508,6 +508,7 @@ void RoomSession::AfterClient() {
     if (run != run_) return; // 界面在上面的信号里离开了房间
     if (news.succession) Ask(guest_, [others = Others()](GuestWorker& guest) { guest.SetPlaces(others); });
     if (news.succession || news.members) PlanLook();
+    if (news.astray) Log(QStringLiteral("核对出和房间不一样，已经重新对照，内容不同的有 %1 处").arg(*news.astray));
     withdrawn_ |= news.withdrawn;
     if (!document_ || !document_->Workspace().HasIncoming()) withdrawn_ = 0;
     if (news.items && document_) {

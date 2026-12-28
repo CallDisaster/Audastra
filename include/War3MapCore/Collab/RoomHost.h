@@ -46,6 +46,9 @@ public:
     // 房主存盘后换成新文件：之后加入的人要补的内容更少。signature 由调用方在后台算好。
     void SetBase(Base base, std::shared_ptr<const FileSignature> signature);
     void SetSignature(std::shared_ptr<const FileSignature> signature);
+    // 常常调用：又有 everyMs 没核对过了，就把上次核对以后动过的条目的指纹发给大家，刚拿到清单的从头核对。见 CheckMessage。
+    static constexpr std::int64_t kCheckMs = 30'000;
+    void Check(std::int64_t nowMs, std::int64_t everyMs = kCheckMs);
     void FileUnreadable(); // 算指纹时读不了文件：告诉正在等的人，换了新文件再重新开始
 
     void Connected(Connection connection, bool own = false);
@@ -93,6 +96,8 @@ private:
         std::uint32_t member = 0;       // 0：还没进来
         std::optional<HelloMessage> hello;
         bool live = false;              // 已经拿过清单，之后的修改要逐条送
+        std::uint64_t checked = 0;      // 核对到了第几次修改；拿到清单以后从头核对
+        bool due = false;               // 上次轮到核对时已经拿过清单：刚拿到的还要回头来要内容，对照完了才核对得成
         std::shared_ptr<BlockFeed> feed; // 正在给他发的那份文件；房主换了新文件时这一份照样发完
     };
     template <class T> void Send(Connection to, const T& message) { outgoing_.push_back({to, std::make_shared<const std::string>(PackMessage(message)), true, WayOf(message)}); }
@@ -151,6 +156,7 @@ private:
     WillMessage will_;
     std::array<std::uint8_t, 16> owner_{};
     std::uint64_t rank_ = 1;
+    std::int64_t checkedMs_ = 0; // 上次核对是什么时候
     bool leaked_ = false;
     std::map<std::uint64_t, int> declined_; // 问过来的别的房主，该我们过去却几次都没过去
     bool open_ = false, taken_ = false; // taken_：刚接手，自己还没进来

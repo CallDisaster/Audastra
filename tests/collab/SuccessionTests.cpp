@@ -132,8 +132,11 @@ struct SplitRun {
         const auto message = std::move(seat.link->down.front());
         seat.link->down.pop_front();
         if (!message) { seat.link.reset(); seat.client->Disconnected(); return; }
+        const bool live = seat.client->CurrentStage() == RoomClient::Stage::Live;
         Require(seat.client->Received(*message), seat.name + " accepts message " + std::to_string(static_cast<int>((*message)[0])));
         const auto stage = seat.client->CurrentStage();
+        if (live && stage == RoomClient::Stage::Comparing && MessageType(*message) != RoomMessage::Welcome)
+            Require(false, seat.name + " has strayed from the room" + Strays(seat.link->room->host.Ledger(), seat.peer->workspace.State()));
         Require((stage != RoomClient::Stage::Opening || !seat.entered) && stage != RoomClient::Stage::Ended, seat.name + " stays inside");
         if (MessageType(*message) == RoomMessage::Welcome) {
             Require(seat.joinAt >= 0 || seat.member == seat.client->Room().member, seat.name + " keeps his number");
@@ -344,6 +347,7 @@ struct SplitRun {
             return;
         }
         if (seat.own && Pick(40) == 0) { MeetOthers(index); if (!seat.link) return; }
+        if (seat.own && now % 8 == 0) { seat.own->host.Check(now, 0); Distribute(*seat.own); }
         if (seat.own && !calm && Pick(300) == 0 && seats.size() > 5) Save(index);
         if (seat.own && changingRights) {
             if (!calm) { if (Pick(60) == 0) ChangeRights(index); }

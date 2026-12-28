@@ -111,6 +111,8 @@ struct RoomRun {
     RoomHost::Connection nextConnection = 1;
     std::vector<std::string> spoken; // 大家说过的话，断着线说的也算
     bool reopened = false;
+    bool checks = true, spoiled = false; // checks：房主不时核对大家的内容；spoiled：有一台的内容被测试改坏了
+    std::size_t astray = 0;              // 进来以后又重新对照的次数：没有改坏过的话，一次也不该有
     std::size_t saves = 0, disconnects = 0, moves = 0, resumed = 0, compared = 0, healed = 0, notices = 0, reused = 0, downloaded = 0;
 
     RoomRun(const Library& source, unsigned seed, std::size_t members) : library(source), random(seed), root(source.root / ("room" + std::to_string(seed))) {
@@ -200,6 +202,13 @@ struct RoomRun {
         seat.peer = OpenPeer(seat.file, library.catalog, random());
         Join(*seat.peer, *seat.client, sha);
     }
+    [[nodiscard]] bool Hears(Seat& seat, const std::string& message) {
+        const bool live = seat.client->CurrentStage() == RoomClient::Stage::Live, fine = seat.client->Received(message);
+        if (!live || seat.client->CurrentStage() != RoomClient::Stage::Comparing || MessageType(message) == RoomMessage::Welcome) return fine;
+        Require(spoiled, seat.name + " has strayed from the room" + Strays(host.Ledger(), seat.peer->workspace.State()));
+        ++astray;
+        return fine;
+    }
     void Guest(Seat& seat, const std::string& message) {
         const auto type = MessageType(message);
         if (type == RoomMessage::FileInfo || type == RoomMessage::FileData) {
@@ -215,7 +224,7 @@ struct RoomRun {
             }
             return;
         }
-        Require(seat.client->Received(message), seat.name + " accepts message " + std::to_string(static_cast<int>(*type)));
+        Require(Hears(seat, message), seat.name + " accepts message " + std::to_string(static_cast<int>(*type)));
         const auto news = seat.client->TakeNews();
         if (news.stage && seat.client->CurrentStage() == RoomClient::Stage::Opening) {
             if (!seat.download) {
@@ -242,6 +251,7 @@ struct RoomRun {
             for (auto& message : seat.client->TakeOutgoing()) Require(seat.wire->guest.Send(message), "client message fits");
             seat.wire->toHost += seat.wire->guest.TakeOutput();
         } else for (auto& message : seat.client->TakeOutgoing()) Require(host.Received(seat.connection, message, now), "own " + Why(message));
+        if (own && checks && step % 16 == 0) host.Check(now, 0);
         const bool live = seat.client->CurrentStage() == RoomClient::Stage::Live;
         const bool entered = live || seat.client->CurrentStage() == RoomClient::Stage::Lost;
         switch (random() % 8) {
@@ -302,7 +312,7 @@ struct RoomRun {
         for (const auto& out : host.TakeOutgoing()) {
             const auto seat = std::ranges::find(seats, out.to, &Seat::connection);
             if (seat == seats.end()) continue; // 已经断开、换了新连接
-            if (seat == seats.begin()) { Require(seat->client->Received(*out.message), "own reply"); continue; }
+            if (seat == seats.begin()) { Require(Hears(*seat, *out.message), "own reply"); continue; }
             if (!seat->wire) continue;
             Require(seat->wire->host.Send(*out.message, out.compress), "host message fits");
             seat->wire->toGuest += seat->wire->host.TakeOutput();

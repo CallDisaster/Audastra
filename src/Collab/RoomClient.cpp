@@ -248,22 +248,26 @@ void RoomClient::Compare() {
     }
     for (const auto& header : snapshot_->items) {
         ItemValue known;
+        std::uint64_t version = 0;
         if (entered_) {
             const auto found = workspace_->State().Items().find(header.key);
-            if (found != workspace_->State().Items().end()) {
-                if (found->second.version == header.version && header.version <= trustUpTo_) continue;
-                known = found->second.server;
-            }
+            if (found != workspace_->State().Items().end()) { known = found->second.server; version = found->second.version; }
         } else if (const auto found = local_.find(header.key); found != local_.end()) known = found->second;
+        const bool same = header.present ? known && DigestOf(*known) == header.digest : !known;
+        if (same && version == header.version) continue; // 光号数一样不算：两边各走各的那一段，号数会撞上
+        if (different_ && !same && header.version <= workspace_->State().Sequence()) ++*different_; // 更晚的是刚刚才改的
         if (!header.present) room_[header.key] = {nullptr, header.version};
-        else if (known && DigestOf(*known) == header.digest) room_[header.key] = {std::move(known), header.version};
+        else if (same) room_[header.key] = {std::move(known), header.version};
         else wanted_.insert(header.key);
     }
     if (entered_) { // 房间里从没有过的条目：重开过的房间只认得房主手里还有的
         std::set<ItemKey> listed;
         for (const auto& header : snapshot_->items) listed.insert(header.key);
-        for (const auto& [key, entry] : workspace_->State().Items())
-            if ((entry.version || entry.server) && !listed.contains(key)) room_[key] = {nullptr, 0};
+        for (const auto& [key, entry] : workspace_->State().Items()) {
+            if ((!entry.version && !entry.server) || listed.contains(key)) continue;
+            room_[key] = {nullptr, 0};
+            if (different_ && entry.server) ++*different_;
+        }
     }
     WantItemsMessage want;
     for (const auto& key : wanted_) {
@@ -308,9 +312,9 @@ bool RoomClient::FinishCompare() {
         entered_ = true;
     }
     lineage_ = welcome_.lineage;
-    trustUpTo_ = UINT64_MAX;
     parted_.reset();
     snapshot_.reset(); local_.clear(); room_.clear();
+    if (different_) news_.astray = std::exchange(different_, std::nullopt);
     news_.items = true;
     SetStage(Stage::Live);
     for (const auto& change : std::exchange(queued_, {})) if (change.sequence > sequence && !Take(change)) return false;
@@ -382,17 +386,13 @@ bool RoomClient::Received(std::string_view bytes) {
         related_ = at && *at <= common.sequence;
         parted_ = at && !related_ ? std::optional(common) : std::nullopt;
         if (related_) lineage_ = welcome_.lineage; else if (!at) lineage_ = {}; // 比完才算走到了这个房间里
-        trustUpTo_ = at ? (std::min)(trustUpTo_, common.sequence) : 0;
         if (reached != at) workspace_->RetryRefused();
         news_.items = true;
         if (at == common.sequence && welcome_.resumed) {
             resumeUntil_ = welcome_.lineage.back().sequence;
             SetStage(Stage::Live);
             AfterResume();
-        } else { // 缺的修改太多，逐条对照
-            SetStage(Stage::Comparing);
-            Send(WantSnapshotMessage{});
-        }
+        } else StartComparing(); // 缺的修改太多，逐条对照
         return true;
     }
     case RoomMessage::Snapshot: {
@@ -414,6 +414,7 @@ bool RoomClient::Received(std::string_view bytes) {
         if (!workspace_->State().OnAccepted(message->clientNumber, message->sequence)) return false;
         diverged_ = 0;
         news_.items = true;
+        if (different_) CompareAgain();
         return true;
     }
     case RoomMessage::Stale: {
@@ -425,13 +426,27 @@ bool RoomClient::Received(std::string_view bytes) {
             [&](const auto& write) { return !workspace_->Allowed(write.key) || (!names_ && !PlainlyNamed(write.key)); });
         state.OnStale(message->clientNumber);
         news_.items = true;
+        if (different_) { CompareAgain(); return true; }
         if (forbidden) return true; // 发出时还能改、还收得下，到房主那里已经不行了
         // 让它过期的那份修改总是先到。没有新修改却过期，说明记的版本号不对：再发多少次都一样，重新逐条对照。
         if (state.Sequence() != sentAt_) { diverged_ = 0; return true; }
         if (++diverged_ > 3) return false;
-        trustUpTo_ = 0;
-        SetStage(Stage::Comparing);
-        Send(WantSnapshotMessage{});
+        CompareAgain();
+        return true;
+    }
+    case RoomMessage::Check: {
+        const auto message = UnpackMessage<CheckMessage>(bytes);
+        if (!message) return false;
+        if (!CanFlush()) return true; // 正在对照：比完就是房间里的样子
+        const auto& state = workspace_->State();
+        if (state.Sequence() == message->sequence && DigestSince(message->since, state.Items(), &SharedState::Entry::server) == message->digest) {
+            astray_ = 0;
+            different_.reset();
+            return true;
+        }
+        if (++astray_ > 3) return true; // 对照过几次还是这样，再来也一样
+        different_ = 0;
+        if (!state.Waiting()) CompareAgain(); // 有一份正在路上的话，等它有了回音
         return true;
     }
     case RoomMessage::FileNames: {

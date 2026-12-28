@@ -89,8 +89,8 @@ public:
     [[nodiscard]] const std::map<PresenceKey, MemberPresence>& Presences() const noexcept { return presences_; }
 
     // 上次取走以来变过什么，界面据此刷新。
-    struct News { bool stage = false, members = false, presence = false, chat = false, tasks = false, channels = false, items = false, edits = false, succession = false, match = false; RoomRights withdrawn = 0; std::optional<std::uint64_t> chatCut; };
-    // withdrawn：这几块里有修改作废了。chatCut：换了房主，第几条以后的聊天要重新收
+    struct News { bool stage = false, members = false, presence = false, chat = false, tasks = false, channels = false, items = false, edits = false, succession = false, match = false; std::optional<std::size_t> astray; RoomRights withdrawn = 0; std::optional<std::uint64_t> chatCut; };
+    // astray：核对出和房间不一样，已经重新对照过；有几处内容不同。withdrawn：这几块里有修改作废了。chatCut：换了房主，第几条以后的聊天要重新收
     [[nodiscard]] News TakeNews() noexcept { return std::exchange(news_, {}); }
 
 private:
@@ -117,6 +117,8 @@ private:
     void UseNames(bool any);
     void Compare();
     [[nodiscard]] bool FinishCompare();
+    void StartComparing() { SetStage(Stage::Comparing); Send(WantSnapshotMessage{}); }
+    void CompareAgain() { related_ = false; StartComparing(); } // 记的号数或内容不对：一路走来记下的也不作数，以后不退回这之前
     void AfterResume();
     [[nodiscard]] RoomLineage Position() const;
 
@@ -141,7 +143,8 @@ private:
     bool tasksHidden_ = false; // 清单到了，可是本机刚动的还没算进去
     std::uint64_t sentAt_ = 0;    // 在途那份发出时本机到了第几号
     unsigned diverged_ = 0;       // 连续几次发现版本号和房间对不上
-    std::uint64_t trustUpTo_ = UINT64_MAX; // 对照时版本号相同、又不比这更晚的，就当内容相同：再往后两边各编各的号。对不上过以后逐条比内容，是 0
+    unsigned astray_ = 0;         // 连续几次核对出内容和房间不一样
+    std::optional<std::size_t> different_; // 核对不上，正要重新对照：已经找出几处不同
     bool related_ = true;         // 房间的号数和本机记的是同一套
     std::optional<CommonPoint> parted_; // 退不到两边分开的那一步、还在逐条对照：是从哪里分开的
     bool names_ = false, toldNames_ = false; // 见 FileNamesMessage；toldNames_：这一次连上以后房主说过

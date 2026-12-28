@@ -22,6 +22,7 @@ inline constexpr std::uint32_t kRoomProtocol = 1; // 消息格式变了就加一
 inline constexpr std::string_view kMatchAbility = "match"; // 一起测试，见 RoomMatch.h
 inline constexpr std::string_view kNamesAbility = "names"; // 图里的文件能用中文起名，见 FileNamesMessage
 inline constexpr std::string_view kHeardAbility = "heard"; // 换房主时不用把旧话再说一遍，见 HeardByMessage
+inline constexpr std::string_view kCheckAbility = "check"; // 隔一阵核对一次内容，见 CheckMessage
 [[nodiscard]] std::string VersionWithAbilities(std::string_view version);
 [[nodiscard]] bool HasAbility(std::string_view version, std::string_view ability);
 
@@ -35,7 +36,7 @@ enum class RoomMessage : std::uint8_t {
     FileInfo = 41, FileData = 42, Snapshot = 43, Items = 44, Closed = 45, NoFile = 46, Tasks = 47, Heard = 48, Channels = 49,
     Succession = 50, Will = 51, HandOver = 52, MeetAnswer = 53,
     Match = 54, MatchNews = 55, MatchGo = 56, MatchData = 57, MatchFile = 58, MatchBlock = 59, AskMatchBlocks = 60,
-    FileNames = 61, HeardBy = 62,
+    FileNames = 61, HeardBy = 62, Check = 63,
     // 双向：保持连接、测延迟
     Ping = 64, Pong = 65,
 };
@@ -514,6 +515,20 @@ struct ItemsMessage {
     static constexpr auto kType = RoomMessage::Items;
     std::vector<ItemContent> items;
     static void Fields(auto& self, auto& archive) { archive(self.items); }
+};
+// 第 since 次修改以后动过的条目：是哪一条、第几号、什么内容，合起来的指纹。
+template <class Items> [[nodiscard]] ItemDigest DigestSince(std::uint64_t since, const Items& items, ItemValue Items::mapped_type::* value) {
+    MessageWriter all;
+    for (const auto& [key, entry] : items) if (entry.version > since) all(key, entry.version, entry.*value ? DigestOf(*(entry.*value)) : ItemDigest{});
+    return DigestOf(all.out.Take());
+}
+// 房间在第 sequence 次修改时，since 以后动过的那些的指纹。大家照着同一个顺序收下修改，算出来应当一样；不一样就是哪里出过错，
+// 收到的人自己重新逐条对照，不能就这样一直差着、谁也看不出来。
+struct CheckMessage {
+    static constexpr auto kType = RoomMessage::Check;
+    std::uint64_t since = 0, sequence = 0;
+    ItemDigest digest{};
+    static void Fields(auto& self, auto& archive) { archive(self.since, self.sequence, self.digest); }
 };
 struct ChangeBody {
     static void Fields(auto& self, auto& archive) {

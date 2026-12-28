@@ -142,6 +142,21 @@ inline std::string Difference(const TriggerDocument& left, const std::map<ItemKe
     return text;
 }
 
+// 他记着的和房间里不一样的条目；他还没收到的修改不算。
+inline std::string Strays(const RoomLedger& room, const SharedState& state) {
+    std::string text;
+    const auto name = [](const ItemKey& key) { return "\n  item " + std::to_string(static_cast<int>(key.kind)) + "/" + std::to_string(ItemStableId(key)); };
+    for (const auto& [key, entry] : room.Items()) {
+        const auto found = state.Items().find(key);
+        const auto known = found == state.Items().end() ? SharedState::Entry{} : found->second;
+        if (entry.version > state.Sequence() || (!entry.value && !known.server)) continue;
+        if (known.version != entry.version || !SameValue(known.server, entry.value))
+            text += name(key) + " is at " + std::to_string(entry.version) + (entry.value ? "" : ", deleted") + ", he has " + std::to_string(known.version) + (known.server ? SameValue(known.server, entry.value) ? "" : ", other content" : ", nothing");
+    }
+    for (const auto& [key, entry] : state.Items()) if (entry.server && !room.Items().contains(key)) text += name(key) + " is unknown to the room, he has " + std::to_string(entry.version);
+    return " at " + std::to_string(state.Sequence()) + " of " + std::to_string(room.Sequence()) + text;
+}
+
 struct Peer {
     TriggerDocument document;
     TriggerSource source;
