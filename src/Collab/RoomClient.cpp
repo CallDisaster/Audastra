@@ -277,7 +277,16 @@ bool RoomClient::OnItems(ItemsMessage message) {
 }
 
 bool RoomClient::FinishCompare() {
-    const auto sequence = snapshot_->sequence;
+    // 补来的内容可能比清单新：要的时候房间又往前走了。中间每一次各是什么样，这里不知道，所以从原来的地方一步走到最新的那次；
+    // 记成清单那时就是这样的话，以后房间从中间分开，退回去的就是错的，而且谁也看不出来。
+    auto sequence = snapshot_->sequence;
+    for (const auto& [key, item] : room_) sequence = (std::max)(sequence, item.version);
+    if (sequence != snapshot_->sequence && (queued_.empty() || queued_.back().sequence < sequence)) return false; // 那几次修改排在前面，应该已经到了
+    for (const auto& change : queued_) {
+        if (change.sequence <= snapshot_->sequence || change.sequence > sequence) continue;
+        for (const auto& write : change.writes)
+            if (auto& item = room_[write.key]; item.version < change.sequence) item = {write.value, change.sequence};
+    }
     if (entered_) {
         auto& state = workspace_->State();
         for (auto& [key, item] : room_) state.CatchUp(key, std::move(item.value), item.version, sequence);

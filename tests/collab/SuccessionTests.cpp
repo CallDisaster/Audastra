@@ -301,16 +301,10 @@ struct SplitRun {
         }
     }
     void HostIsGone() { // 房主的编辑器没了，由第二个人接着开；第三个人先到，第四个人晚一点
-        seats[0].own->open = false;
-        seats[0].gone = true;
-        for (std::size_t i = 1; i < seats.size(); ++i) { seats[i].link.reset(); seats[i].client->Disconnected(); }
+        Gone(0);
         TakeOver(1);
         Connect(2, seats[1].own);
-        for (int i = 0; i < 40; ++i) {
-            for (auto& message : seats[2].client->TakeOutgoing()) seats[2].link->up.push_back(std::make_shared<const std::string>(std::move(message)));
-            while (!seats[2].link->up.empty()) ToHost(2);
-            while (!seats[2].link->down.empty()) ToSeat(2);
-        }
+        for (int i = 0; i < 40; ++i) { Send(2); Receive(2); }
     }
     void HandOverTo(std::size_t next) { // 房主说好由谁接着开，自己走
         auto room = seats[0].own;
@@ -325,22 +319,17 @@ struct SplitRun {
     std::size_t ComesBackHalfway(std::size_t received) {
         Settle();
         const auto room = seats[0].own;
-        const auto drop = [&](std::size_t index) { seats[index].link.reset(); seats[index].client->Disconnected(); };
-        const auto send = [&](std::size_t index) {
-            for (auto& message : seats[index].client->TakeOutgoing()) seats[index].link->up.push_back(std::make_shared<const std::string>(std::move(message)));
-            while (!seats[index].link->up.empty()) ToHost(index);
-        };
         room->host.Disconnected(seats[1].link->id, now);
         Distribute(*room);
-        drop(1);
+        Drop(1);
         tasks["a task"] = words["a line"] = 2;
         seats[2].client->EditTask({EditTaskMessage::Action::Add, false, 0, "a task", {}});
         seats[2].client->EditChannel({EditChannelMessage::Action::Add, {}, "a channel"});
         seats[2].client->Say({false, "all", "a line", {}});
         seats[2].client->EditTask({EditTaskMessage::Action::Add, false, 0, "a short task", {}});
         seats[2].client->EditChannel({EditChannelMessage::Action::Add, {}, "a short channel"});
-        send(2);
-        while (!seats[3].link->down.empty()) ToSeat(3);
+        Send(2);
+        Receive(3);
         EditTaskMessage remove;
         remove.action = EditTaskMessage::Action::Remove;
         remove.id = std::ranges::find(seats[3].client->Tasks(), "a short task", &RoomTask::text)->id;
@@ -349,14 +338,12 @@ struct SplitRun {
         seats[3].client->Say({false, "all", "not needed", {}});
         tasks["a short task"] = 2;
         words["not needed"] = removed["a short task"] = 3;
-        send(3);
+        Send(3);
         Connect(1, room);
-        send(1);
+        Send(1);
         const auto all = seats[1].link->down.size();
         for (auto left = (std::min)(received, all); left; --left) ToSeat(1);
-        room->open = false;
-        seats[0].gone = true;
-        drop(1); drop(2); drop(3);
+        Gone(0);
         Require(seats[1].client->MayTakeOver(), "he may take over");
         TakeOver(1);
         Connect(2, seats[1].own); Connect(3, seats[1].own);
@@ -365,6 +352,55 @@ struct SplitRun {
         const auto channels = [&](const char* name) { return std::ranges::count(seats[1].own->host.Channels(), name, &RoomChannel::name); };
         Require(channels("a channel") == 1 && channels("a short channel") == 0, "one channel");
         return all;
+    }
+    // ---- 一步一步安排好的 ----
+    void SetLife(std::size_t index, int value) { // 大家都有的那个单位的生命值
+        auto& peer = *seats[index].peer;
+        peer.objects.Touch(ObjectData::ObjectType::Unit);
+        Require(peer.units->SetModification(Unit("u001"), {"uhpm", std::nullopt, std::nullopt, std::nullopt}, ObjectData::Value(std::int32_t(value))).Succeeded(), "edit");
+        (void)peer.workspace.RecordLocal();
+    }
+    [[nodiscard]] bool HasLife(std::size_t index, int value) const {
+        const auto& rows = seats[index].peer->units->FindObject(Unit("u001"))->modifications;
+        const auto row = std::ranges::find_if(rows, [](const auto& one) { return one.key.fieldId == "uhpm"; });
+        return row != rows.end() && row->value == ObjectData::Value(std::int32_t(value));
+    }
+    void Pack(std::size_t index) { for (auto& message : seats[index].client->TakeOutgoing()) seats[index].link->up.push_back(std::make_shared<const std::string>(std::move(message))); }
+    void Send(std::size_t index) { Pack(index); while (!seats[index].link->up.empty()) ToHost(index); }
+    void Receive(std::size_t index) { while (seats[index].link && !seats[index].link->down.empty()) ToSeat(index); }
+    void Drop(std::size_t index) { seats[index].link.reset(); seats[index].client->Disconnected(); }
+    void Gone(std::size_t host) { // 房主的编辑器没了，连着他的都断开
+        const auto room = seats[host].own;
+        room->open = false;
+        seats[host].gone = true;
+        for (std::size_t i = 0; i < seats.size(); ++i) if (i != host && seats[i].link && seats[i].link->room == room) Drop(i);
+    }
+    // 第二个人逐条对照：清单是房间走到第 n 次时的，要补的那条拿到手时已经是第 n+1 次的了。接着房主又没了，由只走到第 n 次的人接着开。
+    void FetchedLaterThanListed() {
+        Settle();
+        Drop(1);
+        const auto edits = [&](int value) { SetLife(2, value); Require(seats[2].client->Flush("life", now), "the third one edits"); Send(2); Receive(2); };
+        edits(50); // 接手的人只有从接手那一刻起的逐条记录：差得更早的只能对照
+        Receive(3);
+        Gone(0);
+        TakeOver(2);
+        Connect(3, seats[2].own);
+        for (int i = 0; i < 6; ++i) for (const std::size_t who : {2, 3}) { Send(who); Receive(who); }
+        edits(100);
+        Receive(3);
+        Connect(1, seats[2].own);
+        Send(1); Receive(1);
+        Send(1); Receive(1);
+        Pack(1);
+        Require(seats[1].client->CurrentStage() == RoomClient::Stage::Comparing && !seats[1].link->up.empty(), "he asks for what he does not have");
+        edits(200);
+        Send(1); Receive(1);
+        Require(seats[1].client->CurrentStage() == RoomClient::Stage::Live && seats[1].peer->workspace.State().Sequence() == seats[3].peer->workspace.State().Sequence() + 1, "the other one does not know the last change");
+        Gone(2);
+        TakeOver(3);
+        Connect(1, seats[3].own);
+        Settle();
+        Check();
     }
     // 这句话在房间里出现在哪里，前后各是谁说的第几句。
     static std::string Story(const RoomHost& host, const RoomLineage& lineage, const std::string& text) {
@@ -381,6 +417,12 @@ struct SplitRun {
             if (seat.gone) continue;
             if (Fingerprint(seat.peer->document, seat.peer->workspace.State().Items()) != expected)
                 Require(false, seat.name + " ends identical:" + Difference(first.peer->document, first.peer->workspace.State().Items(), seat.peer->document, seat.peer->workspace.State().Items()));
+            for (const auto& [key, entry] : host.Ledger().Items()) {
+                const auto& items = seat.peer->workspace.State().Items();
+                const auto found = items.find(key);
+                Require(found != items.end() && found->second.version == entry.version && SameValue(found->second.server, entry.value),
+                    seat.name + " knows what is in the room: item " + std::to_string(static_cast<int>(key.kind)) + "/" + std::to_string(ItemStableId(key)) + " is at " + std::to_string(entry.version));
+            }
             Require(seat.client->Chat().size() == host.Chat().size() && seat.client->Tasks() == host.Tasks(), "chat and tasks agree");
             for (const auto& [code, author] : marks) Require(seat.peer->units->FindObject(Unit(code)) != nullptr, code + " by " + seats[author].name + " is still there, seen by " + seat.name);
         }
@@ -485,38 +527,27 @@ void TestUnansweredChange(const Library& library) {
         SplitRun run(library, 62, 3, true);
         run.Settle();
         auto& seat = run.seats[2];
-        const auto life = [&](int value) {
-            seat.peer->objects.Touch(ObjectData::ObjectType::Unit);
-            Require(seat.peer->units->SetModification(Unit("u001"), {"uhpm", std::nullopt, std::nullopt, std::nullopt}, ObjectData::Value(std::int32_t(value))).Succeeded(), "edit");
-            (void)seat.peer->workspace.RecordLocal();
-        };
         const auto before = run.seats[0].own->host.Ledger().Sequence();
-        life(111);
+        run.SetLife(2, 111);
         Require(seat.client->Flush("first", 1), "it is sent");
-        for (auto& message : seat.client->TakeOutgoing()) seat.link->up.push_back(std::make_shared<const std::string>(std::move(message)));
-        while (!seat.link->up.empty()) run.ToHost(2);
-        while (!run.seats[1].link->down.empty()) run.ToSeat(1);
+        run.Send(2);
+        run.Receive(1);
         Require(run.seats[0].own->host.Ledger().Sequence() == before + 1 && seat.peer->workspace.State().Waiting(), "the host has it, the answer is still on the way");
         const auto conflicts = run.conflicts;
         if (hostStays) {
             const auto id = seat.link->id;
-            seat.link.reset();
-            seat.client->Disconnected();
+            run.Drop(2);
             run.seats[0].own->host.Disconnected(id, run.now);
             (void)run.Distribute(*run.seats[0].own);
-            life(222);
+            run.SetLife(2, 222);
         } else {
-            life(222);
+            run.SetLife(2, 222);
             run.HostIsGone();
         }
         run.Settle();
         run.Check();
-        for (const auto& one : run.seats) {
-            if (one.gone) continue;
-            const auto* unit = one.peer->units->FindObject(Unit("u001"));
-            const auto field = std::ranges::find(unit->modifications, std::string("uhpm"), [](const auto& row) { return row.key.fieldId; });
-            Require(field != unit->modifications.end() && field->value == ObjectData::Value(std::int32_t(222)), std::string(hostStays ? "same host" : "new host") + ": the later value stays, seen by " + one.name);
-        }
+        for (std::size_t i = 0; i < run.seats.size(); ++i)
+            Require(run.seats[i].gone || run.HasLife(i, 222), std::string(hostStays ? "same host" : "new host") + ": the later value stays, seen by " + run.seats[i].name);
         Require(run.conflicts == conflicts, "nobody has a conflict with himself");
     }
 }
@@ -604,6 +635,7 @@ int main(int argc, char** argv) {
         TestComingBackHalfway(library); lap("back halfway");
         TestSettledTasksStaySettled(library); lap("settled tasks");
         TestUnansweredChange(library); lap("unanswered change");
+        SplitRun(library, 63, 4, true).FetchedLaterThanListed(); lap("fetched later than listed");
         for (unsigned seed = 1; seed <= 10; ++seed) std::cout << "seed " << seed << std::endl, SplitRun(library, seed, 3 + seed % 3, true).Run(20'000);
         lap("nothing is lost");
         for (unsigned seed = 21; seed <= 26; ++seed) SplitRun(library, seed, 3 + seed % 3, true).Run(20'000, 1 + seed % 2);
