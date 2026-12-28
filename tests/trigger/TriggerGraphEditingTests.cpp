@@ -36,7 +36,7 @@ struct Fixture {
         Write(root / "ui/base/define.txt", "[TriggerTypes]\ninteger=0,1,1,Integer,integer\nreal=0,1,1,Real,real\nstring=0,1,1,String,string\ntrigger=0,1,0,Trigger,trigger\n"
             "abilcode=0,1,1,Ability,integer\nabilityalias=0,1,1,Alias,abilcode\nabilityalias2=0,1,1,Alias2,abilityalias\n"
             "unit=0,1,1,Unit,unit\ncustomcode=0,1,1,PlainInteger,integer\nComparisonOperator=0,0,0,Operator\n"
-            "integervar=1,0,0,IntegerVariable,integer\n"
+            "integervar=1,0,0,IntegerVariable,integer\ntwinone=0,1,1,Twin,integer\ntwintwo=0,1,1,Twin,integer\n"
             "scriptcode=0,0,0,Script,string\ntypename=0,0,0,Type\n"
             "[TriggerParams]\nOperatorGreater=0,ComparisonOperator,>,Greater\nAbilityPreset=0,abilcode,'A0E0',Ability\n"
             "typename_unit=0,typename,unit,Unit\ntypename_integer=0,typename,integer,Integer\nLoopPreset=0,integer,1,One\n");
@@ -117,6 +117,38 @@ void TestRecursiveBatchAndAtomicNames() {
     Require(ApplyTriggerGraphEditBatch(f.doc, f.catalog, remove).Succeeded(), "common remove reuses complete call/index compaction");
     Require(f.doc.ecaNodes.empty() && f.doc.argumentNodes.empty() && f.doc.variables.empty() && f.doc.triggers.size() == 1
         && f.doc.categories.size() == 1, "no recursive orphan after remove");
+}
+// 变量的类型可以写编辑器里显示的名字；两个类型同名、或者不能做变量的，照旧拒绝。
+void TestTypeDisplayNames() {
+    Fixture f;
+    const auto create = [&](const char* name, const char* type) {
+        auto batch = f.Batch();
+        std::vector<GraphRecordRef> existing;
+        for (const auto& row : f.doc.variables) existing.push_back(Id(GraphRecordKind::Variable, row.id));
+        batch.operations.emplace_back(GraphCreate{"made", GraphVariableValue{name, type, false, 1, false, ""}, Parent(GraphParentKind::Variables, {}, existing), {}});
+        return ApplyTriggerGraphEditBatch(f.doc, f.catalog, batch);
+    };
+    const auto count = create("Count", "Integer");
+    Require(count.Succeeded() && f.doc.variables.back().typeName.text == "integer", "a type cannot be written by its display name");
+    Require(create("Exact", "real").Succeeded() && f.doc.variables.back().typeName.text == "real", "the type's own name changed");
+    for (const auto* type : {"Twin", "Operator", "ComparisonOperator", "Nothing"}) {
+        const auto refused = create("Refused", type);
+        Require(!refused.Succeeded() && refused.diagnostics.front().code == "TRIGGER_GRAPH_VARIABLE_TYPE"
+            && refused.diagnostics.front().message.find(type) != std::string::npos && f.doc.variables.size() == 2, "an unclear type was taken");
+    }
+    auto change = f.Batch();
+    change.operations.emplace_back(GraphSet{Id(GraphRecordKind::Variable, count.value->created.at("made").id), GraphField::VariableType,
+        std::string("integer"), std::string("PlainInteger")});
+    Require(ApplyTriggerGraphEditBatch(f.doc, f.catalog, change).Succeeded() && f.doc.variables[0].typeName.text == "customcode",
+        "a type cannot be changed by its display name");
+    // 功能写法里也一样；已有的变量类型相同就不算冲突。
+    for (int pass = 0; pass < 2; ++pass) {
+        auto feature = f.Batch();
+        feature.operations.emplace_back(GraphApplyFeatureText{"Original", "变量:\n    Speed: Real = 1.5\n", {}});
+        const auto applied = ApplyTriggerGraphEditBatch(f.doc, f.catalog, feature);
+        if (!applied.Succeeded()) std::cerr << applied.diagnostics.front().message << '\n';
+        Require(applied.Succeeded() && f.doc.variables.size() == 3 && f.doc.variables.back().typeName.text == "real", "display name in a feature text");
+    }
 }
 // 变量已经在用，又勾成“数组”：用着它的地方都带上下标 0；带着下标用的不能改回普通变量。
 void TestVariableInUseBecomesArray() {
@@ -1133,7 +1165,7 @@ void TestLargeMapPatchAndSubtreePerformance() {
 }
 
 int main() {
-    try { TestPlacement(); TestTriggerNames(); TestPatchAndDiff(); TestPatchCode(); TestFeatureText(); TestCodeArguments(); TestTextNotation(); TestFunctionSlotArguments(); TestRecursiveBatchAndAtomicNames(); TestVariableInUseBecomesArray(); TestFailurePublishesNothing(); TestWritableLoopTargets(); TestObjectCodeGraphAndAtomicRename();
+    try { TestPlacement(); TestTriggerNames(); TestPatchAndDiff(); TestPatchCode(); TestFeatureText(); TestCodeArguments(); TestTextNotation(); TestFunctionSlotArguments(); TestTypeDisplayNames(); TestRecursiveBatchAndAtomicNames(); TestVariableInUseBecomesArray(); TestFailurePublishesNothing(); TestWritableLoopTargets(); TestObjectCodeGraphAndAtomicRename();
         TestArgumentReplacementKeepsSiblingCode(); TestArgumentReplacementRejectsStaleAndRollsBack(); TestArgumentReplacementOpaqueAndDynamicTypes();
         TestInsertUnderArgumentCallRejected();
         TestLargeMapPatchAndSubtreePerformance();

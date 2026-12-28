@@ -383,9 +383,12 @@ struct Editor {
         }
         return Fail("TRIGGER_GRAPH_MOVE_UNSUPPORTED", "变量顺序不影响此批次；尚未开放变量重排。");
     }
+    // 类型可以写编辑器里显示的名字；认不出的照原样往下走，由 ValidateVariable 说明。
+    std::string VariableType(const std::string& written) const { return types.GlobalTypeNamed(written).value_or(written); }
     Status ValidateVariable(const VariableRecord& variable) {
         const auto* type = types.Find(variable.typeName.text);
-        if (!type || !type->canBeGlobal) return Fail("TRIGGER_GRAPH_VARIABLE_TYPE", "变量类型不在真实可声明全局类型目录中：" + variable.typeName.text);
+        if (!type || !type->canBeGlobal) return Fail("TRIGGER_GRAPH_VARIABLE_TYPE", "没有可以做变量的类型“" + variable.typeName.text
+            + "”。写类型名（integer、real、string、boolean、unit…），或编辑器里显示的名字（整数、实数…）。");
         if (variable.size <= 0 || variable.size > 8192 || (variable.isArray == 0 && variable.size != 1))
             return Fail("TRIGGER_GRAPH_VARIABLE_ARRAY", "数组长度须为 1..8192；标量长度须为 1。");
         if (variable.hasDefault != 0) {
@@ -416,7 +419,7 @@ struct Editor {
                 return Position(GraphRecordKind::Category, row->id, op.parent, *before.value);
             } else if constexpr (std::is_same_v<T, GraphVariableValue>) {
                 if (op.parent.kind != GraphParentKind::Variables || op.before) return Fail("TRIGGER_GRAPH_PARENT_INVALID", "变量创建仅按完整原列表追加。");
-                if (auto status = TriggerDocumentEditor::AddVariable(doc, value.name, value.typeName, value.isArray); !status.Succeeded()) return status;
+                if (auto status = TriggerDocumentEditor::AddVariable(doc, value.name, VariableType(value.typeName), value.isArray); !status.Succeeded()) return status;
                 auto& row = doc.variables.back(); row.size = value.arraySize; row.hasDefault = value.initialized ? 1 : 0;
                 const auto identity = NewId(); if (!identity.Succeeded()) return {identity.diagnostics}; row.id = *identity.value;
                 if (auto status = SetText(row.value, value.initialValue); !status.Succeeded()) return status;
@@ -498,7 +501,7 @@ struct Editor {
             switch (op.field) {
             case GraphField::VariableType:
                 changedVariableTypes.insert(row->id);
-                return SetText(row->typeName, std::get<std::string>(op.value));
+                return SetText(row->typeName, VariableType(std::get<std::string>(op.value)));
             case GraphField::VariableArray: {
                 const bool array = std::get<bool>(op.value);
                 if (array && row->isArray == 0) newArrays.insert(row->id);
@@ -1052,7 +1055,7 @@ struct Editor {
                     ordered(GraphParentKind::Variables, {}), std::nullopt}), variable.line, what);
                 continue;
             }
-            if (existing->typeName.text != variable.type || (existing->isArray != 0) != variable.isArray) {
+            if (existing->typeName.text != VariableType(variable.type) || (existing->isArray != 0) != variable.isArray) {
                 collect(Fail("TRIGGER_FEATURE_VARIABLE_CONFLICT", "已有同名变量，类型为 " + existing->typeName.text
                     + (existing->isArray != 0 ? "[]" : "") + "；功能文本不能改变已有变量的类型或是否数组。"), variable.line, what);
                 continue;

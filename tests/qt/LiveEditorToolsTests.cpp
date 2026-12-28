@@ -347,6 +347,7 @@ private slots:
     void BatchKeepsDocumentAndExistingUndoCommands();
     void StaleAndInvalidBatchesAreAtomic();
     void BindingTokenReplacesIdentityFields();
+    void TriggerOutlineIsPaged();
     void RoomChangesOnlyBlockWhatTheyTouched();
     void SourceAndUiDriftRefuseBeforePublishing();
     void SelectedLayersRemainWritable();
@@ -981,11 +982,32 @@ void LiveEditorToolsTests::BindingTokenReplacesIdentityFields() {
     const auto* row = TriggerDocumentEditor::FindTrigger(*f.project.triggerDocument_, f.trigger);
     const QJsonArray operations{SetField(f.trigger, "description", QString::fromStdString(row->description.text), QStringLiteral("令牌说明"))};
     QJsonObject request{{"binding_token", token}, {"operations", operations}};
-    auto mixed = request; mixed.insert("expected_revision", "0");
+    // 令牌之外又写了一遍身份：和当前一样就照常执行，不一样时说出是哪一项。
+    const auto state = f.tools->Invoke("editor_state", {});
+    const QJsonObject same{{"binding_token", token}, {"table", "triggers"}, {"project_identity", state.value("project_identity")},
+        {"expected_revision", state.value("revision")}};
+    QVERIFY2(f.tools->Invoke("editor_query_trigger_graph", same).value("ok").toBool(), "the token and the same identity");
+    for (const auto* field : {"project_identity", "expected_revision"}) {
+        auto mixed = same; mixed.insert(field, "999999");
+        const auto refused = f.tools->Invoke("editor_query_trigger_graph", mixed);
+        QCOMPARE(ErrorCode(refused), QStringLiteral("LIVE_EDITOR_IDENTITY_AMBIGUOUS"));
+        QVERIFY2(Explain(refused).contains(QLatin1String(field)), qPrintable(Explain(refused)));
+    }
+    const auto context = f.EditRequest(operations);
+    auto stale = context.value("expected").toObject(); stale.insert("current_wtg_sha256", QString(64, 'a'));
+    auto mixed = request; mixed.insert("expected", stale);
     QCOMPARE(ErrorCode(f.tools->Invoke("editor_edit_trigger_graph", mixed)), QStringLiteral("LIVE_EDITOR_IDENTITY_AMBIGUOUS"));
+    // 只查询的工具不写身份，读的就是当前打开的地图；会改地图的不行。
+    const auto current = f.tools->Invoke("editor_query_trigger_graph", QJsonObject{{"table", "triggers"}});
+    QVERIFY2(current.value("ok").toBool(), qPrintable(Explain(current)));
+    QCOMPARE(current.value("binding_token").toString(), token);
+    QCOMPARE(ErrorCode(f.tools->Invoke("editor_query_trigger_graph", QJsonObject{{"table", "triggers"}, {"expected_revision", state.value("revision")}})),
+        QStringLiteral("LIVE_EDITOR_IDENTITY_REQUIRED"));
     QCOMPARE(ErrorCode(f.tools->Invoke("editor_edit_trigger_graph", QJsonObject{{"operations", operations}})),
         QStringLiteral("LIVE_EDITOR_IDENTITY_REQUIRED"));
-    const auto edited = f.tools->Invoke("editor_edit_trigger_graph", request);
+    auto twice = request;
+    for (const auto* field : {"project_identity", "expected_revision", "expected"}) twice.insert(field, context.value(field));
+    const auto edited = f.tools->Invoke("editor_edit_trigger_graph", twice);
     QVERIFY2(edited.value("ok").toBool(), qPrintable(Explain(edited)));
     const auto next = edited.value("binding_token").toString();
     QVERIFY(next.startsWith(QStringLiteral("bt1-")) && next != token);
@@ -1009,6 +1031,54 @@ void LiveEditorToolsTests::BindingTokenReplacesIdentityFields() {
     QVERIFY2(legacy.value("ok").toBool(), qPrintable(Explain(legacy)));
     QVERIFY(legacy.value("references").toArray().isEmpty() && legacy.value("operations").toArray().isEmpty());
     QVERIFY(legacy.value("binding").isObject() && !legacy.value("truncated").toBool());
+}
+
+// 目录表可以分页：按触发器算，没有触发器的类别也占一行；一页一页翻完，和一次列完的一样。
+void LiveEditorToolsTests::TriggerOutlineIsPaged() {
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+    auto& document = *f.project.triggerDocument_;
+    const auto category = document.triggers[0].categoryId;
+    QVERIFY(TriggerDirectoryEditor::AddCategory(document, "空的类别").Succeeded());
+    QVERIFY(TriggerDocumentEditor::AddTrigger(document, category, "0-0-2 第二个").Succeeded());
+    QVERIFY(TriggerDocumentEditor::AddTrigger(document, category, "0-0-3 第三个").Succeeded());
+    f.project.ObserveTriggerEdit();
+    const auto ask = [&](QJsonObject request) {
+        request.insert("table", "outline");
+        return f.tools->Invoke("editor_query_trigger_graph", request);
+    };
+    const auto names = [](const QJsonObject& reply) {
+        QStringList rows;
+        for (const auto& value : reply.value("categories").toArray()) {
+            const auto row = value.toObject();
+            const auto triggers = row.value("triggers").toArray();
+            if (triggers.isEmpty()) rows << row.value("name").toString() + '/';
+            for (const auto& trigger : triggers) rows << row.value("name").toString() + '/' + trigger.toObject().value("name").toString();
+        }
+        return rows;
+    };
+    const auto whole = ask({});
+    QVERIFY2(whole.value("ok").toBool(), qPrintable(Explain(whole)));
+    QVERIFY(!whole.contains("eof") && !whole.contains("next_start"));
+    QVERIFY(names(whole).size() >= 4 && names(whole).contains(QStringLiteral("空的类别/")));
+    for (const int limit : {1, 2, 3, 128}) {
+        QStringList paged;
+        qint64 start = 0;
+        for (int pages = 0; pages < 64; ++pages) {
+            const auto page = ask({{"start", start}, {"limit", limit}});
+            QVERIFY2(page.value("ok").toBool(), qPrintable(Explain(page)));
+            QCOMPARE(page.value("trigger_count"), whole.value("trigger_count"));
+            QVERIFY(names(page).size() <= limit);
+            paged += names(page);
+            QCOMPARE(page.value("eof").toBool(), !page.contains("next_start"));
+            if (page.value("eof").toBool()) break;
+            start = page.value("next_start").toInteger();
+        }
+        QCOMPARE(paged, names(whole));
+    }
+    // 不收分页的表说出它收什么。
+    const auto refused = f.tools->Invoke("editor_query_trigger_graph", QJsonObject{{"table", "trigger_text"}, {"trigger_id", QString::number(f.trigger)}, {"limit", 5}});
+    QCOMPARE(ErrorCode(refused), QStringLiteral("MCP_TRIGGER_GRAPH_REQUEST_INVALID"));
+    QVERIFY2(Explain(refused).contains("limit") && Explain(refused).contains("trigger_id"), qPrintable(Explain(refused)));
 }
 
 // 联机：别人改了别处时，AI 手里的令牌和修订照样能用；别人动过同一个触发器、或者中间夹着本机自己的修改，照常拒绝。
@@ -3650,6 +3720,7 @@ void LiveEditorToolsTests::RuntimeToolsRequireExplicitConsentAndShareUndo() {
     const auto initial = f.tools->Invoke("map_runtime_query", {});
     QVERIFY2(initial.value("ok").toBool(), qPrintable(Explain(initial)));
     QVERIFY(!initial.value("approved").toBool()); QVERIFY(initial.value("packages").toArray().isEmpty());
+    QVERIFY(initial.contains("library_installed") && !initial.value("library_installed").toBool());
     const auto oldRevision = f.project.editRevision_.Revision();
     const auto original = f.Fingerprint();
     const auto make = [&](const QJsonObject& query, const char* mode) {
@@ -3716,11 +3787,17 @@ void LiveEditorToolsTests::RuntimeToolsRequireExplicitConsentAndShareUndo() {
     QVERIFY2(enabled.value("ok").toBool(), qPrintable(Explain(enabled))); QVERIFY(enabled.value("approved").toBool());
     QCOMPARE(f.project.editRevision_.Revision(), oldRevision + 1); QCOMPARE(f.project.triggerUndoStack_->count(), 1);
     QCOMPARE(f.Fingerprint(), original);
+    // 函数库里没有 AudastraUI：一打开就说清楚，不等存图、测试时才失败。
+    const auto warnings = enabled.value("warnings").toArray();
+    QCOMPARE(warnings.size(), 1);
+    QCOMPARE(warnings.first().toObject().value("code").toString(), QStringLiteral("RUNTIME_LIBRARY_MISSING"));
+    QVERIFY(warnings.first().toObject().value("message").toString().contains(QStringLiteral("函数库…")));
     QVERIFY(!f.tools->Invoke("map_runtime_set", enable).value("ok").toBool());
     QCOMPARE(f.project.triggerUndoStack_->count(), 1);
     auto disable = make(enabled, "disabled");
     const auto disabled = f.tools->Invoke("map_runtime_set", disable);
     QVERIFY(disabled.value("ok").toBool()); QVERIFY(!disabled.value("approved").toBool());
+    QVERIFY(!disabled.contains("warnings"));
     f.project.triggerUndoStack_->undo();
     QVERIFY(f.tools->Invoke("map_runtime_query", {}).value("approved").toBool());
     f.project.triggerUndoStack_->undo();

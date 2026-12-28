@@ -12,6 +12,7 @@
 #include "McpCampaignTools.h"
 #include "McpTableTools.h"
 #include "LiveObjectTools.h"
+#include "BundledUiLibrary.h"
 #include "EditorProject.h"
 #include "TerrainWaterEditPreparation.h"
 #include "TerrainResizeEditPreparation.h"
@@ -860,13 +861,13 @@ private:
         return !mentions(QJsonValue(arguments));
     }
     std::optional<std::uint64_t> GivenRevision(const QJsonObject& arguments) const {
-        if (arguments.contains("expected_revision")) {
+        const auto token = arguments.value("binding_token").toString();
+        if (token.isEmpty()) {
             if (arguments.value("project_identity").toString() != projectIdentity_) return std::nullopt;
             bool ok = false;
             const auto revision = arguments.value("expected_revision").toString().toULongLong(&ok);
             return ok ? std::optional<std::uint64_t>(revision) : std::nullopt;
         }
-        const auto token = arguments.value("binding_token").toString();
         const auto found = std::find_if(givenTokens_.rbegin(), givenTokens_.rend(), [&](const auto& given) { return given.first == token; });
         return found == givenTokens_.rend() ? std::nullopt : std::optional(found->second);
     }
@@ -885,15 +886,33 @@ private:
                 }
             }
         }
-        if (!arguments.contains("binding_token")) {
-            for (const auto& field : requiredFields) if (!arguments.contains(field))
+        const auto given = [&](const QString& field) { return arguments.contains(field); };
+        // 只查询的工具一项都没写时，读的就是当前打开的地图；结果里带着它的身份。会改地图的照样要写。
+        if (queryTools_.contains(tool) && !requiredFields.isEmpty() && !given("binding_token")
+            && std::none_of(requiredFields.begin(), requiredFields.end(), given))
+            arguments.insert("binding_token", BindingToken());
+        if (!given("binding_token")) {
+            for (const auto& field : requiredFields) if (!given(field))
                 return Mcp::Failure("LIVE_EDITOR_IDENTITY_REQUIRED", "缺少 " + field.toStdString() + "；也可以只传 binding_token。");
             return {};
         }
-        for (const auto* field : {"project_identity", "expected_revision", "expected"}) if (arguments.contains(field))
-            return Mcp::Failure("LIVE_EDITOR_IDENTITY_AMBIGUOUS", std::string("binding_token 不能和 ") + field + " 同时给出。");
         if (!arguments.value("binding_token").isString() || arguments.value("binding_token").toString() != BindingToken())
             return Mcp::Failure("LIVE_EDITOR_REVISION_CONFLICT", "binding_token 已过期：地图已被修改或重新打开；重新读取 editor_state。");
+        // 令牌已经包含下面三项。又写了一遍的，和当前的一样就没有歧义；不一样时说出是哪一项。
+        const auto differs = [&](const char* field) {
+            const auto value = arguments.value(QLatin1String(field));
+            if (value.isUndefined()) return false;
+            if (QLatin1String(field) == QLatin1String("project_identity")) return value.toString() != projectIdentity_;
+            if (QLatin1String(field) == QLatin1String("expected_revision"))
+                return value.toVariant().toString() != QString::number(project_.editRevision_.Revision());
+            const auto binding = CurrentBinding();
+            return !binding || value != QJsonValue(Binding(*binding));
+        };
+        for (const auto* field : {"project_identity", "expected_revision", "expected"}) {
+            if (differs(field)) return Mcp::Failure("LIVE_EDITOR_IDENTITY_AMBIGUOUS",
+                std::string("binding_token 是当前的，同时写的 ") + field + " 却不是当前的；只写 binding_token 就行。");
+            arguments.remove(QLatin1String(field));
+        }
         arguments.remove("binding_token");
         arguments.insert("project_identity", projectIdentity_);
         arguments.insert("expected_revision", QString::number(project_.editRevision_.Revision()));
@@ -3173,6 +3192,7 @@ private:
         std::size_t maxResponseBytes = 1024 * 1024, bool pngImageResult = false) {
         const QString registeredName = name;
         if (permission == Mcp::ToolPermission::Edit) editTools_.insert(name); else editTools_.remove(name);
+        if (permission == Mcp::ToolPermission::Query) queryTools_.insert(name); else queryTools_.remove(name);
         Mcp::ToolDefinition tool;
         tool.name = name; tool.description = title; tool.permission = permission; tool.inputSchema = std::move(schema);
         tool.maxResponseBytes = maxResponseBytes;
@@ -3263,6 +3283,11 @@ private:
                         {"selectable", package.available && (package.current || package.packageSha256 == state.value->settings.packageSha256)}});
                 }
                 result.insert("packages", packages);
+                const auto missing = QtProject::BundledUiLibraryProblem(project_.uiCatalog_.get());
+                result.insert("library_installed", missing.isEmpty());
+                if (!missing.isEmpty() && mode != Services::MapRuntimeMode::Disabled)
+                    result.insert("warnings", QJsonArray{QJsonObject{{"severity", "warning"}, {"code", "RUNTIME_LIBRARY_MISSING"},
+                        {"message", missing + QStringLiteral("没有它，启用了运行库的地图存不了，也测试不了。")}}});
                 return result;
             };
             if (write) return Write(arguments, true, [&]() -> QJsonObject {
@@ -3716,7 +3741,7 @@ private:
             "trigger_text 表配 trigger_id 把整个触发器导出为紧凑 T 写法；feature_text 表配 category_id 把整个类别导出为功能写法；"
             "code 表列出作者自己写的代码（地图头与自定义代码触发器，match 找含某段文字的行），配 trigger_id 或 block_kind=header 按行给正文；"
             "presets 表（可配 type）列预设；function_examples 表配 functions 给出本图里的真实用法原句；"
-            "outline 表一次列出全部类别和触发器的名字与编号，可用 match 按名字筛选；"
+            "outline 表列出全部类别和触发器的名字与编号，可用 match 按名字筛选，也可用 start/limit 分页；"
             "batch_remove_audit 表配 trigger_ids/category_ids/variable_ids 一次对整批待删目标做删除审计（只预处理整图一次，同批互相引用不误报）；"
             "legacy_trigger_references 表（可配 trigger_id）列出旧版本编辑器写法的触发器引用，附带可直接交给 editor_edit_trigger_graph 的改正 operations", Mcp::ToolPermission::Query,
             Mcp::WithGraphQueryDefinitions(Schema(query, {"project_identity", "expected_revision", "table"})),
@@ -3798,7 +3823,7 @@ private:
     std::function<QJsonObject()> roomState_;
     std::function<bool()> joining_;
     std::function<QString(const QString&)> forbidden_;
-    QSet<QString> editTools_; // 会改地图的工具
+    QSet<QString> editTools_, queryTools_; // 会改地图的工具、只查询的工具
     std::deque<LiveEditorTools::RoomChange> roomChanges_; // 联机时别人的修改，按先后；只留最近的
     std::deque<std::pair<QString, std::uint64_t>> givenTokens_; // 最近给出过的令牌各对应哪一版
     QString bindingKey_, bindingContentKey_;

@@ -157,7 +157,8 @@ stdio 是 UTF-8 **newline JSON-RPC**：每行一条完整 JSON，响应以换行
 
 - 修改成功后结果里是新的 `binding_token`，连续修改直接用它，不必再查一次。
 - 地图被你或作者改过、重新打开后，旧令牌返回 `LIVE_EDITOR_REVISION_CONFLICT`，重新读 `editor_state`。
-- 令牌和那三项不能同时给（`LIVE_EDITOR_IDENTITY_AMBIGUOUS`）；两样都不给返回 `LIVE_EDITOR_IDENTITY_REQUIRED`。
+- 令牌已经包含那三项，不用再写。又写了一遍的，和当前一样就照常执行；不一样返回 `LIVE_EDITOR_IDENTITY_AMBIGUOUS`，并说出是哪一项。
+- 只查询的工具一项都不写时，读的是当前打开的地图，结果里带着它的 `binding_token`。会改地图的工具一项都不写，返回 `LIVE_EDITOR_IDENTITY_REQUIRED`。
 
 ### 地图数据查询身份
 
@@ -278,7 +279,7 @@ actions:
 - 地图对象：预放单位/物品 `gg_unit_`/`gg_item_`、脚本创建的可破坏物 `gg_dest_`、区域 `gg_rct_`、镜头 `gg_cam_`、声音 `gg_snd_`（音乐按字符串）都可直接引用；名字与类型以 `query_trigger_graph` 的 `map_objects` 表为准。
 - 触发器、区域、镜头、声音参数也可以直接写显示名，如 `` AddTriggerEvent(`9-1 技能命中`, ...) ``、`` GetRectCenter(`Arena`) ``，按保存时的命名规则换成 `gg_trg_`/`gg_rct_`/`gg_cam_`/`gg_snd_` 全局。触发器名须唯一，同名多个时报错让你写 `gg_trg_` 生成名。导出（`trigger_text`、`feature_text`、预览差异）时这几类参数也写成显示名；只有一个生成名对应多个对象时保留生成名。中文名按字节换成下划线，字数相同的两个名字可能生成同一个脚本名，保存和整图检查会报 `TRIGGER_SCRIPT_NAME_DUPLICATE` / `OBJECT_SCRIPT_NAME_DUPLICATE` 并指出是哪两个，改名其中一个即可。
 - 预设名写错时，报错会列出这个参数类型的前几个预设；全部预设用 `{"table": "presets", "type": "<类型>"}` 查（可分页 `start`/`limit`）。
-- 先看地图有哪些类别和触发器，用 `{"table": "outline"}`：一次列出全部类别和其中触发器的名字与编号；加 `"match": "沃金"` 只列名字含该词的触发器（类别名命中时列出整个类别），加 `category_id` 只看一个类别。
+- 先看地图有哪些类别和触发器，用 `{"table": "outline"}`：一次列出全部类别和其中触发器的名字与编号；加 `"match": "沃金"` 只列名字含该词的触发器（类别名命中时列出整个类别），加 `category_id` 只看一个类别。触发器很多时加 `start`、`limit` 分页（按触发器算），没有列完时结果里有 `next_start`。
 - 查函数签名用编辑器端口的 `editor_get_ui_catalog`：不给 `kind` 时搜索事件、条件、动作和函数全部种类，签名前缀（`event:`、`condition:`、`action:`、`call:`）标明种类。
 - 不确定某个函数怎么写，用 `{"table": "function_examples", "functions": ["函数名", ...]}` 查地图里现成的写法：每个函数最多返回 `limit` 条（默认 4，上限 16），带触发器名和导出文本行号，可直接照抄后改参数。
 - `?` 是 WE 里“参数未设置”（编辑器里的红色空参数），只能留在禁用的语句里；启用的语句写 `?` 会报 `TRIGGER_GRAPH_ARGUMENT_UNSET`。

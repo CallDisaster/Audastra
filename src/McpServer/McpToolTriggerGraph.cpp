@@ -47,8 +47,12 @@ QJsonObject Object(const QJsonValue& value, std::initializer_list<const char*> r
         if (!object.contains(QLatin1String(key))) throw GraphJsonError(std::string("缺少图字段：") + key);
     for (auto it = object.begin(); it != object.end(); ++it) {
         const auto matches = [&it](const char* key) { return it.key() == QLatin1String(key); };
-        if (std::none_of(required.begin(), required.end(), matches) && std::none_of(optional.begin(), optional.end(), matches))
-            throw GraphJsonError("图记录含未知字段：" + it.key().toStdString());
+        if (std::none_of(required.begin(), required.end(), matches) && std::none_of(optional.begin(), optional.end(), matches)) {
+            std::string accepted;
+            for (const auto& keys : {required, optional})
+                for (const auto* key : keys) accepted += (accepted.empty() ? "" : "、") + std::string(key);
+            throw GraphJsonError("图记录含未知字段：" + it.key().toStdString() + "；这里可以写 " + accepted + "。");
+        }
     }
     return object;
 }
@@ -761,7 +765,14 @@ QJsonObject QueryDocumentImpl(const TriggerDocument& document, const UiCatalog& 
     }
     if (table == "outline") {
         // 目录总览：类别按文档顺序，每个类别列出触发器名与编号；match 按名字筛选（类别名命中时列出全部触发器）。
-        Object(request, {"table"}, {"schema_version", "match", "category_id"});
+        // start、limit 按触发器算，没有触发器的类别也占一行；不写就一次列完。
+        Object(request, {"table"}, {"schema_version", "match", "category_id", "start", "limit"});
+        const auto start = request.contains("start") ? Integer(request, "start") : 0;
+        const auto limit = request.contains("limit") ? Integer(request, "limit") : (std::numeric_limits<std::int32_t>::max)();
+        if (start < 0 || limit < 1) throw GraphJsonError("分页要求 start>=0 且 limit>=1。");
+        const auto end = static_cast<std::int64_t>(start) + limit;
+        std::int64_t line = 0;
+        const auto onPage = [&] { const auto at = line++; return at >= start && at < end; };
         const auto match = request.contains("match") ? QString::fromStdString(String(request, "match")) : QString{};
         const auto contains = [&](const std::string& text) {
             return match.isEmpty() || QString::fromStdString(text).contains(match, Qt::CaseInsensitive);
@@ -773,31 +784,41 @@ QJsonObject QueryDocumentImpl(const TriggerDocument& document, const UiCatalog& 
             if (only && category.id != *only) continue;
             const bool whole = !match.isEmpty() && contains(category.name.text);
             QJsonArray triggers;
+            std::size_t found = 0;
             for (const auto& trigger : document.triggers) {
                 if (trigger.categoryId != category.categoryId || (!whole && !contains(trigger.name.text))) continue;
+                ++found;
+                if (!onPage()) continue;
                 QJsonObject row{{"id", QString::number(trigger.id)}, {"name", QString::fromStdString(trigger.name.text)}};
                 if (trigger.type == 1) row.insert("comment", true);
                 if (!trigger.enabled) row.insert("enabled", false);
                 if (trigger.initiallyClosed) row.insert("initially_on", false);
                 triggers.append(row);
             }
-            if (!match.isEmpty() && !whole && triggers.isEmpty()) continue;
-            listed += static_cast<std::size_t>(triggers.size());
+            listed += found;
+            if (found == 0 ? (!match.isEmpty() && !whole) || !onPage() : triggers.isEmpty()) continue;
             rows.append(QJsonObject{{"id", QString::number(category.id)}, {"name", QString::fromStdString(category.name.text)},
                 {"triggers", triggers}});
         }
-        return {{"ok", true}, {"schema_version", 1}, {"table", "outline"}, {"categories", rows},
+        QJsonObject result{{"ok", true}, {"schema_version", 1}, {"table", "outline"}, {"categories", rows},
             {"trigger_count", QString::number(listed)}};
+        if (request.contains("start") || request.contains("limit")) {
+            result.insert("eof", line <= end);
+            if (line > end) result.insert("next_start", static_cast<qint64>(end));
+        }
+        return result;
     }
     if (table == "legacy_trigger_references") {
         // 旧版本编辑器写法的触发器引用；operations 连同 binding 可直接交给编辑工具改正（与界面右键改正同一组修改）。
-        Object(request, {"table"}, {"schema_version", "trigger_id"});
+        Object(request, {"table"}, {"schema_version", "trigger_id", "limit"});
         const auto only = request.contains("trigger_id") ? std::optional<StableId>(Id(request, "trigger_id")) : std::nullopt;
+        const auto limit = request.contains("limit") ? Integer(request, "limit") : 128;
+        if (limit < 1 || limit > 128) throw GraphJsonError("limit 要在 1 到 128 之间。");
         const auto binding = ResolveQueryBinding(document, catalog, mapObjects, precomputedBinding);
         if (!binding.Succeeded()) return Failure(binding);
         auto references = FindLegacyTriggerReferences(document, only);
-        const bool truncated = references.size() > 128;
-        if (truncated) references.resize(128);
+        const bool truncated = references.size() > static_cast<std::size_t>(limit);
+        if (truncated) references.resize(static_cast<std::size_t>(limit));
         const auto scalar = [](const GraphFieldValue& value) {
             const auto& item = std::get<GraphScalarValue>(value);
             return QJsonObject{{"kind", item.kind}, {"value", QString::fromStdString(item.value)}};
@@ -1451,7 +1472,7 @@ void RegisterTriggerGraphTools(McpServer& server) {
         "trigger_text 表配 trigger_id 把整个触发器导出为紧凑 T 写法；feature_text 表配 category_id 把整个类别（触发器与引用的变量）导出为功能写法；"
         "code 表列出作者自己写的代码（地图头与自定义代码触发器，match 找含某段文字的行），配 trigger_id 或 block_kind=header 按行给正文；"
         "presets 表（可配 type）列出函数库预设；function_examples 表配 functions 给出这些函数在本图里的真实用法原句；"
-        "outline 表一次列出全部类别和触发器的名字与编号，可用 match 按名字筛选；"
+        "outline 表列出全部类别和触发器的名字与编号，可用 match 按名字筛选，也可用 start/limit 分页；"
         "batch_remove_audit 表配 trigger_ids/category_ids/variable_ids 一次对整批待删目标做删除审计（只预处理整图一次，同批互相引用不误报）。";
     query.inputSchema = WithGraphQueryDefinitions(BasicSchema(GraphQueryProperties(), {"table"}));
     query.maxResponseBytes = kResponseBytes;

@@ -285,6 +285,17 @@ std::string TriggerTypeSystem::DisplayName(std::string_view type) const {
     return Game::WorldEditStrings::IsKey(display) ? std::string(type) : display;
 }
 
+std::optional<std::string> TriggerTypeSystem::GlobalTypeNamed(std::string_view text) const {
+    if (const auto* info = Find(text)) return info->canBeGlobal ? std::optional(info->name) : std::nullopt;
+    std::optional<std::string> found;
+    for (const auto& [name, info] : types_) {
+        if (!info.canBeGlobal || DisplayName(name) != text) continue;
+        if (found) return std::nullopt;
+        found = name;
+    }
+    return found;
+}
+
 std::string_view TriggerTypeSystem::CanonicalUiType(std::string_view type) const {
     std::array<std::string_view, 32> visited{};
     for (std::size_t depth = 0; depth < visited.size(); ++depth) {

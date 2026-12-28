@@ -1,5 +1,6 @@
 #include "GameUiModule.h"
 
+#include "BundledUiLibrary.h"
 #include "EditorProject.h"
 #include "Modules/ModuleHost.h"
 #include "TriggerCommands.h"
@@ -67,8 +68,7 @@ std::optional<GameUiModule::TriggerGeneration> GameUiModule::PublishDescriptionT
     };
     if (!definitions_ || !definitions_->library) return fail(tr("界面定义仍在读取"));
     if (!project_.uiCatalog_ || !project_.triggerDocument_) return fail(tr("当前地图没有可编辑的触发器"));
-    if (!project_.uiCatalog_->Find(Trigger::UiDefinitionKind::Action, "AudastraUISetPoint"))
-        return fail(tr("触发器函数库里没有 AudastraUI，先在函数库里安装并启用它"));
+    if (const auto missing = QtProject::BundledUiLibraryProblem(project_.uiCatalog_.get()); !missing.isEmpty()) return fail(missing);
 
     const UiSkin skin = MakeSkin();
     UiTriggerOptions options;
@@ -125,8 +125,7 @@ std::optional<StableId> GameUiModule::CreateHandlerTrigger(const UiDescription& 
         return std::nullopt;
     };
     if (!project_.uiCatalog_ || !project_.triggerDocument_) return fail(tr("当前地图没有可编辑的触发器"));
-    if (!project_.uiCatalog_->Find(Trigger::UiDefinitionKind::Event, "AudastraUITriggerRegisterEvent"))
-        return fail(tr("触发器函数库里没有 AudastraUI，先在函数库里安装并启用它"));
+    if (const auto missing = QtProject::BundledUiLibraryProblem(project_.uiCatalog_.get()); !missing.isEmpty()) return fail(missing);
     const std::string name = UiTriggerName(description, role, key);
     const auto find = [&]() -> std::optional<StableId> {
         const auto& rows = project_.triggerDocument_->triggers;

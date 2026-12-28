@@ -71,6 +71,8 @@ public:
     [[nodiscard]] const TriggerTypeInfo* Find(std::string_view type) const;
     // 显示名：TriggerTypes 第 4 列（WESTRING_ 键经目录的字符串表解析），无法解析时为类型名本身。
     [[nodiscard]] std::string DisplayName(std::string_view type) const;
+    // 能做全局变量的类型：写的是类型名，或者是它显示的名字（“整数”“单位”）且只有一个类型叫这个名字；别的返回空。
+    [[nodiscard]] std::optional<std::string> GlobalTypeNamed(std::string_view text) const;
     // expected 类型的参数能否接受 actual 类型的值。空的一方保留旧未知行为；
     // UI 标量别名互通，已知经典 native 的子类型只向实际祖先转换。
     [[nodiscard]] bool Accepts(std::string_view expected, std::string_view actual) const;

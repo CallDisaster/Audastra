@@ -343,7 +343,7 @@ audastra.world.set_markers{
 - 每个工具的说明和参数（JSON Schema）见 [api/tools.reference.json](api/tools.reference.json)，api/README.md 的工具一节有同样内容的表格。这份参考由测试从编辑器实际登记的工具表导出，和编辑器保持一致。
 - 结果是一个表，成功时 `ok = true`，其余字段因工具而异。常用工具（`editor_state`、`variables_list`、`editor_query_trigger_graph` 的几张表等）的结果字段也在参考里（`resultShapes`，api/README.md 的“结果字段”表），是在测试夹具上实际调用得到的字段和类型。
   修改类工具要的身份和修订：`editor_state` 结果里的 `binding_token` 可以代替 `project_identity`、`expected_revision`（取 `revision`）和 `expected` 三项，写工具时带上它最省事。
-  参数表里这几项都标“否”，是因为可以互相代替，不是可以都不给：有的工具（包括读工具 `editor_query_minimap_markers`）一项都不给时返回 `LIVE_EDITOR_IDENTITY_REQUIRED`。
+  参数表里这几项都标“否”，是因为可以互相代替。只查询的工具一项都不给时，读的是当前打开的地图；会改地图的工具一项都不给，返回 `LIVE_EDITOR_IDENTITY_REQUIRED`。
   地图改过或重新打开以后，旧的 `binding_token` 失效（`LIVE_EDITOR_REVISION_CONFLICT`），重新调 `editor_state` 拿。
   失败时 `tools.call` 返回 `nil` 和一段文字原因（工具的诊断信息），写法是“错误码：说明”，可以按开头的错误码区分 `PLUGIN_TOOL_DENIED`、`LIVE_EDITOR_NOT_READY` 等情况；插件自己决定是否写日志或提示。
 - 插件拿到的工具结果里，本机的绝对路径（地图文件、Lua 文件夹等）只留文件名。

@@ -109,4 +109,9 @@ QString InstallBundledUiLibrary(const std::filesystem::path& uiDataRoot) {
         : QObject::tr("写入后核对不一致：%1").arg(Native(check.target));
 }
 
+QString BundledUiLibraryProblem(const Trigger::UiCatalog* catalog) {
+    if (catalog && catalog->Find(Trigger::UiDefinitionKind::Action, "AudastraUISetPoint")) return {};
+    return QObject::tr("触发器函数库里没有 AudastraUI。先在触发器编辑器的“函数库…”里安装并启用它，这一步要作者自己点。");
+}
+
 } // namespace War3Map::QtProject
