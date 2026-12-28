@@ -75,28 +75,47 @@ void SaysWhichGameTheRuntimeNeeds() {
     Require(Script::ParseGameCrashReport(kReport)->Advice(IO::FileVersion{1, 23, 0, 6352}).empty(), "the game itself crashed");
 }
 
+// 调用栈由里到外是这几个模块的一份报告。
+Script::GameCrashReport Crash(std::initializer_list<const char*> modules) {
+    std::string text = "encountered a critical error:\nException:\t0xC0000005 (ACCESS_VIOLATION) at 0023:6F001234\n---\nAddress  Frame    Logical addr  Module\n";
+    for (const auto* module : modules) text += "6F001234 0019F000 0001:00000234 C:\\Windows\\Some Folder\\" + std::string(module) + "\n";
+    return *Script::ParseGameCrashReport(text);
+}
+
 // 停在系统库里的那几行说明不了什么，看是谁调用的；是显卡驱动时写明换哪一种渲染方式。
 void NamesTheDriverBehindSystemLibraries() {
-    const auto crash = [](std::initializer_list<const char*> modules) {
-        std::string text = "encountered a critical error:\nException:\t0xC0000005 (ACCESS_VIOLATION) at 0023:6F001234\n---\nAddress  Frame    Logical addr  Module\n";
-        for (const auto* module : modules) text += "6F001234 0019F000 0001:00000234 C:\\Windows\\Some Folder\\" + std::string(module) + "\n";
-        return *Script::ParseGameCrashReport(text);
-    };
     const IO::FileVersion game{1, 27, 0, 52240};
-    const auto driver = crash({"ntdll.dll", "KERNELBASE.dll", "nvd3dum.dll", "d3d9.dll", "Game.dll", "KERNEL32.DLL"});
+    const auto driver = Crash({"ntdll.dll", "KERNELBASE.dll", "nvd3dum.dll", "d3d9.dll", "Game.dll", "KERNEL32.DLL"});
     Require(driver.Summary() == "0xC0000005 (ACCESS_VIOLATION)，nvd3dum.dll 0001:00000234", "the caller instead of the system library");
     Require(driver.Lines().find("ntdll.dll 0001:00000234") != std::string::npos, "the log keeps every line");
     for (const auto* module : {"nvd3dum.dll", "nvd3dumx_cfg.dll", "atiumdag.dll", "aticfx32.dll", "igdumdim32.dll"}) {
-        const auto advice = crash({"ntdll.dll", module, "Game.dll"}).Advice(game);
+        const auto advice = Crash({"ntdll.dll", module, "Game.dll"}).Advice(game);
         Require(advice.find("换成 OpenGL") != std::string::npos && advice.find("设置 → 地图测试") != std::string::npos, "the Direct3D half of the driver");
     }
     for (const auto* module : {"nvoglv32.dll", "atioglxx.dll", "ig9icd32.dll"})
-        Require(crash({module, "opengl32.dll", "Game.dll"}).Advice(std::nullopt).find("换成 Direct3D") != std::string::npos, "the OpenGL half of the driver");
-    Require(crash({"Game.dll", "nvd3dum.dll"}).Advice(game).empty() && crash({"d3d9.dll", "nvd3dum.dll"}).Advice(game).empty(), "somebody else crashed");
-    Require(crash({"nvoglv32.dll", "d3d9.dll", "Game.dll"}).Advice(game).empty(), "another renderer in the place of Direct3D");
-    const auto system = crash({"ntdll.dll", "KERNEL32.DLL"});
+        Require(Crash({module, "opengl32.dll", "Game.dll"}).Advice(std::nullopt).find("换成 Direct3D") != std::string::npos, "the OpenGL half of the driver");
+    Require(Crash({"Game.dll", "nvd3dum.dll"}).Advice(game).empty() && Crash({"d3d9.dll", "nvd3dum.dll"}).Advice(game).empty(), "somebody else crashed");
+    Require(Crash({"nvoglv32.dll", "d3d9.dll", "Game.dll"}).Advice(game).empty(), "another renderer in the place of Direct3D");
+    const auto system = Crash({"ntdll.dll", "KERNEL32.DLL"});
     Require(system.Summary().ends_with("ntdll.dll 0001:00000234") && system.Advice(game).empty(), "nothing but system libraries");
-    Require(crash({"ntdll.dll", "ydwar3.dll"}).Advice(IO::FileVersion{1, 23, 0, 6352}).find("1.24") != std::string::npos, "the runtime behind a system library");
+    Require(Crash({"ntdll.dll", "ydwar3.dll"}).Advice(IO::FileVersion{1, 23, 0, 6352}).find("1.24") != std::string::npos, "the runtime behind a system library");
+}
+
+// 游戏目录里装的插件出错，写明是哪一个；它调用 Storm.dll 出的错也算它的。
+void NamesThePluginOfThePlayer() {
+    const IO::FileVersion game{1, 27, 0, 52240};
+    for (const auto& report : {Crash({"Storm.dll", "Some_Mod 0.1.asi", "Some_Mod 0.1.asi", "ntdll.dll", "KERNEL32.DLL"}),
+             Crash({"ntdll.dll", "Storm.dll", "Storm.dll", "Some_Mod 0.1.asi"}), Crash({"Some_Mod 0.1.asi", "Game.dll"})}) {
+        Require(report.Summary() == "0xC0000005 (ACCESS_VIOLATION)，Some_Mod 0.1.asi 0001:00000234", "the plugin instead of the library it called");
+        Require(report.Advice(game) == "出错的是游戏目录里装的插件 Some_Mod 0.1.asi，先把它移出游戏目录再测试。", "which one to take away");
+    }
+    for (const auto* kind : {"Wide.mix", "Sound.M3D", "Echo.flt"})
+        Require(Crash({"ntdll.dll", kind}).Advice(std::nullopt).find(kind) != std::string::npos, "every kind of file the game loads on its own");
+    for (const auto* own : {"Mp3dec.asi", "Mssdolby.m3d", "Msseax2.m3d", "Mssfast.m3d", "Reverb3.flt"})
+        Require(Crash({own, "mss32.dll", "Game.dll"}).Advice(game).empty(), "files that came with the game");
+    for (const auto& report : {Crash({"Storm.dll", "Game.dll", "Some_Mod 0.1.asi"}), Crash({"Storm.dll", "ntdll.dll"}), Crash({"Storm.dll"})})
+        Require(report.Summary().ends_with("，Storm.dll 0001:00000234") && report.Advice(game).empty(), "called by the game, or nobody knows by whom");
+    Require(Crash({"Game.dll", "Some_Mod 0.1.asi"}).Advice(game).empty(), "the game itself crashed");
 }
 
 void FindsTheNewestOneOfThisRun() {
@@ -122,7 +141,7 @@ void FindsTheNewestOneOfThisRun() {
 }
 
 int main() {
-    try { KeepsTheUsefulLinesOnly(); OtherErrorsAndDamagedText(); SaysWhichGameTheRuntimeNeeds(); NamesTheDriverBehindSystemLibraries(); FindsTheNewestOneOfThisRun();
+    try { KeepsTheUsefulLinesOnly(); OtherErrorsAndDamagedText(); SaysWhichGameTheRuntimeNeeds(); NamesTheDriverBehindSystemLibraries(); NamesThePluginOfThePlayer(); FindsTheNewestOneOfThisRun();
         std::cout << "Game crash report tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

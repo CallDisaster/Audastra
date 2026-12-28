@@ -36,11 +36,25 @@ std::string StackEntry(const std::string& line) {
 
 std::string Module(std::string_view entry) { return Text::LowerAscii(entry.substr(0, entry.rfind(' '))); }
 
+// 游戏的声音库启动时把游戏目录里这几种文件都装进来，别人做的插件多半就这样装；除了它自己带的，都是后来放进去的。
+bool IsPlugin(std::string_view module) {
+    static constexpr std::array<std::string_view, 5> own{"mp3dec.asi", "mssdolby.m3d", "msseax2.m3d", "mssfast.m3d", "reverb3.flt"};
+    return (module.ends_with(".asi") || module.ends_with(".mix") || module.ends_with(".m3d") || module.ends_with(".flt"))
+        && std::ranges::find(own, module) == own.end();
+}
+
 // 出错的位置常常停在系统库里，看不出什么；从里往外第一个不是系统库的，才说明得了问题。
+// 停在 Storm.dll 里也一样，不过只有调用它的是插件时才往外找：游戏自己调用的，照旧写 Storm.dll。
 const std::string* Culprit(const std::vector<std::string>& stack) {
     static constexpr std::array<std::string_view, 5> system{"ntdll.dll", "kernel32.dll", "kernelbase.dll", "msvcrt.dll", "ucrtbase.dll"};
-    for (const auto& entry : stack) if (std::ranges::find(system, Module(entry)) == system.end()) return &entry;
-    return stack.empty() ? nullptr : &stack.front();
+    const std::string* storm = nullptr;
+    for (const auto& entry : stack) {
+        const auto module = Module(entry);
+        if (std::ranges::find(system, module) != system.end()) continue;
+        if (module == "storm.dll") { if (!storm) storm = &entry; continue; }
+        return storm && !IsPlugin(module) ? storm : &entry;
+    }
+    return storm ? storm : stack.empty() ? nullptr : &stack.front();
 }
 } // namespace
 
@@ -114,6 +128,7 @@ std::string GameCrashReport::Advice(const std::optional<IO::FileVersion>& game) 
     // YDWE 1.32.13 的 ydwar3.dll 在 1.22 和 1.23 里开局几秒就出错，1.24 以后的都正常。
     if (module.starts_with("yd") && game && *game >= IO::FileVersion{1, 22} && *game < IO::FileVersion{1, 24})
         return "YDWE 的运行库在 1.22 和 1.23 里会这样出错，设置里选的魔兽是 " + IO::VersionText(*game) + "，请换成 1.24 到 1.27 的。";
+    if (IsPlugin(module)) return "出错的是游戏目录里装的插件 " + place->substr(0, place->rfind(' ')) + "，先把它移出游戏目录再测试。";
     // 显卡驱动给 Direct3D 和 OpenGL 各有一个模块，一个出错时另一个常常好用。NVIDIA 的 Vulkan 也在 nvoglv 里：
     // 经过 d3d9.dll 走到那里的，是换掉了 d3d9.dll 的渲染器，不是选了 OpenGL。
     const auto begins = [&](const auto&... names) { return (module.starts_with(names) || ...); };
