@@ -171,7 +171,8 @@ int wmain(int argc, wchar_t** argv) {
         Require(!first.value->lease->Cleanup().Succeeded() && std::filesystem::exists(plan.gameMapCopy), "active game tree cannot delete the short map copy");
         auto duplicatePlan = plan; duplicatePlan.gameMapCopy = task("duplicate");
         const auto duplicate = Script::detail::LaunchVerifiedMapTestPlan(duplicatePlan);
-        Require(Code(duplicate, "MAP_TEST_ALREADY_ACTIVE"), "same game install refuses another launch even with a different short map copy");
+        Require(Code(duplicate, "MAP_TEST_ALREADY_ACTIVE") && duplicate.diagnostics.back().message.find("fakeWarcraftConsole.exe（") != std::string::npos,
+            "same game install refuses another launch even with a different short map copy, and names what is still running");
         WaitTerminal(first.value->lease);
         const auto firstExits = first.value->lease->ProcessExits();
         Require(firstExits.size()==2 && firstExits[0].launcher && firstExits[0].known && firstExits[0].exitCode==0

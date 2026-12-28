@@ -71,6 +71,21 @@ struct MapTestLaunchLease::Impl {
         return QueryFullProcessImageNameW(handle, 0, text.data(), &length)
             ? IO::PathUtf8(std::filesystem::path(std::wstring_view(text.data(), length)).filename()) : std::string();
     }
+    // Job 里还在运行的程序，写成给作者看的一行；没有时为空。控制台的附属进程不提。
+    static std::string Programs(HANDLE job) {
+        struct { JOBOBJECT_BASIC_PROCESS_ID_LIST list; ULONG_PTR more[255]; } buffer{};
+        std::string text;
+        if (!QueryInformationJobObject(job, JobObjectBasicProcessIdList, &buffer, sizeof(buffer), nullptr)) return text;
+        for (DWORD index = 0; index < buffer.list.NumberOfProcessIdsInList && index < 256; ++index) {
+            const auto id = static_cast<DWORD>(buffer.list.ProcessIdList[index]);
+            const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
+            const auto name = process ? ProgramName(process) : std::string();
+            if (process) CloseHandle(process);
+            if (name == "conhost.exe") continue;
+            text += (text.empty() ? "" : "、") + (name.empty() ? std::string("进程") : name) + "（" + std::to_string(id) + "）";
+        }
+        return text;
+    }
     // 本次启动以后写下的才算；文件时间和 FILETIME 用同一个起点和刻度。
     std::optional<GameCrashReport> Crash() const {
         const auto started = static_cast<std::int64_t>((static_cast<std::uint64_t>(launcherCreated.dwHighDateTime) << 32) | launcherCreated.dwLowDateTime);
@@ -710,10 +725,18 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
     auto state = std::make_unique<MapTestLaunchLease::Impl>();
     state->gameImage = (plan.workingDirectory / L"war3.exe").lexically_normal().make_preferred();
     state->preparedMap = plan.testMap; state->gameMapCopy = plan.gameMapCopy;
-    state->job = CreateJobObjectW(nullptr, (L"Local\\ForgeMapTestGame_" + suffix).c_str());
-    if (!state->job) return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_LAUNCH_JOB", "无法建立游戏测试生命周期Job。");
-    if (GetLastError() == ERROR_ALREADY_EXISTS)
-        return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_ALREADY_ACTIVE", "同一游戏安装仍有测试进程，或其终态尚未确认。");
+    for (int waited = 0;; ++waited) {
+        state->job = CreateJobObjectW(nullptr, (L"Local\\ForgeMapTestGame_" + suffix).c_str());
+        if (!state->job) return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_LAUNCH_JOB", "无法建立游戏测试生命周期Job。");
+        if (GetLastError() != ERROR_ALREADY_EXISTS) break;
+        // 这个游戏目录里还有一局。游戏都已经关了时，是开它的那个编辑器还在收尾，等它一下。
+        if (const auto running = MapTestLaunchLease::Impl::Programs(state->job); !running.empty() || waited == 30)
+            return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_ALREADY_ACTIVE", running.empty()
+                ? "另一个编辑器刚结束这个游戏目录里的测试，还在收尾。请过几秒再试。"
+                : "这个游戏目录里还有一局测试没有结束：" + running + "。可能是另一个编辑器或者别的工具开的，先关掉它再测试。");
+        CloseHandle(state->job); state->job = nullptr;
+        Sleep(100);
+    }
     // 持有所选安装的原目录身份。只在Maps/Audastra下创建本轮短路径副本。
     const auto relative = plan.gameMapCopy.parent_path().lexically_relative(plan.workingDirectory);
     if (relative.empty() || relative.is_absolute() || relative.begin() == relative.end())
