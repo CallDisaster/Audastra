@@ -767,22 +767,23 @@ void TestFeatureText() {
     Require(applied.Succeeded(), "feature text writes variables and triggers in one batch");
     const auto category = std::find_if(f.doc.categories.begin(), f.doc.categories.end(), [](const auto& row) { return row.name.text == "Feature"; });
     Require(category != f.doc.categories.end(), "feature category created");
+    const auto categoryId = category->categoryId; // 每次编辑都整体替换文档，后面不能再用 category
     const auto count = std::find_if(f.doc.variables.begin(), f.doc.variables.end(), [](const auto& row) { return row.name.text == "FeatCount"; });
     Require(count != f.doc.variables.end() && count->typeName.text == "integer" && count->hasDefault != 0 && count->value.text == "3", "scalar variable with initial value");
     const auto names = std::find_if(f.doc.variables.begin(), f.doc.variables.end(), [](const auto& row) { return row.name.text == "FeatNames"; });
     Require(names != f.doc.variables.end() && names->isArray != 0 && names->size == 4, "array variable with size");
     const auto one = std::find_if(f.doc.triggers.begin(), f.doc.triggers.end(), [](const auto& row) { return row.name.text == "Feature One"; });
     const auto two = std::find_if(f.doc.triggers.begin(), f.doc.triggers.end(), [](const auto& row) { return row.name.text == "Feature: Two"; });
-    Require(one != f.doc.triggers.end() && one->runOnInit != 0 && one->ecas.size() == 1 && one->categoryId == category->categoryId,
+    Require(one != f.doc.triggers.end() && one->runOnInit != 0 && one->ecas.size() == 1 && one->categoryId == categoryId,
         "first trigger created with run-on-init");
     Require(two != f.doc.triggers.end() && two->initiallyClosed != 0 && two->ecas.size() == 1, "quoted trigger name with options");
-    const auto exported = RenderFeatureText(f.doc, f.catalog, category->categoryId);
+    const auto exported = RenderFeatureText(f.doc, f.catalog, categoryId);
     Require(exported.Succeeded() && exported.value->find("FeatCount: integer = 3") != std::string::npos
         && exported.value->find("触发器 \"Feature: Two\" (off):") != std::string::npos,
         (std::string("feature export: ") + (exported.Succeeded() ? *exported.value : exported.diagnostics.front().message)).c_str());
     auto again = f.Batch(); again.operations.emplace_back(GraphApplyFeatureText{"Feature", *exported.value, {}});
     Require(ApplyTriggerGraphEditBatch(f.doc, f.catalog, again).Succeeded(), "exported feature text writes back");
-    const auto reexported = RenderFeatureText(f.doc, f.catalog, category->categoryId);
+    const auto reexported = RenderFeatureText(f.doc, f.catalog, categoryId);
     Require(reexported.Succeeded() && *reexported.value == *exported.value, "feature text round-trips");
 
     // 前面的触发器可以引用同一功能里后面才写的新触发器。
