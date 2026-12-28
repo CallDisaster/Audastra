@@ -445,21 +445,22 @@ void WorldModule::PublishResourceProblems() {
     ResourceProblems models;
     for (const auto& row : ModelDiagnosticRows()) {
         auto& entry = models[{row.modelPath, row.reasonCode}];
+        entry.note = row.note && (entry.count == 0 || entry.note);
         entry.count += std::max<std::size_t>(1, row.owners.size());
         if (entry.reason.isEmpty()) entry.reason = row.brief.isEmpty() ? row.reason : row.brief;
     }
     LogResourceProblems(models);
     std::size_t shown = 0;
-    for (const auto& [key, entry] : models) {
-        if (shown++ == kMaxModelRows) {
-            problems.push_back({DiagnosticSeverity::Warning, {}, "WORLD_MODEL_RESOURCE",
-                tr("另有 %1 类模型问题，详见“模型诊断”。").arg(models.size() - kMaxModelRows).toStdString(), std::nullopt});
-            break;
-        }
-        problems.push_back({DiagnosticSeverity::Warning, {}, key.second.toStdString(),
+    for (const bool note : {false, true}) for (const auto& [key, entry] : models) { // 要作者看的排前面，满了先省掉只是说明的
+        if (entry.note != note || shown++ >= kMaxModelRows) continue;
+        problems.push_back({note ? DiagnosticSeverity::Info : DiagnosticSeverity::Warning, {}, key.second.toStdString(),
             tr("模型 %1（%2 处）：%3").arg(key.first.isEmpty() ? tr("（无路径）") : key.first).arg(entry.count).arg(entry.reason).toStdString(),
             std::nullopt});
     }
+    if (models.size() > kMaxModelRows)
+        problems.push_back({std::ranges::count_if(models, [](const auto& model) { return !model.second.note; })
+                > static_cast<std::ptrdiff_t>(kMaxModelRows) ? DiagnosticSeverity::Warning : DiagnosticSeverity::Info, {}, "WORLD_MODEL_RESOURCE",
+            tr("另有 %1 条没有列出，详见“模型诊断”。").arg(models.size() - kMaxModelRows).toStdString(), std::nullopt});
     // 和列表里的一样就不动它：摆放每改一次都会走到这里，几百行删掉再加回要让列表和筛选全部重算。
     const auto subsystem = QStringLiteral("World.Resources");
     std::size_t same = 0, listed = 0;
@@ -481,16 +482,17 @@ void WorldModule::LogResourceProblems(const ResourceProblems& models) {
     for (const auto& problem : terrainProblems_)
         if (loggedProblems_.insert(QString::fromStdString(problem.message)).second)
             RunLog::Write(RunLog::Level::Warning, "诊断", "World.Resources " + problem.code + " " + problem.message);
-    struct Fresh { QStringList names; std::size_t models = 0; QString reason; };
+    struct Fresh { QStringList names; std::size_t models = 0; QString reason; bool note = true; };
     std::map<QString, Fresh> fresh;
     for (const auto& [key, entry] : models) {
         if (!loggedProblems_.insert(key.second + QChar(0x1f) + key.first).second) continue;
         auto& group = fresh[key.second];
         if (group.models++ == 0) group.reason = entry.reason;
+        group.note = group.note && entry.note;
         if (group.names.size() < kNamedModels) group.names << (key.first.isEmpty() ? tr("（无路径）") : key.first);
     }
     for (const auto& [code, group] : fresh)
-        RunLog::Write(RunLog::Level::Warning, "诊断", (QStringLiteral("World.Resources ") + code + tr(" %1 个模型：").arg(group.models)
+        RunLog::Write(group.note ? RunLog::Level::Info : RunLog::Level::Warning, "诊断", (QStringLiteral("World.Resources ") + code + tr(" %1 个模型：").arg(group.models)
             + group.names.join(QStringLiteral("、")) + (group.models > static_cast<std::size_t>(group.names.size()) ? QStringLiteral("……") : QString())
             + tr("；第一个的说明：") + group.reason).toStdString());
 }
@@ -815,7 +817,7 @@ std::vector<WorldModelDiagnosticRow> WorldModule::ModelDiagnosticRows() const {
             WorldModelDiagnosticRow row;
             row.modelPath = group.modelPath; row.reasonCode = group.code; row.reason = group.stage + QStringLiteral(" · ") + group.reason;
             row.brief = group.stage + QStringLiteral(" · ") + group.brief;
-            row.records = group.records;
+            row.records = group.records; row.note = group.note;
             row.canMerge = group.sourceKnown;
             row.sourceText = group.sourceKnown ? group.sourceLayer + QStringLiteral(" · SHA ") + group.sourceSha256
                 : tr("实际来源/SHA未知，未跨实例合并");

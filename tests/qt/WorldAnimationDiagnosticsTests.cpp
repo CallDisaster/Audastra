@@ -258,6 +258,29 @@ void CachedClockAndOmittedWarningCountStayExplicit() {
         return group.stage == QStringLiteral("兼容预览警告") && group.requests == std::vector<std::uint32_t>{0};
     }), "stale cached clock is rejected without borrowing requested dynamic clock");
 }
+
+// 只说明预览怎么画的不算问题，真缺东西的照旧。
+void NotesAboutThePreviewAreNoProblems() {
+    Fixture fixture(2); fixture.Warning(0, 400, 1200); fixture.SkipEmitters();
+    auto& warnings = fixture.scene->geometry.warnings;
+    const auto add = [&](DiagnosticSeverity severity, const std::string& code) {
+        warnings.push_back({severity, "Render.Test", code, "reason of " + code, std::nullopt});
+    };
+    add(DiagnosticSeverity::Info, "WORLD_MODEL_OWNED_STATIC_HELPER");
+    add(DiagnosticSeverity::Warning, "MDX_SKIN_ZERO_NORMAL_PREVIEW");
+    add(DiagnosticSeverity::Warning, "MATERIAL_TEXTURE_PREVIEW_APPROXIMATE");
+    add(DiagnosticSeverity::Warning, "ANIMATION_REACHABLE_TEXTURE_UNAVAILABLE");
+    WorldAnimationDiagnostics diagnostics;
+    const auto summary = diagnostics.Summarize(fixture.scene, *fixture.frame);
+    std::size_t notes = 0;
+    for (const auto& group : summary.modelGroups) {
+        const bool problem = group.code == QStringLiteral("ANIMATION_REACHABLE_TEXTURE_UNAVAILABLE")
+            || group.code == QStringLiteral("PARTICLE_KEYS_INVALID");
+        Require(group.note != problem, "only what the author can act on counts as a problem");
+        notes += group.note;
+    }
+    Require(notes == 4 && summary.modelGroups.size() > notes, "the pose note and the three scene notes are marked");
+}
 }
 int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
@@ -268,6 +291,7 @@ int main(int argc, char** argv) {
         SuccessfulWarningsKeepSampledOwnerAndClock();
         InvalidWarningOwnersAreNeverAssignedToPlacements();
         CachedClockAndOmittedWarningCountStayExplicit();
+        NotesAboutThePreviewAreNoProblems();
         std::cout << "animation diagnostic aggregation checks passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

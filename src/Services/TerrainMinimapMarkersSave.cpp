@@ -106,8 +106,8 @@ Status PrepareTerrainMinimapMarkers(MapSaveTask& task, const std::filesystem::pa
         return Status::Ok();
     }
     if (!editsState.value->ShouldWrite()) {
-        task.diagnostics.push_back({DiagnosticSeverity::Warning, "Terrain.MinimapMarkers",
-            "TERRAIN_MMP_PRESERVED_LEGACY", "旧图标来源未登记，保留原图标。"});
+        task.diagnostics.push_back({DiagnosticSeverity::Info, "Terrain.MinimapMarkers",
+            "TERRAIN_MMP_PRESERVED_LEGACY", "小地图上的图标是别的编辑器生成的，原样留着。"});
         return Status::Ok();
     }
     std::shared_ptr<const TerrainMinimapMarkers> generated;

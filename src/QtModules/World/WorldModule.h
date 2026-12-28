@@ -465,7 +465,7 @@ private:
     void ResetSceneFacts();
     // 地形与模型资源问题写进错误列表（来源“World.Resources”，内容变了才整体替换）。
     void PublishResourceProblems();
-    struct ResourceProblem { std::size_t count = 0; QString reason; };
+    struct ResourceProblem { std::size_t count = 0; QString reason; bool note = false; };
     using ResourceProblems = std::map<std::pair<QString, QString>, ResourceProblem>; // （模型路径，原因代码）
     void LogResourceProblems(const ResourceProblems& models);
     void ShowSceneFacts(const WorldTerrainLoaded& loaded, const Render::TerrainGroundMesh* ground, const QString& missingGround);

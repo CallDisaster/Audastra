@@ -10,9 +10,11 @@
 namespace War3Map::Modules {
 namespace {
 
+// 级别是“信息”的只说明怎么算出来的，不写给作者看。
 QStringList Messages(const std::vector<Diagnostic>& diagnostics) {
     QStringList messages;
-    for (const auto& diagnostic : diagnostics) messages << QString::fromUtf8(diagnostic.message);
+    for (const auto& diagnostic : diagnostics)
+        if (diagnostic.severity != DiagnosticSeverity::Info) messages << QString::fromUtf8(diagnostic.message);
     return messages;
 }
 

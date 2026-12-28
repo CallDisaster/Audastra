@@ -603,8 +603,8 @@ Result<StandardObjectCatalog> StandardObjectCatalog::Load(
                 catalog.entries_.push_back(std::move(entry));
             }
         }
-        if (unresolved) diagnostics.push_back(warning("name-unresolved", std::string(ToString(spec.type)) + ": " +
-            std::to_string(unresolved) + " 个物体没有可解析的显示名称，保留原字符串或 rawcode。"));
+        if (unresolved) diagnostics.push_back({DiagnosticSeverity::Info, "Object.Catalog", "name-unresolved", std::string(ToString(spec.type)) + ": " +
+            std::to_string(unresolved) + " 个物体没有可解析的显示名称，保留原字符串或 rawcode。", std::nullopt});
     }
     if (std::any_of(diagnostics.begin(), diagnostics.end(), [](const auto& diagnostic) {
             return diagnostic.severity == DiagnosticSeverity::Error;

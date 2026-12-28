@@ -1808,6 +1808,8 @@ void WorldModuleTests::CliffSourceFailuresKeepWinnerAndReobserveReadFailures() {
         QVERIFY(requestedLocation.Succeeded());
         if (mode == "valid-owned") {
             QVERIFY(Cliff::SelectsGeometry(*loaded.value, 37));
+            // 悬崖下面的地面怎么推出来的只是说明，不能让作者以为缺了资源。
+            QVERIFY2(!loaded.value->materialNote.contains(QStringLiteral("无坡道")), qPrintable(loaded.value->materialNote));
             QVERIFY(Cliff::CachesResource(*cache, Cliff::requested, winner, *requestedLocation.value));
         } else if (mode == "sampler-unsupported") {
             QVERIFY(!loaded.value->cliffs && !loaded.value->cliffFailure && loaded.value->ground->hiddenTileCount == 0);

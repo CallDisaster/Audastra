@@ -43,6 +43,10 @@ QString Text(std::string_view text, std::size_t maximum = 512) {
     if (bytes < text.size()) result += QObject::tr("（文本截断）");
     return result;
 }
+// 预览近似了什么的说明，代码都以 _PREVIEW 结尾，只有一条不是。
+bool DescribesPreview(std::string_view code) {
+    return code.ends_with("_PREVIEW") || code == "MATERIAL_TEXTURE_PREVIEW_APPROXIMATE";
+}
 QString StageName(Stage stage) {
     switch (stage) {
     case Stage::Model: return QObject::tr("模型不可用");
@@ -80,11 +84,12 @@ struct Key {
 struct Group {
     std::string message, brief;
     bool multipleMessages = false;
+    bool note = false;
     std::size_t records = 0;
     std::vector<std::uint32_t> requests;
 };
 using Groups = std::map<Key, Group>;
-void Add(Groups& groups, Key key, std::uint32_t request, std::string_view message, std::size_t recordCount = 1,
+Group& Add(Groups& groups, Key key, std::uint32_t request, std::string_view message, std::size_t recordCount = 1,
     std::string_view brief = {}) {
     auto [found, inserted] = groups.try_emplace(std::move(key));
     auto& group = found->second;
@@ -92,6 +97,7 @@ void Add(Groups& groups, Key key, std::uint32_t request, std::string_view messag
     else if (group.message != message) group.multipleMessages = true;
     group.records += recordCount;
     if (request != kNoRequest) group.requests.push_back(request);
+    return group;
 }
 void UniqueRequests(Groups& groups) {
     for (auto& [key, group] : groups) {
@@ -249,7 +255,8 @@ struct WorldAnimationDiagnostics::State {
                 key.digest = warning.origin->fingerprint;
                 key.byteOffset = warning.origin->offset;
             }
-            Add(fixed, std::move(key), kNoRequest, warning.message);
+            Add(fixed, std::move(key), kNoRequest, warning.message).note =
+                warning.severity == DiagnosticSeverity::Info || DescribesPreview(warning.code);
         }
         UniqueRequests(fixed);
     }
@@ -368,6 +375,7 @@ WorldAnimationDiagnosticSummary WorldAnimationDiagnostics::Summarize(
         details.brief = group.brief.empty() ? details.reason : Text(group.brief, 2048);
         if (group.multipleMessages) details.reason += QObject::tr("（同一原因含不同原始说明，逐实例诊断保留）");
         details.sourceLayer = Text(key.layer, 4096); details.sourceSha256 = Text(key.digest);
+        details.note = group.note || key.stage == Stage::PoseWarning;
         details.sourceKnown = key.sourceKnown; details.records = group.records; details.requests = group.requests;
         result.modelGroups.push_back(std::move(details));
         if (shown++ >= rowLimit) continue;
