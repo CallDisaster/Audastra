@@ -591,8 +591,8 @@ Result<Services::RuntimeTestSnapshot> MapTestLaunchLease::QueryRuntimeEvidence()
 
 #ifdef _WIN32
 namespace {
-// 启动器的回执里写着的出错原因；没写、读不出来时为空。
-std::string ReceiptProblem(const std::filesystem::path& receipt) {
+// 启动器的回执里写着的出错原因；没写、读不出来时为空。ended：游戏被别的程序中途结束，回执停在“正在运行”不算出错。
+std::string ReceiptProblem(const std::filesystem::path& receipt, bool ended) {
     std::string problem;
     const auto sha = Sha256File(receipt);
     const auto bytes = sha.Succeeded() ? ReadVerifiedFile(receipt, *sha.value, 256 * 1024) : Result<std::vector<std::byte>>{};
@@ -602,7 +602,8 @@ std::string ReceiptProblem(const std::filesystem::path& receipt) {
     const auto schema = report.is_object() ? report.find("schema") : report.end();
     if (schema == report.end() || !schema->is_string() || *schema != "audastra-warcraft-launch-v1") return problem;
     const auto stage = report.find("errorStage"), error = report.find("errorWin32");
-    if (stage != report.end() && stage->is_string() && error != report.end() && error->is_number_unsigned())
+    if (stage != report.end() && stage->is_string() && error != report.end() && error->is_number_unsigned()
+        && !(ended && *error == 0u && *stage == "runtime-initialized-game-running"))
         problem += " 独立运行时阶段=" + stage->get<std::string>() + "，Win32=" + std::to_string(error->get<unsigned>()) + "。";
     const auto add = [&problem](const nlohmann::json& object, const char* name, std::size_t limit) {
         const auto text = object.find(name);
@@ -632,14 +633,17 @@ Status MapTestLaunchLease::Cleanup() {
     const auto crash = impl_->Crash();
     if ((impl_->exitCode != 0 && !impl_->stopped) || crash) {
         // 任务管理器和 taskkill 结束进程用代码 1，PowerShell 等用 -1；游戏自己没留下出错报告时，多半就是这样结束的。
-        const bool ended = !crash && impl_->launcherGameIdentity && (impl_->exitCode == 1 || impl_->exitCode == 0xFFFFFFFFu);
+        // 经过启动器时，启动器照着游戏的代码退出；它自己出错用的是别的代码。
+        const bool byGame = impl_->launcherGameIdentity || std::any_of(impl_->children.begin(), impl_->children.end(),
+            [&](const auto& child) { return child.gameIdentity && child.exitKnown && child.exitCode == impl_->exitCode; });
+        const bool ended = !crash && byGame && (impl_->exitCode == 1 || impl_->exitCode == 0xFFFFFFFFu);
         std::string detail = "游戏测试进程已退出（代码=" + std::to_string(impl_->exitCode) + "）。";
         if (ended) detail = "游戏被中途结束了（代码=" + std::to_string(static_cast<std::int32_t>(impl_->exitCode))
             + "）。在任务管理器里结束游戏就会这样；不是你结束的话，多半是别的程序结束了它。游戏自己没有留下出错报告。";
         if (crash) detail = "游戏出错退出了：" + crash->Summary() + "（代码=" + std::to_string(impl_->exitCode) + "）。游戏自己的出错报告：" + IO::GenericPathUtf8(crash->file);
         bool failed = !ended;
         for (const auto& receipt : impl_->receipts) {
-            const auto problem = ReceiptProblem(receipt);
+            const auto problem = ReceiptProblem(receipt, ended);
             failed = failed || !problem.empty();
             if (problem.empty() && (ended || impl_->receipts.size() > 1)) continue; // 几个窗口时只说出了错的
             detail += problem + " 报告：" + IO::GenericPathUtf8(receipt);

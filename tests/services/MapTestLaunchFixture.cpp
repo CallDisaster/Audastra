@@ -139,13 +139,26 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (argc >= 2 && (std::wstring_view(argv[1]) == L"--owned-parent" || std::wstring_view(argv[1]) == L"--owned-child"))
         return OwnedFixture(argc, argv);
+    // 像启动器那样开一个游戏进程，写好回执，照着游戏的代码退出：--bridge 游戏 退出码 阶段 回执
+    if (argc == 6 && std::wstring_view(argv[1]) == L"--bridge") {
+        std::wstring command = L"\"" + std::wstring(argv[2]) + L"\" --exit-code " + argv[3] + L" 400";
+        STARTUPINFOW startup{}; startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        if (!CreateProcessW(argv[2], command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) return 9;
+        DWORD code = 0;
+        const bool known = WaitForSingleObject(process.hProcess, 10000) == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code);
+        CloseHandle(process.hThread); CloseHandle(process.hProcess);
+        std::ofstream receipt(std::filesystem::path(argv[5]), std::ios::binary);
+        receipt << R"({"schema":"audastra-warcraft-launch-v1","errorStage":")" << std::filesystem::path(argv[4]).string() << R"(","errorWin32":0})";
+        return known && receipt ? static_cast<int>(code) : 10;
+    }
     if (argc != 4) return 2;
     const std::wstring mode = argv[1];
     const std::filesystem::path marker = argv[2];
     const auto milliseconds = std::stoul(argv[3]);
     if (milliseconds > 10000) return 3;
     if (mode == L"--input-window") return InputFixture(marker, static_cast<DWORD>(milliseconds));
-    if (mode == L"--exit-code") return std::stoi(argv[2]);
+    if (mode == L"--exit-code") { Sleep(static_cast<DWORD>(milliseconds)); return std::stoi(argv[2]); }
     if (mode == L"--evidence") {
         Audastra::Runtime32::Japi::RuntimeTestWriter writer;
         writer.Loaded(); writer.Installed(0, std::string(64, 'b')); writer.Hello(7);
