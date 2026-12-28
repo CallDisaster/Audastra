@@ -1,4 +1,4 @@
-#include "../../src/ScriptBuild/GameScreenshot127.h"
+#include "../../src/ScriptBuild/GameScreenshot.h"
 #include "War3MapCore/Hash.h"
 #include <windows.h>
 #include <fstream>
@@ -36,7 +36,7 @@ int wmain(int argc, wchar_t** argv) {
         // SEC_IMAGE_NO_EXECUTE把数据也映成只读；只调整本进程的COW数据页，模拟真实映像的可写数据权限。
         DWORD dataPrevious = 0;
         require(VirtualProtect(static_cast<unsigned char*>(owned.view) + 0xbe3a38, 4, PAGE_WRITECOPY, &dataPrevious), "own image writable data fixture");
-        auto qualified = QualifyGame127Screenshot(GetCurrentProcess(), base, path);
+        auto qualified = QualifyGameScreenshot(GetCurrentProcess(), base, path);
         for (const auto& d : qualified.diagnostics) std::cerr << d.code << ": " << d.message << '\n';
         if (!qualified.Succeeded()) {
             std::ifstream file(path, std::ios::binary); unsigned char bytes[1024]{}; file.read(reinterpret_cast<char*>(bytes), sizeof(bytes));
@@ -51,13 +51,13 @@ int wmain(int argc, wchar_t** argv) {
         qualified.value.reset();
         require(VirtualProtect(owned.view, 1024, PAGE_WRITECOPY, &headerPrevious), "own DOS stub fixture");
         for (long i = 64; i < dos->e_lfanew; ++i) static_cast<unsigned char*>(owned.view)[i] ^= 0x5a;
-        qualified = QualifyGame127Screenshot(GetCurrentProcess(), base, path);
+        qualified = QualifyGameScreenshot(GetCurrentProcess(), base, path);
         require(qualified.Succeeded() && qualified.value->dosStubChanged, "DOS stub mutations ignored within exact bounds");
         qualified.value.reset();
         for (long i = 64; i < dos->e_lfanew; ++i) static_cast<unsigned char*>(owned.view)[i] ^= 0x5a;
         const auto rejectByte = [&](std::size_t offset) {
             auto* bytes = static_cast<unsigned char*>(owned.view); bytes[offset] ^= 1;
-            const auto refused = !QualifyGame127Screenshot(GetCurrentProcess(), base, path).Succeeded();
+            const auto refused = !QualifyGameScreenshot(GetCurrentProcess(), base, path).Succeeded();
             bytes[offset] ^= 1; require(refused, "structural PE/DOS byte change must be rejected");
         };
         rejectByte(0); rejectByte(60); rejectByte(dos->e_lfanew); rejectByte(dos->e_lfanew + 8);
@@ -66,27 +66,27 @@ int wmain(int argc, wchar_t** argv) {
         require(VirtualProtect(owned.view, 1024, headerPrevious, &headerIgnored), "restore protected header after structural negatives");
         require(VirtualProtect(owned.view, 1024, PAGE_WRITECOPY, &headerPrevious), "own wrong image-base fixture");
         nt->OptionalHeader.ImageBase ^= 0x10000;
-        require(!QualifyGame127Screenshot(GetCurrentProcess(), base, path).Succeeded(), "unknown mapped image base refused");
+        require(!QualifyGameScreenshot(GetCurrentProcess(), base, path).Succeeded(), "unknown mapped image base refused");
         nt->OptionalHeader.ImageBase = static_cast<DWORD>(base);
         require(VirtualProtect(owned.view, 1024, headerPrevious, &headerIgnored), "restore known actual base");
         DWORD previous = 0; auto* entry = static_cast<unsigned char*>(owned.view) + 0x175530;
         require(VirtualProtect(entry, 27, PAGE_WRITECOPY, &previous), "make only own mapped event copy writable");
         const auto original = entry[0]; entry[0] = 0xe9;
-        qualified = QualifyGame127Screenshot(GetCurrentProcess(), base, path);
+        qualified = QualifyGameScreenshot(GetCurrentProcess(), base, path);
         require(qualified.Succeeded() && qualified.value->eventChanged, "same image with altered event is accepted without executing it");
         qualified.value.reset(); entry[0] = original;
         DWORD ignored = 0; require(VirtualProtect(entry, 27, previous, &ignored), "restore original fixture page permission");
         auto* header = static_cast<unsigned char*>(owned.view);
         require(VirtualProtect(header, 1024, PAGE_WRITECOPY, &previous), "own header copy");
         header[0] ^= 1;
-        require(!QualifyGame127Screenshot(GetCurrentProcess(), base, path).Succeeded(), "changed mapped PE identity rejected");
+        require(!QualifyGameScreenshot(GetCurrentProcess(), base, path).Succeeded(), "changed mapped PE identity rejected");
         header[0] ^= 1; require(VirtualProtect(header, 1024, previous, &ignored), "restore own header");
         auto* flag = static_cast<unsigned char*>(owned.view) + 0xbe3a38;
         require(VirtualProtect(flag, 4, PAGE_READONLY, &previous), "read-only data negative fixture");
-        require(!QualifyGame127Screenshot(GetCurrentProcess(), base, path).Succeeded(), "nonwritable target rejected");
+        require(!QualifyGameScreenshot(GetCurrentProcess(), base, path).Succeeded(), "nonwritable target rejected");
         require(VirtualProtect(flag, 4, previous, &ignored), "restore own data page");
         { std::ofstream file(invalid, std::ios::binary); file << "original invalid image fixture"; require(!!file, "create only new invalid fixture"); }
-        require(!QualifyGame127Screenshot(GetCurrentProcess(), base, invalid).Succeeded(), "unknown complete image identity rejected even at same mapping");
+        require(!QualifyGameScreenshot(GetCurrentProcess(), base, invalid).Succeeded(), "unknown complete image identity rejected even at same mapping");
         const auto after = Sha256File(path); require(after.Succeeded() && *after.value == *before.value, "disk original unchanged");
         std::cout << "stock_pass=true\nrelocated_header_pass=true\ndos_stub_change_pass=true\ndos_magic_refused=true\ne_lfanew_refused=true\npe_signature_refused=true\nfile_header_refused=true\noptional_header_refused=true\nsection_table_refused=true\nwrong_image_base_refused=true\naltered_event_pass=true\nchanged_header_refused=true\nreadonly_flag_refused=true\nunknown_sha_refused=true\nsource_unchanged=true\ngame_started=false\n";
         return 0;

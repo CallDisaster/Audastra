@@ -5,7 +5,7 @@
 #include "RuntimeNativeProviders.h"
 #include "OwnLua/OwnedLuaSession.h"
 #include "GameUi/GameUiModule.h"
-#include "GameTest/BackgroundPlay127.h"
+#include "GameTest/BackgroundPlay.h"
 #include "GameTest/CloakedWindow.h"
 #include "GameTest/LanJoin.h"
 #include "GameTest/MutedSound.h"
@@ -106,12 +106,23 @@ void InitializeOwnedRuntime(HMODULE game, OwnLua::NativeExtensionHooks extension
     // 成功后映射与已安装会话由当前测试进程共同持有，不在 loader lock 下析构。
     InterlockedExchange(&owned.observerInstalled, 1);
 }
+// 装在内存里的 Game.dll，给要现找位置的几处看（GameLayout.h）。
+struct MappedGame {
+    explicit MappedGame(HMODULE game) : base(static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(game))) {
+        const auto* bytes = reinterpret_cast<const std::byte*>(game);
+        const auto* header = reinterpret_cast<const IMAGE_NT_HEADERS32*>(bytes + reinterpret_cast<const IMAGE_DOS_HEADER*>(bytes)->e_lfanew);
+        image = {bytes, header->OptionalHeader.SizeOfImage};
+    }
+    std::span<const std::byte> image;
+    std::uint32_t base = 0;
+};
 // 后台运行钩子与运行库模式无关：在 Game.dll 入口执行前装好，装不上就结束这次测试，不让游戏在后台停住。
 void InstallBackgroundPlay(HMODULE game) {
-    auto image = OwnLua::GameImage127::Open(game);
-    if (!image.image) Fail("background-play-game-identity", ERROR_BAD_EXE_FORMAT);
+    const MappedGame mapped(game);
+    const auto pause = War3Map::Runtime::FindPauseGame(mapped.image, mapped.base);
+    if (!pause) Fail("background-play-game-identity", ERROR_BAD_EXE_FORMAT);
     std::string error;
-    if (!GameTest::InstallBackgroundPlay127(*image.image, error)) Fail("background-play-install", ERROR_INVALID_DATA);
+    if (!GameTest::InstallBackgroundPlay(game, *pause, error)) Fail("background-play-install", ERROR_INVALID_DATA);
     InterlockedExchange(&evidence->backgroundPlayInstalled, 1);
 }
 // 窗口隐身要在游戏建窗口之前装好；装不上就结束这次测试，不让窗口露在用户桌面上。
@@ -123,9 +134,8 @@ void InstallCloakedWindow() {
 // 多开测试的一个窗口：少装一样都可能动到作者的设置、录像，或者停在主菜单，装不上就结束这个窗口。
 // 不认版本：要接的几处现找，找得全才装（GameLayout.h）。
 void InstallMatchWindow(HMODULE game) {
-    const auto base = reinterpret_cast<std::uintptr_t>(game);
-    const auto* header = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
-    const auto found = War3Map::Runtime::FindGameLayout({reinterpret_cast<const std::byte*>(base), header->OptionalHeader.SizeOfImage}, static_cast<std::uint32_t>(base));
+    const MappedGame mapped(game);
+    const auto found = War3Map::Runtime::FindGameLayout(mapped.image, mapped.base);
     if (!found.layout) Fail("match-window-game-identity", ERROR_BAD_EXE_FORMAT);
     std::string error;
     if (!GameTest::InstallSeparateGame(game, *found.layout, {evidence->matchName, evidence->matchSilent != 0, evidence->matchSystemGraphics != 0}, error)) Fail("match-window-separate", ERROR_INVALID_DATA);

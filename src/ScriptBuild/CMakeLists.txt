@@ -38,7 +38,7 @@ add_library(War3MapScriptBuild STATIC
     RuntimeModuleBoot.cpp
     ExternalProcess.cpp
     MapTestSlk.cpp
-    GameScreenshot127.cpp
+    GameScreenshot.cpp
     GameCrashReport.cpp
     MapTestInput.cpp
     MapTestLaunch.cpp

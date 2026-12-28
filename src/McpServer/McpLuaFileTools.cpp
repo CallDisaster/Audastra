@@ -113,8 +113,8 @@ std::vector<ToolDefinition> LuaFileToolDefinitions() {
             {"items", QJsonObject{{"type", "string"}, {"maxLength", 260}}}}},
             {"allow_referenced", QJsonObject{{"type", "boolean"}, {"default", false}}}}, {"archive_paths"});
     add("map_test_start", "用当前编辑内容启动单人测试（与界面“测试”相同，独立副本，不改原图）。"
-        "默认看不见：1.27a 上游戏窗口留在桌面上隐身照常绘制（不弹出、不抢焦点、不收键鼠、不出声），能用 map_test_capture 截图；"
-        "其他版本开在不可见的独立桌面上，截不到画面。visible 为 true 才在屏幕上显示。"
+        "默认看不见：游戏窗口留在桌面上隐身照常绘制（不弹出、不抢焦点、不收键鼠、不出声），能用 map_test_capture 截图；"
+        "支持 1.22 到 1.27 的魔兽，别的版本只能用 visible。visible 为 true 才在屏幕上显示。"
         "JASS 地图可带 scenario：一段紧凑 T 动作，只编进测试副本，游戏开始 start_seconds 秒后运行一次；"
         "在场景里摆单位、下命令、等待，用 Preload(文本) 记录一行，以“通过”“失败”开头的行计为断言；"
         "结束时记录 reads 列出的全局变量（整数、实数、文字、布尔）。场景只用自然 T。用 map_test_result 读回结果", ToolPermission::External,
@@ -128,8 +128,8 @@ std::vector<ToolDefinition> LuaFileToolDefinitions() {
         "未执行完时在 wait_ms 内等待。另返回本次运行库只读证据（会话/地图/进程/VM身份、载入、握手、超时或身份拒绝及时间）；没有场景时也可查询运行库证据。"
         "warvk_live_link 是作者测试或只准备的联动测试的 WarVK 联动状态（未开启时 enabled 为 false；sent_camera 是编辑器交给客户端发出的最后一个视口镜头，game_camera 是游戏回传的实际镜头与 view/projection 矩阵）", ToolPermission::External,
         {{"wait_ms", QJsonObject{{"type", "integer"}, {"minimum", 0}, {"maximum", 600000}, {"default", 30000}}}}, {});
-    add("map_test_capture", "截取本次测试游戏的当前画面，存为 PNG 并返回路径与截取方式。1.27a 由游戏自己截图（看不见的测试也能截）；"
-        "其他版本截窗口，只对 visible 测试有效（窗口被遮挡也可，不能最小化；游戏没绘制出画面时失败并给原因）。"
+    add("map_test_capture", "截取本次测试游戏的当前画面，存为 PNG 并返回路径与截取方式。由游戏自己截图（看不见的测试也能截）；"
+        "取不到时截窗口（被遮挡也可，不能最小化）；游戏没绘制出画面时失败并给原因。"
         "frames 大于 1 时连拍：按 interval_ms 间隔连取多帧窗口画面，返回每帧路径和相对第一帧的毫秒数，用来看飞行中的投射物和播放中的特效",
         ToolPermission::External,
         {{"frames", QJsonObject{{"type", "integer"}, {"minimum", 1}, {"maximum", 16}, {"default", 1}}},

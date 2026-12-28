@@ -30,3 +30,19 @@ inline std::string VersionedGameFile(std::uint16_t second, std::uint16_t third, 
     u32(version + 48, 0x10000u | second); u32(version + 52, (std::uint32_t{third} << 16) | fourth);
     return file;
 }
+// 再加一节代码，里面是暂停、继续游戏的函数（Runtime::FindPauseGame）：后台测试接得上。
+inline std::string WithPauseGame(std::string file) {
+    const auto put = [&](std::size_t at, std::uint32_t value, std::size_t bytes = 4) { std::memcpy(file.data() + at, &value, bytes); };
+    constexpr std::size_t nt = 0x80, section = nt + 24 + 224 + 40, text = 0x400, code = 0x600;
+    file.resize(code + 0x400, '\xcc');
+    put(nt + 6, 2, 2); put(nt + 24 + 56, 0x3000);
+    std::memcpy(file.data() + section, ".text", 5);
+    put(section + 8, 0x400); put(section + 12, 0x2000); put(section + 16, 0x400); put(section + 20, code); put(section + 36, 0x60000020);
+    std::memcpy(file.data() + text, "RESUME_GAME_NOTIFY", 19);
+    std::memset(file.data() + code + 0x40, '\x90', 0x50); // CC 是函数之间的空隙，函数里面不能是它
+    constexpr char begin[] = "\x81\xec\x68\x01\x00\x00\xa1\x00\x10\x00\x10", use[] = "\x68\x00\x12\x00\x10", end[] = "\xc2\x14\x00";
+    std::memcpy(file.data() + code + 0x40, begin, sizeof(begin) - 1);
+    std::memcpy(file.data() + code + 0x80, use, sizeof(use) - 1); // 文字在 0x10001200
+    std::memcpy(file.data() + code + 0x90, end, sizeof(end) - 1);
+    return file;
+}

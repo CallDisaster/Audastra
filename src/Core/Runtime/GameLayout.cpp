@@ -64,9 +64,9 @@ public:
             if ((section.traits & kCode) && at >= section.begin && at < section.end && count <= section.end - at) return bytes.subspan(at, count);
         return {};
     }
-    [[nodiscard]] bool Data(std::uint32_t at, std::uint32_t count) const {
+    [[nodiscard]] bool Data(std::uint32_t at, std::uint32_t count, std::uint32_t traits = 0) const {
         return std::ranges::any_of(sections, [&](const Section& section) {
-            return !(section.traits & kCode) && at >= section.begin && at < section.end && count <= section.end - at;
+            return !(section.traits & kCode) && (section.traits & traits) == traits && at >= section.begin && at < section.end && count <= section.end - at;
         });
     }
     // 数据里写着这个地址的地方。
@@ -75,6 +75,18 @@ public:
         for (const auto& section : sections) {
             if ((section.traits & kCode) || (section.traits & traits) != traits) continue;
             for (auto at = (section.begin + 3) & ~3u; at + 4 <= section.end; at += 4) {
+                std::uint32_t found = 0;
+                std::memcpy(&found, bytes.data() + at, sizeof(found));
+                if (found == value) visit(at);
+            }
+        }
+    }
+    // 代码里写着这个地址的地方。
+    template<class Visit> void EachUse(std::uint32_t target, Visit&& visit) const {
+        const auto value = loaded + target;
+        for (const auto& section : sections) {
+            if (!(section.traits & kCode)) continue;
+            for (auto at = section.begin; at + 4 <= section.end; ++at) {
                 std::uint32_t found = 0;
                 std::memcpy(&found, bytes.data() + at, sizeof(found));
                 if (found == value) visit(at);
@@ -157,6 +169,18 @@ std::vector<std::uint32_t> SizeLimits(const Image& image) {
     return limits;
 }
 
+// 离 at 最近的函数开头：编译器让函数从 16 的倍数开始，前面用 CC 填满。
+std::uint32_t FunctionStart(const Image& image, std::uint32_t at) {
+    for (auto start = at & ~15u; start >= 16 && at - start < 0x800; start -= 16)
+        if (Contains(image.Code(start - 4, 4), {0xcc, 0xcc, 0xcc, 0xcc})) return start;
+    return 0;
+}
+// at 起的代码是不是这样写的；-1 是哪个字节都行。
+bool Reads(const Image& image, std::uint32_t at, std::initializer_list<int> wanted) {
+    return std::ranges::equal(image.Code(at, static_cast<std::uint32_t>(wanted.size())), wanted,
+        [](std::byte a, int b) { return b < 0 || std::to_integer<int>(a) == b; });
+}
+
 constexpr std::uint32_t kEventSlot = 3, kSelectRowSlot = 0x14c / 4; // 虚表里“处理一件事”“选中第几行”
 constexpr int kLastMenuEvent = 0x21, kLastLanEvent = 0x0d;
 
@@ -184,6 +208,46 @@ GameLayoutSearch FindGameLayout(std::span<const std::byte> bytes, std::uint32_t 
         search.layout = std::move(layout);
     }
     return search;
+}
+
+std::optional<std::uint32_t> FindPauseGame(std::span<const std::byte> bytes, std::uint32_t base) {
+    auto image = Image::Open(bytes, false);
+    if (!image) return std::nullopt;
+    image->loaded = base;
+    std::vector<std::uint32_t> uses; // 只有这个函数会说“某某继续了游戏”
+    image->EachText("RESUME_GAME_NOTIFY", [&](std::uint32_t text) { image->EachUse(text, [&](std::uint32_t at) { uses.push_back(at); }); });
+    if (uses.size() != 1) return std::nullopt;
+    const auto start = FunctionStart(*image, uses.front());
+    const bool begins = Reads(*image, start, {0x81, 0xec, -1, 0x01, 0, 0, 0xa1}) || Reads(*image, start, {0x55, 0x8b, 0xec, 0x81, 0xec, -1, 0x01, 0, 0, 0xa1});
+    // 自己清掉五个参数（ret 14h），后面就是填充。
+    if (!start || !begins || !Contains(image->Code(uses.front(), 0x100), {0xc2, 0x14, 0x00, 0xcc})) return std::nullopt;
+    return start;
+}
+
+std::optional<ScreenshotRequest> FindScreenshotRequest(std::span<const std::byte> bytes, std::uint32_t base) {
+    auto image = Image::Open(bytes, false);
+    if (!image) return std::nullopt;
+    image->loaded = base;
+    constexpr std::array key{std::byte{0x81}, std::byte{0x39}, std::byte{0x12}, std::byte{0x02}, std::byte{}, std::byte{}}; // cmp dword [ecx],212h
+    std::vector<std::uint32_t> places;
+    for (const auto& section : image->sections) {
+        if (!(section.traits & kCode)) continue;
+        const auto code = image->Of(section);
+        for (auto from = code.begin(); (from = std::search(from, code.end(), key.begin(), key.end())) != code.end(); ++from)
+            places.push_back(section.begin + static_cast<std::uint32_t>(from - code.begin()));
+    }
+    if (places.size() != 1) return std::nullopt;
+    const auto at = places.front();
+    ScreenshotRequest request;
+    // 1.26 以前：……; mov eax,1; jne +5; mov [flag],eax; ret
+    if (Reads(*image, at + 6, {0xb8, 1, 0, 0, 0, 0x75, 5, 0xa3, -1, -1, -1, -1, 0xc3})) request = {image->Dword(at + 14), at, 19};
+    // 1.27：mov edx,[flag]; mov eax,1; ……; cmove edx,eax; mov [flag],edx; ret
+    else if (at >= 11 && Reads(*image, at - 11, {0x8b, 0x15, -1, -1, -1, -1, 0xb8, 1, 0, 0, 0})
+        && Reads(*image, at + 6, {0x0f, 0x44, 0xd0, 0x89, 0x15, -1, -1, -1, -1, 0xc3}) && image->Dword(at - 9) == image->Dword(at + 11))
+        request = {image->Dword(at + 11), at - 11, 27};
+    else return std::nullopt;
+    request.flag -= base;
+    return image->Data(request.flag, 4, kWritable) ? std::optional(request) : std::nullopt;
 }
 
 std::optional<LaidOutImage> LayOutImage(std::span<const std::byte> file) {

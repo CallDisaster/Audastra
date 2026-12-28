@@ -131,6 +131,56 @@ void EveryChangeIsNoticed() {
     free.Write(kLimit, std::string(15, '\x90'));
     Require(Find(free).layout && Find(free).layout->sizeLimits.empty(), "a game without the limit is fine");
 }
+// 后台测试和截图用到的两处；bytes 是各版本里那一小段代码的写法。
+constexpr std::uint32_t kPause = 0x1500, kResumeName = 0x3080, kOwnName = 0x30a0, kShot = 0x1800, kShotFlag = 0x5900;
+void PauseAndScreenshot() {
+    const auto pause = [](Program& game) { const auto image = LayOutImage(game.File()); return image ? FindPauseGame(image->bytes, image->base) : std::nullopt; };
+    const auto shot = [](Program& game) { const auto image = LayOutImage(game.File()); return image ? FindScreenshotRequest(image->bytes, image->base) : std::nullopt; };
+    const std::string old("\x81\xec\x68\x01\x00\x00\xa1\x00\x50\x00\x6f\x33\xc4", 13), later = "\x55\x8b\xec" + old;
+    const auto unseen = [](const std::string& begin) {
+        auto game = Game();
+        game.Write(kResumeName, "RESUME_GAME_NOTIFY"); game.Write(kOwnName, "PAUSE_GAME_NOTIFY");
+        game.Write(kPause - 0x20, std::string(0x20, '\xcc')); game.Write(kPause, begin);
+        game.Pointer(kPause + 0x101, kOwnName); game.Pointer(kPause + 0x121, kResumeName);
+        game.Write(kPause + 0x150, std::string_view("\xc2\x14\x00\xcc\xcc\xcc", 6));
+        return game;
+    };
+    const std::string cmp("\x81\x39\x12\x02\x00\x00", 6), one("\xb8\x01\x00\x00\x00", 5);
+    const auto oldShot = [&] {
+        auto game = Game();
+        game.Write(kShot, cmp + one + "\x75\x05\xa3"); game.Pointer(kShot + 14, kShotFlag); game.Write(kShot + 18, "\xc3");
+        return game;
+    };
+    const auto laterShot = [&] {
+        auto game = Game();
+        game.Write(kShot, "\x8b\x15"); game.Pointer(kShot + 2, kShotFlag);
+        game.Write(kShot + 6, one + cmp + "\x0f\x44\xd0\x89\x15"); game.Pointer(kShot + 22, kShotFlag); game.Write(kShot + 26, "\xc3");
+        return game;
+    };
+    for (const auto& begin : {old, later}) { auto game = unseen(begin); Require(pause(game) == kPause, "the pause function"); }
+    for (const auto& [make, bytes] : {std::pair<std::function<Program()>, std::uint32_t>{oldShot, 19u}, {laterShot, 27u}}) {
+        auto game = make();
+        const auto found = shot(game);
+        Require(found && found->flag == kShotFlag && found->handler == kShot && found->handlerBytes == bytes, "the screenshot flag");
+    }
+    const std::function<void(Program&)> pauses[] = {
+        [](Program& game) { game.Write(kResumeName, "OTHER"); },
+        [](Program& game) { game.Pointer(kPause + 0x200, kResumeName); },                                   // 两处用到：不知道是哪一处
+        [](Program& game) { game.Write(kPause, "\xe9"); },                                                  // 开头已经被别的程序改过
+        [](Program& game) { game.Write(kPause + 0x150, std::string_view("\xc2\x10\x00\xcc", 4)); },          // 参数个数不一样
+        [](Program& game) { game.Write(kPause - 0x20, std::string(0x20, '\x90')); }};
+    for (const auto& change : pauses) { auto game = unseen(old); change(game); Require(!pause(game), "another pause function is not touched"); }
+    const std::function<void(Program&)> shots[] = {
+        [](Program& game) { game.Write(kShot, "\x82"); },
+        [&](Program& game) { game.Write(kShot + 0x100, cmp); },
+        [](Program& game) { game.Pointer(kShot + 14, kReadAt + 0x40); },                                     // 不能改写的地方
+        [](Program& game) { game.Write(kShot + 12, "\x06"); }};
+    for (const auto& change : shots) { auto game = oldShot(); change(game); Require(!shot(game), "another screenshot handler is not used"); }
+    auto other = laterShot(); other.Pointer(kShot + 2, kShotFlag + 4);
+    Require(!shot(other), "both places name the same flag");
+    auto plain = Game();
+    Require(!pause(plain) && !shot(plain), "a game without them");
+}
 void BrokenFilesAreRefused() {
     auto game = Game();
     const auto file = game.File();
@@ -138,6 +188,8 @@ void BrokenFilesAreRefused() {
         const std::vector<std::byte> part(file.begin(), file.begin() + static_cast<std::ptrdiff_t>(size)); // 自己的一块内存：读过头查得出来
         Require(!LayOutImage(part), "a cut file is refused");
         static_cast<void>(FindGameLayout(part, kBase));
+        static_cast<void>(FindPauseGame(part, kBase));
+        static_cast<void>(FindScreenshotRequest(part, kBase));
     }
     for (std::size_t at = 0; at < 0x200; ++at)
         for (const auto value : {0x00, 0x7f, 0xff}) {
@@ -183,6 +235,10 @@ void RealGames(std::span<char*> files) {
             std::cout << std::hex << " menu " << found.layout->mainMenu << " lan " << found.layout->lanScreen << " list " << found.layout->list << " replay "
                 << found.layout->replayDraft << ' ' << found.layout->replayFinal << " limits";
             for (const auto at : found.layout->sizeLimits) std::cout << ' ' << at;
+            const auto pause = FindPauseGame(image->bytes, image->base);
+            const auto shot = FindScreenshotRequest(image->bytes, image->base);
+            if (!pause || !shot) missing += '\n' + path.string() + (pause ? "" : ": no pause function") + (shot ? "" : ": no screenshot flag");
+            std::cout << " pause " << pause.value_or(0) << " shot " << (shot ? shot->flag : 0);
             std::cout << std::dec << (IsGame127a(std::span(*file.value).first((std::min)(file.value->size(), kGameHeaderBytes))) ? " 1.27a" : "") << '\n';
         } else {
             std::cout << " missing " << found.missing << '\n';
@@ -195,6 +251,7 @@ void RealGames(std::span<char*> files) {
 
 int main(int argc, char** argv) {
     const std::pair<const char*, std::function<void()>> tests[] = {{"every place is found", EveryPlaceIsFound}, {"every change is noticed", EveryChangeIsNoticed},
+        {"pause and screenshot", PauseAndScreenshot},
         {"broken files are refused", BrokenFilesAreRefused}, {"versions are read", VersionsAreRead}, {"the build is recognised", TheBuildIsRecognised}, {"real games", [&] { RealGames(std::span(argv, static_cast<std::size_t>(argc)).subspan(1)); }}};
     int failed = 0;
     for (const auto& [name, run] : tests) {

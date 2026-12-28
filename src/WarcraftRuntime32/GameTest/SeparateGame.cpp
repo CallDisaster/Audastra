@@ -3,6 +3,8 @@
 
 #include "SeparateGame.h"
 
+#include "IdleSleep.h"
+
 #include "../ModuleImport.h"
 
 #include <atomic>
@@ -14,14 +16,12 @@ namespace Audastra::Runtime32::GameTest {
 namespace {
 
 constexpr char kRunningEvent[] = "Warcraft III Game Application";
-constexpr DWORD kIdleSleep = 50, kShorterSleep = 20; // 见头文件
 
 std::atomic<bool> installed{false};
 std::atomic<std::uint16_t> broadcastPort{0};
 SeparateGameOptions settings;
 std::uintptr_t gameBase = 0;
 std::vector<std::uint32_t> sizeLimits;
-DWORD mainThread = 0;
 
 decltype(&CreateEventA) originalCreateEvent = nullptr;
 HANDLE WINAPI OwnEvent(LPSECURITY_ATTRIBUTES attributes, BOOL manual, BOOL initial, LPCSTR name) {
@@ -31,11 +31,6 @@ HANDLE WINAPI OwnEvent(LPSECURITY_ATTRIBUTES attributes, BOOL manual, BOOL initi
         name = own;
     }
     return originalCreateEvent(attributes, manual, initial, name);
-}
-
-decltype(&Sleep) originalSleep = nullptr;
-void WINAPI ShortSleep(DWORD milliseconds) {
-    originalSleep(milliseconds == kIdleSleep && GetCurrentThreadId() == mainThread ? kShorterSleep : milliseconds);
 }
 
 // Storm 422、423：从注册表读一段文字、一个数字；424、425、426：往注册表写一项数据、文字、数字，游戏以为写好了。
@@ -106,11 +101,10 @@ bool InstallSeparateGame(HMODULE game, const War3Map::Runtime::GameLayout& layou
     settings = options;
     gameBase = reinterpret_cast<std::uintptr_t>(game);
     sizeLimits = layout.sizeLimits;
-    mainThread = GetCurrentThreadId();
     SaveDataFunction data = nullptr;
     SaveFunction text = nullptr, number = nullptr;
     if (!ReplaceImport(game, "KERNEL32.dll", "CreateEventA", &OwnEvent, originalCreateEvent)
-        || !ReplaceImport(game, "KERNEL32.dll", "Sleep", &ShortSleep, originalSleep)
+        || !ShortenIdleSleep(game, 20)
         || !ReplaceImport(game, "Storm.dll", MAKEINTRESOURCEA(422), &LoadText, originalLoadText)
         || !ReplaceImport(game, "Storm.dll", MAKEINTRESOURCEA(423), &LoadValue, originalLoadValue)
         || !ReplaceImport(game, "Storm.dll", MAKEINTRESOURCEA(424), &KeepData, data)

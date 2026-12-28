@@ -242,20 +242,24 @@ std::string ChosenGame(const std::filesystem::path& gameModule) {
     if (*version == IO::FileVersion{1, 27, 0, 52240}) return "设置里选的版本号是对的，但 Game.dll 被大改过。";
     return "设置里选的是 " + IO::VersionText(*version) + "。";
 }
+// 要在 Game.dll 里接上几处的测试，设置里选的游戏行不行；行时为空，不行时是给作者看的原因。
+// missing 看过铺开的 Game.dll，说出缺的是哪一样，都有时为空。
+template<class Missing> std::string Unusable(const std::filesystem::path& gameModule, const std::string& what, Missing&& missing) {
+    const auto version = IO::ReadFileVersion(gameModule);
+    if (!version || *version < IO::FileVersion{1, 22} || *version >= IO::FileVersion{1, 28})
+        return what + "支持 1.22 到 1.27 的魔兽；" + ChosenGame(gameModule);
+    const auto file = IO::ReadFileBytes(gameModule, 256ull * 1024 * 1024);
+    if (!file.Succeeded()) return file.diagnostics.empty() ? "读不出设置里选的 Game.dll。" : file.diagnostics.front().message;
+    const auto image = Runtime::LayOutImage(*file.value);
+    const std::string lacking = image ? missing(*image) : "它不是 32 位的程序文件";
+    return lacking.empty() ? std::string()
+        : "设置里选的魔兽（" + IO::VersionText(*version) + "）的 Game.dll 和原版不一样，" + what + "接不上：" + lacking + "。请换成原版的再试。";
+}
 } // namespace
 
 Status CheckMatchGame(const std::filesystem::path& gameModule) {
-    const auto refuse = [](std::string message) { return Status::Failure("Map.Test", "MAP_TEST_MATCH_GAME", std::move(message)); };
-    const auto version = IO::ReadFileVersion(gameModule);
-    if (!version || *version < IO::FileVersion{1, 22} || *version >= IO::FileVersion{1, 28})
-        return refuse("多开测试支持 1.22 到 1.27 的魔兽；" + ChosenGame(gameModule));
-    const auto file = IO::ReadFileBytes(gameModule, 256ull * 1024 * 1024);
-    if (!file.Succeeded()) return {file.diagnostics};
-    const auto image = Runtime::LayOutImage(*file.value);
-    const auto found = image ? Runtime::FindGameLayout(image->bytes, image->base) : Runtime::GameLayoutSearch{{}, "它不是 32 位的程序文件"};
-    if (!found.layout)
-        return refuse("设置里选的魔兽（" + IO::VersionText(*version) + "）的 Game.dll 和原版不一样，多开测试接不上：" + found.missing + "。请换成原版的再试。");
-    return Status::Ok();
+    auto why = Unusable(gameModule, "多开测试", [](const Runtime::LaidOutImage& game) { return Runtime::FindGameLayout(game.bytes, game.base).missing; });
+    return why.empty() ? Status::Ok() : Status::Failure("Map.Test", "MAP_TEST_MATCH_GAME", std::move(why));
 }
 
 Result<MapTestLaunchPlan> BuildMapTestLaunchPlan(const MapTestArtifact& artifact) {
@@ -318,16 +322,21 @@ Result<MapTestLaunchPlan> BuildMapTestLaunchPlan(const MapTestArtifact& artifact
         return Fail<MapTestLaunchPlan>("MAP_TEST_GAME_IDENTITY", "无法核对所选游戏启动文件的身份。");
     plan.gameExecutableSha256 = *gameSha.value;
     plan.gameModuleSha256 = *moduleSha.value;
-    const bool classic = IsGame127aFile(game / L"Game.dll"); // 后台运行和几种插件要用 1.27a 内部的地址
-    const auto needsClassic = [&](std::string code, std::string what, std::string otherwise = {}) {
+    const bool classic = IsGame127aFile(game / L"Game.dll"); // 自带的 Lua 环境和几种插件要用 1.27a 内部的地址
+    const auto needsClassic = [&](std::string code, std::string what) {
         return Fail<MapTestLaunchPlan>(std::move(code), std::move(what) + "要用 1.27a 的魔兽；" + ChosenGame(game / L"Game.dll")
-            + "请在设置里换成 1.27a 的再试。" + otherwise);
+            + "请在设置里换成 1.27a 的再试。");
     };
-    if (artifact.cloakedWindow && !classic) return needsClassic("MAP_TEST_CLOAK_UNSUPPORTED", "助手在后台测试（不弹出窗口）", "也可以请作者自己按 F9 测。");
+    // 失焦时游戏自己会暂停，后台测试要接住那一处。作者看得见的测试接不上就照常启动，看不见的必须接上。
+    const bool background = artifact.backgroundPlay || artifact.cloakedWindow;
+    const auto unusable = background ? Unusable(game / L"Game.dll", "助手在后台测试（不弹出窗口）", [](const Runtime::LaidOutImage& image) {
+        return std::string(Runtime::FindPauseGame(image.bytes, image.base) ? "" : "找不到暂停游戏的地方"); }) : std::string();
+    if (artifact.cloakedWindow && !unusable.empty())
+        return Fail<MapTestLaunchPlan>("MAP_TEST_CLOAK_UNSUPPORTED", unusable + "也可以请作者自己按 F9 测。");
     // 自带的 Lua 环境进了游戏还会再核对一次；版本不对的先说，不用等游戏开起来。
     if (artifact.useOwnedLuaRuntime && !classic && IO::ReadFileVersion(game / L"Game.dll"))
         return needsClassic("MAP_TEST_OWN_LUA_GAME", "图里有 Lua，自带的 Lua 环境");
-    plan.backgroundPlay = (artifact.backgroundPlay || artifact.cloakedWindow) && classic;
+    plan.backgroundPlay = background && unusable.empty();
     // 隐身测试必须同时安装后台运行与输入接收器，不能静默切换桌面策略。
     plan.cloakedWindow = artifact.cloakedWindow && plan.backgroundPlay;
     if (plan.cloakedWindow) plan.hiddenDesktop = false;

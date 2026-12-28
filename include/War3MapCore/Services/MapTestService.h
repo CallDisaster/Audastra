@@ -108,10 +108,10 @@ struct MapTestArtifact {
     bool handwrittenLuaHotReload = true;
     // 游戏开在用户看不见的独立桌面上：不弹出、不抢焦点、不接收键鼠（Agent 测试默认）。
     bool hiddenDesktop = false;
-    // 无人值守测试：失焦不暂停、后台不降速。只在 1.27a 上生效，其他版本照常启动。
+    // 无人值守测试：失焦不暂停、后台不降速。在 1.22 到 1.27 上生效，其他版本照常启动。
     bool backgroundPlay = false;
     // 看不见但照常绘制：游戏留在用户桌面上，窗口隐身、不进任务栏、不激活，能截图。
-    // 自动要求后台运行能力（1.27a）；身份不符则拒绝，不能静默切换到不可见桌面。
+    // 自动要求后台运行能力（1.22 到 1.27）；接不上则拒绝，不能静默切换到不可见桌面。
     bool cloakedWindow = false;
     MapTestDisplay display;
     // 有值时不直接载入地图：游戏自己走进编辑器开的那一局。游戏要过得了 CheckMatchGame；一律窗口化，没有热重载和运行库证据会话。
@@ -176,7 +176,7 @@ struct MapTestLaunchPlan {
     std::string runtimeBootstrapSha256;
     // 启动入口及其子进程放在本轮新建的不可见桌面上。
     bool hiddenDesktop = false;
-    // 启动器在游戏入口前挂上失焦不暂停与后台不降速；Game.dll 已核对为 1.27a。
+    // 启动器在游戏入口前挂上失焦不暂停与后台不降速；已核对 Game.dll 接得上。
     bool backgroundPlay = false;
     // 启动器在游戏建窗口前挂上窗口隐身；这时不再建不可见桌面。
     bool cloakedWindow = false;

@@ -1,11 +1,14 @@
-#include "GameScreenshot127.h"
-#include "War3MapCore/Runtime/GameBuild.h"
+#include "GameScreenshot.h"
+#include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/Runtime/GameLayout.h"
 
 #include <array>
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <set>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -16,24 +19,11 @@
 namespace War3Map::Script::detail {
 namespace {
 
-// Game.dll 1.27a（SHA e04d…0c3a）中的偏移，事实取自同一作者的 WarVK 研究。
-constexpr std::uint32_t kScreenshotEventRva = 0x175530; // 截图键事件回调：事件号 0x212 时置位标志
-constexpr std::uint32_t kScreenshotFlagRva = 0xBE3A38;  // 帧末检查的截图标志，存完后由游戏清零
-
 template<class T = std::filesystem::path> Result<T> Fail(const char* code, std::string message) {
     return Result<T>::Failure("Map.Test", code, std::move(message));
 }
 
 #ifdef _WIN32
-// mov edx,[flag]; mov eax,1; cmp dword [ecx],0x212; cmovz edx,eax; mov [flag],edx; ret
-std::array<unsigned char, 27> ExpectedEvent(std::uint32_t flag) {
-    std::array<unsigned char, 27> code{0x8b, 0x15, 0, 0, 0, 0, 0xb8, 0x01, 0x00, 0x00, 0x00, 0x81, 0x39, 0x12, 0x02, 0x00, 0x00,
-        0x0f, 0x44, 0xd0, 0x89, 0x15, 0, 0, 0, 0, 0xc3};
-    std::memcpy(code.data() + 2, &flag, sizeof(flag));
-    std::memcpy(code.data() + 22, &flag, sizeof(flag));
-    return code;
-}
-
 std::set<std::wstring> Screenshots(const std::filesystem::path& directory) {
     std::set<std::wstring> names;
     std::error_code ec;
@@ -54,48 +44,66 @@ bool Write(HANDLE process, std::uintptr_t address, std::uint32_t value) {
     SIZE_T written = 0;
     return WriteProcessMemory(process, reinterpret_cast<LPVOID>(address), &value, sizeof(value), &written) && written == sizeof(value);
 }
-Result<std::shared_ptr<void>> OpenScreenshotImage(const std::filesystem::path& expected) {
+struct ScreenshotImage {
+    std::shared_ptr<void> file; // 只读租约：看的和截图时用的是同一份文件
+    Runtime::LaidOutImage image;
+    Runtime::ScreenshotRequest request;
+};
+Result<ScreenshotImage> OpenScreenshotImage(const std::filesystem::path& expected) {
     const auto handle = CreateFileW(expected.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    const auto lease = std::shared_ptr<void>(handle, [](void* h) { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); });
+    ScreenshotImage found{std::shared_ptr<void>(handle, [](void* h) { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }), {}, {}};
     BY_HANDLE_FILE_INFORMATION info{};
-    std::array<std::byte, Runtime::kGameHeaderBytes> header{};
-    DWORD read = 0;
-    if (handle == INVALID_HANDLE_VALUE || !ReadFile(handle, header.data(), static_cast<DWORD>(header.size()), &read, nullptr)
-        || !Runtime::IsGame127a(std::span(header).first(read))
-        || !GetFileInformationByHandle(handle, &info) || info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
-        return Fail<std::shared_ptr<void>>("MAP_TEST_SCREENSHOT_UNSUPPORTED", "截图只支持经典 1.27a 的 Game.dll。");
-    return Result<std::shared_ptr<void>>::Success(lease);
+    const auto refuse = [] { return Fail<ScreenshotImage>("MAP_TEST_SCREENSHOT_UNSUPPORTED", "截图要用 1.22 到 1.27 的魔兽；在设置里选的 Game.dll 里找不到它自己的截图功能。"); };
+    if (handle == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(handle, &info)
+        || info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) return refuse();
+    const auto bytes = IO::ReadFileBytes(expected, 256ull * 1024 * 1024);
+    auto image = bytes.Succeeded() ? Runtime::LayOutImage(*bytes.value) : std::nullopt;
+    const auto request = image ? Runtime::FindScreenshotRequest(image->bytes, image->base) : std::nullopt;
+    if (!request) return refuse();
+    found.image = std::move(*image);
+    found.request = *request;
+    return Result<ScreenshotImage>::Success(std::move(found));
+}
+// 写标志的那段代码装在 base 时应有的样子：两处标志的地址跟着装载地址变。
+std::vector<unsigned char> ExpectedHandler(const ScreenshotImage& game, std::uint32_t base) {
+    const auto first = game.image.bytes.begin() + game.request.handler;
+    std::vector<unsigned char> code;
+    std::transform(first, first + game.request.handlerBytes, std::back_inserter(code), [](std::byte value) { return std::to_integer<unsigned char>(value); });
+    const auto written = game.image.base + game.request.flag, moved = base + game.request.flag;
+    for (std::size_t at = 0; at + sizeof(written) <= code.size(); ++at)
+        if (std::memcmp(code.data() + at, &written, sizeof(written)) == 0) std::memcpy(code.data() + at, &moved, sizeof(moved));
+    return code;
 }
 #endif
 
 } // namespace
 
-Result<VerifiedScreenshot127> QualifyGame127Screenshot(void* processHandle, std::uintptr_t base, const std::filesystem::path& expected) {
+Result<VerifiedScreenshot> QualifyGameScreenshot(void* processHandle, std::uintptr_t base, const std::filesystem::path& expected) {
 #ifdef _WIN32
     const auto process = static_cast<HANDLE>(processHandle);
-    // 只向已知映像的数据槽置位，不执行入口代码。入口可能已由其他合法组件改写，
-    // 因此身份取自持有只读租约的完整磁盘映像、映射PE头和目标数据页，不能仅凭跳转指令猜版本。
+    // 只向那个数据槽置位，不执行入口代码。入口可能已由其他合法组件改写，
+    // 因此位置按持有只读租约的磁盘文件找，再核对映射PE头和目标数据页。
     const auto opened = OpenScreenshotImage(expected);
     if (!opened.Succeeded()) return {std::nullopt, opened.diagnostics};
-    const auto image = *opened.value;
-    const auto handle = static_cast<HANDLE>(image.get());
+    const auto& game = *opened.value;
+    const auto handle = static_cast<HANDLE>(game.file.get());
     std::array<unsigned char, 1024> header{};
     std::array<unsigned char, 1024> diskHeader{}; LARGE_INTEGER zero{}; DWORD headerBytes = 0;
     if (!SetFilePointerEx(handle, zero, nullptr, FILE_BEGIN)
         || !ReadFile(handle, diskHeader.data(), static_cast<DWORD>(diskHeader.size()), &headerBytes, nullptr)
         || headerBytes != diskHeader.size() || !Read(process, base, header.data(), header.size()))
-        return Fail<VerifiedScreenshot127>("MAP_TEST_SCREENSHOT_UNSUPPORTED", "Game.dll映射头与已核验磁盘映像不符，拒绝截图。");
+        return Fail<VerifiedScreenshot>("MAP_TEST_SCREENSHOT_UNSUPPORTED", "Game.dll映射头与已核验磁盘映像不符，拒绝截图。");
     // DOS存根不属于PE结构身份；只忽略[0x40,e_lfanew)，DOS头和全部PE结构仍严格核对。
     IMAGE_DOS_HEADER dos{}; std::memcpy(&dos, diskHeader.data(), sizeof(dos));
     if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 64 || static_cast<std::size_t>(dos.e_lfanew) > diskHeader.size() - sizeof(IMAGE_NT_HEADERS32)
         || base > 0xffffffffull)
-        return Fail<VerifiedScreenshot127>("MAP_TEST_SCREENSHOT_UNSUPPORTED", "截图映像的PE32基址不可确认。");
+        return Fail<VerifiedScreenshot>("MAP_TEST_SCREENSHOT_UNSUPPORTED", "截图映像的PE32基址不可确认。");
     IMAGE_NT_HEADERS32 nt{}; std::memcpy(&nt, diskHeader.data() + dos.e_lfanew, sizeof(nt));
     if (nt.Signature != IMAGE_NT_SIGNATURE || nt.FileHeader.Machine != IMAGE_FILE_MACHINE_I386
         || nt.FileHeader.SizeOfOptionalHeader != sizeof(IMAGE_OPTIONAL_HEADER32)
         || nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC || !nt.FileHeader.NumberOfSections || nt.FileHeader.NumberOfSections > 96
         || static_cast<std::size_t>(dos.e_lfanew) + sizeof(nt) + nt.FileHeader.NumberOfSections * sizeof(IMAGE_SECTION_HEADER) > diskHeader.size())
-        return Fail<VerifiedScreenshot127>("MAP_TEST_SCREENSHOT_UNSUPPORTED", "无法完整核对PE签名、可选头和节表，拒绝截图。");
+        return Fail<VerifiedScreenshot>("MAP_TEST_SCREENSHOT_UNSUPPORTED", "无法完整核对PE签名、可选头和节表，拒绝截图。");
     const bool stubChanged = !std::equal(header.begin() + 64, header.begin() + dos.e_lfanew, diskHeader.begin() + 64);
     std::copy(diskHeader.begin() + 64, diskHeader.begin() + dos.e_lfanew, header.begin() + 64);
     const bool originalHeader = header == diskHeader;
@@ -104,23 +112,23 @@ Result<VerifiedScreenshot127> QualifyGame127Screenshot(void* processHandle, std:
     const auto actualBase = static_cast<std::uint32_t>(base);
     std::memcpy(diskHeader.data() + imageBaseOffset, &actualBase, sizeof(actualBase));
     if (!originalHeader && header != diskHeader)
-        return Fail<VerifiedScreenshot127>("MAP_TEST_SCREENSHOT_UNSUPPORTED", "Game.dll的DOS头或PE结构除合法基址外与已核验映像不符，拒绝截图。");
-    if (base > 0xffffffffull - kScreenshotFlagRva)
-        return Fail<VerifiedScreenshot127>("MAP_TEST_SCREENSHOT_UNSUPPORTED", "截图数据槽超出PE32地址范围。");
-    const auto flag = base + kScreenshotFlagRva;
-    std::array<unsigned char, 27> code{};
+        return Fail<VerifiedScreenshot>("MAP_TEST_SCREENSHOT_UNSUPPORTED", "Game.dll的DOS头或PE结构除合法基址外与已核验映像不符，拒绝截图。");
+    if (base > 0xffffffffull - game.request.flag)
+        return Fail<VerifiedScreenshot>("MAP_TEST_SCREENSHOT_UNSUPPORTED", "截图数据槽超出PE32地址范围。");
+    const auto flag = base + game.request.flag;
+    std::vector<unsigned char> code(game.request.handlerBytes);
     MEMORY_BASIC_INFORMATION page{};
     if (flag > 0xffffffffull || !VirtualQueryEx(process, reinterpret_cast<void*>(flag), &page, sizeof(page))
         || page.AllocationBase != reinterpret_cast<void*>(base) || page.Type != MEM_IMAGE || page.State != MEM_COMMIT
         || (page.Protect & (PAGE_GUARD | PAGE_NOACCESS))
         || !((page.Protect & 0xff) == PAGE_READWRITE || (page.Protect & 0xff) == PAGE_WRITECOPY)
         || flag + sizeof(std::uint32_t) > reinterpret_cast<std::uintptr_t>(page.BaseAddress) + page.RegionSize
-        || !Read(process, base + kScreenshotEventRva, code.data(), code.size()))
-        return Fail<VerifiedScreenshot127>("MAP_TEST_SCREENSHOT_UNSUPPORTED", "已核验映像的截图数据页或入口不可确认，拒绝截图。");
-    return Result<VerifiedScreenshot127>::Success({flag, code != ExpectedEvent(static_cast<std::uint32_t>(flag)), image, stubChanged});
+        || !Read(process, base + game.request.handler, code.data(), code.size()))
+        return Fail<VerifiedScreenshot>("MAP_TEST_SCREENSHOT_UNSUPPORTED", "已核验映像的截图数据页或入口不可确认，拒绝截图。");
+    return Result<VerifiedScreenshot>::Success({flag, code != ExpectedHandler(game, actualBase), game.file, stubChanged});
 #else
     (void)processHandle; (void)base; (void)expected;
-    return Fail<VerifiedScreenshot127>("MAP_TEST_SCREENSHOT_UNSUPPORTED", "当前平台不支持游戏截图。");
+    return Fail<VerifiedScreenshot>("MAP_TEST_SCREENSHOT_UNSUPPORTED", "当前平台不支持游戏截图。");
 #endif
 }
 
@@ -167,7 +175,7 @@ Result<std::filesystem::path> CollectNativeGameScreenshot(const std::filesystem:
 #endif
 }
 
-Result<std::filesystem::path> RequestGame127KeyScreenshot(const std::filesystem::path& gameRoot,
+Result<std::filesystem::path> RequestGameKeyScreenshot(const std::filesystem::path& gameRoot,
     std::uint32_t timeoutMs, const std::function<Result<std::uint32_t>()>& request) {
 #ifdef _WIN32
     const auto image = OpenScreenshotImage(gameRoot / L"Game.dll");
@@ -196,7 +204,7 @@ Result<std::filesystem::path> RequestGame127KeyScreenshot(const std::filesystem:
     return VerifyNativeScreenshotWriters(*sent.value, complete, writers);
     });
     if (result.Succeeded()) result.diagnostics.push_back({DiagnosticSeverity::Info, "Map.Test", "MAP_TEST_SCREENSHOT_NATIVE_KEY",
-        "完整1.27a磁盘身份已核验；经本次进程/创建时间/Job/窗口输入租约发送原生截图键，采集游戏新写TGA；未请求进程内存权限。", {}});
+        "经本次进程/创建时间/Job/窗口输入租约发送原生截图键，采集游戏新写TGA；未请求进程内存权限。", {}});
     return result;
 #else
     (void)gameRoot;(void)timeoutMs;(void)request;
@@ -216,7 +224,7 @@ Status VerifyNativeScreenshotWriters(std::uint32_t originalProcessId, bool compl
     return Status::Ok();
 }
 
-Result<std::filesystem::path> RequestGame127Screenshot(void* processHandle, const std::filesystem::path& gameRoot, std::uint32_t timeoutMs) {
+Result<std::filesystem::path> RequestGameScreenshot(void* processHandle, const std::filesystem::path& gameRoot, std::uint32_t timeoutMs) {
 #ifdef _WIN32
     const auto process = static_cast<HANDLE>(processHandle);
     std::array<HMODULE, 1024> modules{};
@@ -233,7 +241,7 @@ Result<std::filesystem::path> RequestGame127Screenshot(void* processHandle, cons
         }
     }
     if (!base) return Fail("MAP_TEST_SCREENSHOT_GAME_MODULE", "游戏还没有载入所选目录的 Game.dll，暂时不能截图。");
-    const auto qualified = QualifyGame127Screenshot(process, base, expected);
+    const auto qualified = QualifyGameScreenshot(process, base, expected);
     if (!qualified.Succeeded()) return {std::nullopt, qualified.diagnostics};
     const auto flag = qualified.value->flag;
     const bool eventChanged = qualified.value->eventChanged;
@@ -262,7 +270,7 @@ Result<std::filesystem::path> RequestGame127Screenshot(void* processHandle, cons
             CloseHandle(file);
             auto result = Result<std::filesystem::path>::Success(path);
             result.diagnostics.push_back({DiagnosticSeverity::Info, "Map.Test", "MAP_TEST_SCREENSHOT_IDENTITY",
-                std::string("完整1.27a磁盘身份、映射头与数据页已核验；入口字节") + (eventChanged ? "已改变" : "与原版一致")
+                std::string("磁盘文件、映射头与数据页已核验；入口字节") + (eventChanged ? "已改变" : "与原版一致")
                     + (qualified.value->dosStubChanged ? "；DOS存根变化已按边界忽略" : "；DOS存根原样")
                     + "；只请求游戏自带截图标志，不执行或改写入口。", std::nullopt});
             return result;
@@ -272,7 +280,7 @@ Result<std::filesystem::path> RequestGame127Screenshot(void* processHandle, cons
     }
     // 没有画出新帧：撤回标志，免得以后突然多出一张截图。
     if (Read(process, flag, &pending, sizeof(pending)) && pending) (void)Write(process, flag, 0);
-    return Fail("MAP_TEST_SCREENSHOT_TIMEOUT", "完整1.27a身份已核验；入口字节" + std::string(eventChanged ? "已改变" : "与原版一致")
+    return Fail("MAP_TEST_SCREENSHOT_TIMEOUT", "磁盘文件、映射头与数据页已核验；入口字节" + std::string(eventChanged ? "已改变" : "与原版一致")
         + "。游戏在 " + std::to_string(timeoutMs / 1000) + " 秒内没有画出新的一帧（可能最小化、暂停或卡在载入）。");
 #else
     (void)processHandle; (void)gameRoot; (void)timeoutMs;

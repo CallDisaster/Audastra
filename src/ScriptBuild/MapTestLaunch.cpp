@@ -1,7 +1,7 @@
 #include "War3MapCore/Script/MapTestToolchain.h"
 
 #include "ExternalProcess.h"
-#include "GameScreenshot127.h"
+#include "GameScreenshot.h"
 #include "MapTestLaunchInternal.h"
 #include "../Core/Services/LuaTestMailboxSessionInternal.h"
 #include "War3MapCore/Feedback/Evidence.h"
@@ -533,7 +533,7 @@ Result<std::filesystem::path> MapTestLaunchLease::RequestGameScreenshot(std::uin
     };
 #ifdef _WIN32
     if (!impl_) return fail("MAP_TEST_SCREENSHOT_ENDED", "测试启动记录无效。");
-    if (impl_->cloaked) return detail::RequestGame127KeyScreenshot(impl_->gameImage.parent_path(), timeoutMs, [this] {
+    if (impl_->cloaked) return detail::RequestGameKeyScreenshot(impl_->gameImage.parent_path(), timeoutMs, [this] {
         const auto sent = SendTestInput({MapTestInputKind::Key, 0, 0, {VK_SNAPSHOT}});
         return sent.Succeeded() ? Result<std::uint32_t>::Success(sent.value->processId)
             : Result<std::uint32_t>{std::nullopt, sent.diagnostics};
@@ -576,7 +576,7 @@ Result<std::filesystem::path> MapTestLaunchLease::RequestGameScreenshot(std::uin
         }
     }
     struct Owned { HANDLE value; ~Owned() { CloseHandle(value); } } owned{process};
-    return detail::RequestGame127Screenshot(process, impl_->gameImage.parent_path(), timeoutMs);
+    return detail::RequestGameScreenshot(process, impl_->gameImage.parent_path(), timeoutMs);
 #else
     (void)timeoutMs;
     return fail("MAP_TEST_SCREENSHOT_UNSUPPORTED", "当前平台不支持游戏截图。");

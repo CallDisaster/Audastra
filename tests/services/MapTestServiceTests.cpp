@@ -97,29 +97,35 @@ void CopyAndPlanKeepSource() {
     const auto unverified = BuildMapTestLaunchPlan(hidden);
     Require(unverified.Succeeded() && !unverified.value->backgroundPlay
         && std::filesystem::equivalent(unverified.value->executable, f.game / "war3.exe") && unverified.value->arguments == background.value->arguments,
-        "background play stays off for a Game.dll that is not the verified 1.27a module");
+        "background play stays off for a Game.dll that is no game");
     hidden.cloakedWindow = true;
-    const auto uncloaked = BuildMapTestLaunchPlan(hidden);
-    Require(!uncloaked.Succeeded() && uncloaked.diagnostics.back().code == "MAP_TEST_CLOAK_UNSUPPORTED",
-        "an unverified cloak request rejects before launch instead of silently changing desktop policy");
-    // 选了别的版本：后台测试和自带的 Lua 环境都用不了，写明选的是什么，不开游戏。
-    Write(f.game / "Game.dll", VersionedGameFile(24, 4, 6387));
-    const auto names = [](const auto& plan, std::string_view code) {
-        return !plan.Succeeded() && plan.diagnostics.back().code == code
-            && plan.diagnostics.back().message.find("1.24.4.6387") != std::string::npos && plan.diagnostics.back().message.find("1.27a") != std::string::npos;
+    // 自带的 Lua 环境只认 1.27a，后台测试认 1.22 到 1.27；认不得时写明选的是什么，不开游戏。
+    const auto refused = [&](const MapTestArtifact& wanted, std::string_view code, std::initializer_list<std::string_view> named) {
+        const auto refusal = BuildMapTestLaunchPlan(wanted);
+        return !refusal.Succeeded() && refusal.diagnostics.back().code == code
+            && std::ranges::all_of(named, [&](std::string_view part) { return refusal.diagnostics.back().message.find(part) != std::string::npos; });
     };
+    Require(refused(hidden, "MAP_TEST_CLOAK_UNSUPPORTED", {"1.22 到 1.27", "F9"}), "an unseen test never falls back to another desktop");
+    Write(f.game / "Game.dll", VersionedGameFile(20, 4, 6074));
+    Require(refused(hidden, "MAP_TEST_CLOAK_UNSUPPORTED", {"1.22 到 1.27", "1.20.4.6074"}), "a game which is too old is named");
+    Write(f.game / "Game.dll", VersionedGameFile(24, 4, 6387));
+    Require(refused(hidden, "MAP_TEST_CLOAK_UNSUPPORTED", {"1.24.4.6387", "和原版不一样", "暂停"}), "a game whose code is not the original one");
     auto lua = *artifact.value; lua.useOwnedLuaRuntime = true;
-    Require(names(BuildMapTestLaunchPlan(hidden), "MAP_TEST_CLOAK_UNSUPPORTED") && names(BuildMapTestLaunchPlan(lua), "MAP_TEST_OWN_LUA_GAME"),
-        "another game version is named before anything starts");
-    // 1.27a 的 Game.dll 改过几个字节也认：看的是哪一次编译的。
-    Write(f.game / "Game.dll", Game127File() + "patched");
+    Require(refused(lua, "MAP_TEST_OWN_LUA_GAME", {"1.24.4.6387", "1.27a"}), "the owned Lua environment names the version it needs");
+    // 1.27a 的 Game.dll 改过几个字节也认：看的是哪一次编译的，只有版本号对不算。
+    const auto version127 = VersionedGameFile(27, 0, 52240);
+    Write(f.game / "Game.dll", version127);
+    Require(refused(lua, "MAP_TEST_OWN_LUA_GAME", {"被大改过"}), "the version number alone does not make it 1.27a");
+    Write(f.game / "Game.dll", AsGame127a(version127, 0x80) + "patched");
+    Require(!refused(lua, "MAP_TEST_OWN_LUA_GAME", {}), "a patched 1.27a game has the owned Lua environment as well");
+    Write(f.game / "Game.dll", WithPauseGame(VersionedGameFile(24, 4, 6387)));
     hidden.runtimeBridge = f.root / "launcher.exe";
     hidden.runtimeBootstrap = f.root / "bootstrap.dll";
     Write(hidden.runtimeBridge); Write(hidden.runtimeBootstrap);
     const auto cloaked = BuildMapTestLaunchPlan(hidden);
     Require(cloaked.Succeeded() && cloaked.value->backgroundPlay && cloaked.value->cloakedWindow && !cloaked.value->hiddenDesktop
         && std::ranges::count(cloaked.value->arguments, L"--window-cloak") == 1 && std::ranges::count(cloaked.value->arguments, L"--background-play") == 1,
-        "a patched 1.27a game runs unseen as well");
+        "other game versions run unseen as well");
     Write(f.game / "Game.dll");
     const auto secondArtifact = PrepareMapTest(f.Request("prepared-second")); Require(secondArtifact.Succeeded(), "prepare second independent task");
     const auto second = BuildMapTestLaunchPlan(*secondArtifact.value);

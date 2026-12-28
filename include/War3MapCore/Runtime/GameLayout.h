@@ -26,6 +26,15 @@ struct GameLayoutSearch {
 // image 是装进内存以后的样子，base 是装在哪个地址。
 [[nodiscard]] GameLayoutSearch FindGameLayout(std::span<const std::byte> image, std::uint32_t base);
 
+// 助手在后台测试一张图、要一张截图时用到的两处，也都现找；找不到时为空。
+// 暂停、继续游戏的函数：__thiscall，五个参数，第一个不是零就是暂停；失去焦点、菜单和单机的对话框都经过它。
+[[nodiscard]] std::optional<std::uint32_t> FindPauseGame(std::span<const std::byte> image, std::uint32_t base);
+// 按下截图键时写成 1 的那个数：游戏画完一帧看它，存好图再写回 0。handler 是写它的那一小段代码。
+struct ScreenshotRequest {
+    std::uint32_t flag = 0, handler = 0, handlerBytes = 0;
+};
+[[nodiscard]] std::optional<ScreenshotRequest> FindScreenshotRequest(std::span<const std::byte> image, std::uint32_t base);
+
 // 把磁盘上的文件铺成装进内存以后的样子；不运行它。不是 32 位的程序文件时为空。
 struct LaidOutImage {
     std::vector<std::byte> bytes;

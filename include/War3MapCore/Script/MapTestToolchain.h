@@ -78,9 +78,9 @@ public:
     [[nodiscard]] std::optional<GameCrashReport> CrashReport() const;
     // 只读取本Job进程/窗口与冻结副本路径；未知游戏内部界面由截图佐证，不猜测菜单状态。
     [[nodiscard]] Result<MapTestRetainedSnapshot> InspectRetainedState() const;
-    // 让本次测试的 1.27a 游戏用自己的截图功能存一张画面（取自游戏后台缓冲，屏幕关闭、锁屏、
+    // 让本次测试的游戏（1.22 到 1.27）用自己的截图功能存一张画面（取自游戏后台缓冲，屏幕关闭、锁屏、
     // 不可见桌面都能截）。返回游戏写在 <游戏目录>\Screenshots 下的新 TGA，调用方读完后删除。
-    // 不是 1.27a、游戏已结束，或限时内没画出新帧（最小化、暂停）时失败，不留下待截请求。
+    // 找不到它的截图功能、游戏已结束，或限时内没画出新帧（最小化、暂停）时失败，不留下待截请求。
     [[nodiscard]] Result<std::filesystem::path> RequestGameScreenshot(std::uint32_t timeoutMs = 5000) const;
     // 只读本次专用会话邮箱；不读取游戏内存，不依赖地图中的其他模块。
     [[nodiscard]] Result<Services::RuntimeTestSnapshot> QueryRuntimeEvidence() const;

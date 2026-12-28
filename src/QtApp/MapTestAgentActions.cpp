@@ -146,7 +146,7 @@ QJsonObject MainWindow::MapTestTool(const QString& name, const QJsonObject& argu
                 + QUuid::createUuid().toString(QUuid::Id128).left(16).toStdString() + ".txt";
             pendingMapTestScenario_ = std::move(request);
         }
-        // 默认看不见，不打扰正在用电脑的人（1.27a 隐身窗口，其他版本不可见桌面）；visible 才在屏幕上显示。
+        // 默认看不见，不打扰正在用电脑的人（隐身窗口）；visible 才在屏幕上显示。
         const bool visible = arguments.value("visible").toBool(false);
         const auto rejected = StartMapTest(false, !visible);
         pendingMapTestScenario_.reset();
@@ -266,7 +266,7 @@ QJsonObject MainWindow::MapTestCapture(const QJsonObject& arguments) {
     QImage image;
     QString method;
     QStringList problems;
-    // 先让 1.27a 游戏自己截图：取自游戏后台缓冲，窗口被遮挡或不在前台也能截。
+    // 先让游戏自己截图：取自游戏后台缓冲，窗口被遮挡或不在前台也能截。
     // 看不见的桌面上原版 D3D9/OpenGL 建不起设备、一帧都不画，那里不请求。
     const bool hidden = mapTestLease_->HiddenDesktop() != nullptr;
     // 游戏截图刚失败过（游戏还在载入、或这张图里截图键不出图）时 30 秒内不再请求，连续截图不会每张都等满超时。

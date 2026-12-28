@@ -337,7 +337,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
                 artifact.value->hiddenDesktop = hiddenDesktop;
                 // 助手发起的测试没人看着窗口：失焦不暂停、后台不降速。
                 artifact.value->backgroundPlay = !interactive;
-                // 看不见的测试优先用隐身窗口（1.27a 上照常绘制、能截图），否则开在不可见桌面上。
+                // 看不见的测试用隐身窗口：照常绘制、能截图。接不上所选的游戏时说明原因，不改用不可见的桌面。
                 artifact.value->cloakedWindow = hiddenDesktop;
                 artifact.value->display = display;
                 artifact.value->gameEnvironment = prepareContext.environment;

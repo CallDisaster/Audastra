@@ -1,4 +1,4 @@
-#include "../../src/ScriptBuild/GameScreenshot127.h"
+#include "../../src/ScriptBuild/GameScreenshot.h"
 #include <windows.h>
 #include <array>
 #include <fstream>
