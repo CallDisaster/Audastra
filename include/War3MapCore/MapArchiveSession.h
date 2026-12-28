@@ -126,8 +126,8 @@ struct MapBackupInspection {
 // 编辑会话的只读源快照。保存候选不会修改此对象；调用方只在保存成功后切换基线。
 // 保存时未改动的成员原样复用源归档的压缩块（不解压、不重压，回读时逐字节比较原始块），
 // 改动的成员重新压缩并完整回读；源图只在租约开始时散列一次，租约期间源图不可写入。
-// Members() 只列可命名成员。HasOpaqueMembers() 为真时，匿名块只能通过原字节
-// 追加保存路径保留，不得把 Members() 当成完整清单另行重建。
+// Members() 只列可命名成员。HasOpaqueMembers() 为真时，图里还有认不出名字的文件，保存只重写归档末尾那一段，
+// 它们原样留着；不得把 Members() 当成完整清单另行重建。
 // 此服务证明候选原始字节未丢失，不代表脚本编译、编辑器真保存或游戏运行通过。
 class MapArchiveSession {
 public:
@@ -191,7 +191,7 @@ public:
     // 签名只对官方原内容有效；保存方据此提示作者（kStrongSignatureDroppedCode）。
     [[nodiscard]] bool SourceHasStrongSignature() const noexcept { return strongSignature_; }
     [[nodiscard]] std::span<const std::byte> Prefix() const noexcept { return prefix_; }
-    // 产生保存快照，不更改当前会话或源文件。保留源租约身份；匿名追加路径不能改外头。
+    // 产生保存快照，不更改当前会话或源文件。保留源租约身份；有文件认不出名字的图不能改外头。
     // 只接受同长度头部，或无头归档新增一个经典 512 字节头部。
     [[nodiscard]] Result<MapArchiveSession> WithLeadingHeader(std::span<const std::byte> header) const;
     [[nodiscard]] const std::filesystem::path& SourcePath() const noexcept { return sourcePath_; }

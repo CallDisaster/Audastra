@@ -4,6 +4,7 @@
 
 #include "MpqCrypt.h"
 #include "MpqDecompress.h"
+#include "MpqWriterInternal.h"
 
 #include <Windows.h>
 
@@ -11,6 +12,7 @@
 #include <cctype>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <map>
 #include <set>
@@ -51,6 +53,7 @@ struct HashEntry {
     std::uint16_t locale = 0;
     std::uint16_t platform = 0;
     std::uint32_t blockIndex = 0;
+    bool operator==(const HashEntry&) const = default;
 };
 
 struct BlockEntry {
@@ -58,6 +61,7 @@ struct BlockEntry {
     std::uint32_t compressedSize = 0;
     std::uint32_t fileSize = 0;
     std::uint32_t flags = 0;
+    bool operator==(const BlockEntry&) const = default;
 };
 
 std::string BaseName(std::string_view name) {
@@ -130,6 +134,7 @@ public:
     std::uint64_t archiveSize = 0;
     std::uint64_t physicalSize = 0;
     std::uint64_t strongSignatureSize = 0;
+    std::uint32_t hashTablePos = 0;
     std::uint32_t blockTablePos = 0;
     std::uint32_t sectorSize = 0;
     std::vector<HashEntry> hashTable;
@@ -207,6 +212,49 @@ public:
             index = (index + 1) & mask;
         } while (index != start);
         return nullptr;
+    }
+
+    // 只换几个文件时怎么写：从 start（相对归档开头）起重写，moved 是那一段里还要留的文件（块编号，按原来的先后）。
+    struct PatchLayout {
+        std::uint64_t start = 0;
+        std::vector<std::uint32_t> moved;
+    };
+    // 从末尾往前，能重写的一直连着就都重写：块表、这次换掉的文件、认得出名字的文件。
+    // 哈希表、认不出名字的文件和密钥跟着位置走的文件不挪；遇到说不清是什么的一段也停下，从它后面写。
+    [[nodiscard]] PatchLayout LayOutPatch(std::span<const MpqStrictFileInfo> named, const std::set<std::uint32_t>& replaced) const {
+        struct Piece {
+            std::uint64_t begin = 0;
+            std::uint64_t end = 0;
+            std::uint32_t block = 0;
+        };
+        std::vector<bool> movable(blockTable.size());
+        for (const auto& member : named) movable[member.blockIndex] = (member.flags & kFileFixKey) == 0;
+        std::uint64_t fixedEnd = hashTablePos + static_cast<std::uint64_t>(hashTable.size()) * kHashEntrySize;
+        std::vector<Piece> kept, freed{{blockTablePos, blockTablePos + static_cast<std::uint64_t>(blockTable.size()) * kBlockEntrySize, 0}};
+        for (std::uint32_t i = 0; i < blockTable.size(); ++i) {
+            if ((blockTable[i].flags & kFileExists) == 0) continue; // 没有文件的空条目写着什么都不算数，那一段没有别人认领就当说不清的留着
+            const Piece piece{blockTable[i].filePos, static_cast<std::uint64_t>(blockTable[i].filePos) + blockTable[i].compressedSize, i};
+            if (replaced.contains(i)) freed.push_back(piece);
+            else if (movable[i]) kept.push_back(piece);
+            else fixedEnd = (std::max)(fixedEnd, piece.end);
+        }
+        std::ranges::sort(kept, {}, &Piece::begin);
+        std::vector<Piece> pieces;
+        for (const auto& piece : kept) {
+            if (piece.begin < fixedEnd) fixedEnd = (std::max)(fixedEnd, piece.end);
+            else pieces.push_back(piece);
+        }
+        const auto candidates = pieces.size();
+        for (const auto& piece : freed) if (piece.end > fixedEnd) pieces.push_back({(std::max)(piece.begin, fixedEnd), piece.end, piece.block});
+        std::vector<Piece> fromEnd = pieces;
+        std::ranges::sort(fromEnd, std::greater{}, &Piece::end);
+        PatchLayout layout{archiveSize, {}};
+        for (const auto& piece : fromEnd) {
+            if (piece.end < layout.start) break;
+            layout.start = (std::min)(layout.start, piece.begin);
+        }
+        for (std::size_t i = 0; i < candidates; ++i) if (pieces[i].begin >= layout.start) layout.moved.push_back(pieces[i].block);
+        return layout;
     }
 
     // limit：分扇区文件读到至少 limit 字节即停止（只取文件头时避免解压整个文件）。
@@ -608,6 +656,7 @@ Result<MpqArchive> MpqArchive::OpenParsed(std::unique_ptr<Impl> impl, const MpqO
 
         impl->archiveBase = headerOffset;
         impl->archiveSize = archiveSize;
+        impl->hashTablePos = hashTablePos;
         impl->blockTablePos = blockTablePos;
         impl->sectorSize = 512u << blockSizeShift;
         // 只认文件尾恰好一个强签名块；签名内容不做密码学校验。
@@ -1062,7 +1111,7 @@ Result<std::vector<std::uint32_t>> MpqArchive::PrepareOpaquePreservingPatchInput
         const auto inventory = ListFilesPreservingOpaque();
         if (!inventory.Succeeded()) return Result<std::vector<std::uint32_t>>{std::nullopt, inventory.diagnostics};
         if (!allowFullyNamed && inventory.value->size() >= FileCount()) {
-            return Result<std::vector<std::uint32_t>>::Failure("Mpq", "OPAQUE_PATCH_NOT_REQUIRED", "此归档没有匿名成员，应使用完整保存路径。");
+            return Result<std::vector<std::uint32_t>>::Failure("Mpq", "OPAQUE_PATCH_NOT_REQUIRED", "这个归档的文件都认得出名字，应该整份重新写。");
         }
         std::map<std::string, std::uint32_t> namedBlocks;
         for (const auto& member : *inventory.value) {
@@ -1100,7 +1149,7 @@ Result<std::vector<std::uint32_t>> MpqArchive::PrepareOpaquePreservingPatchInput
         }
         return Result<std::vector<std::uint32_t>>::Success(std::move(indices));
     } catch (const std::exception&) {
-        return Result<std::vector<std::uint32_t>>::Failure("Mpq", "OPAQUE_PATCH_FAILED", "匿名归档候选构建失败。");
+        return Result<std::vector<std::uint32_t>>::Failure("Mpq", "OPAQUE_PATCH_FAILED", "没能写出这张图，原图没有动。");
     }
 }
 
@@ -1118,7 +1167,9 @@ Status MpqArchive::WriteOpaquePreservingPatchToHandle(
         }
         const auto prepared = PrepareOpaquePreservingPatchInputs(replacements, allowFullyNamed);
         if (!prepared.Succeeded()) return Status{prepared.diagnostics};
-        const std::uint64_t tableBytes = static_cast<std::uint64_t>(impl_->blockTable.size()) * kBlockEntrySize;
+        const auto inventory = ListFilesPreservingOpaque();
+        if (!inventory.Succeeded()) return Status{inventory.diagnostics};
+        const auto layout = impl_->LayOutPatch(*inventory.value, {prepared.value->begin(), prepared.value->end()});
         const auto setPosition = [output](std::uint64_t offset) {
             LARGE_INTEGER position{};
             position.QuadPart = static_cast<LONGLONG>(offset);
@@ -1138,33 +1189,42 @@ Status MpqArchive::WriteOpaquePreservingPatchToHandle(
             return true;
         };
         if (!setPosition(0)) return Status::Failure("Mpq", "OPAQUE_OUTPUT_SEEK_FAILED", "无法定位候选输出。");
-        // 只复制到归档声明末尾：文件尾的强签名块不写回，追加块紧接归档。
-        const std::uint64_t sourceEnd = impl_->archiveBase + impl_->archiveSize;
+        const std::uint64_t copied = impl_->archiveBase + layout.start;
         std::vector<std::byte> chunk;
-        for (std::uint64_t offset = 0; offset < sourceEnd;) {
-            const std::size_t length = static_cast<std::size_t>((std::min)(
-                sourceEnd - offset, std::uint64_t{1u << 20}));
+        for (std::uint64_t offset = 0; offset < copied;) {
+            const std::size_t length = static_cast<std::size_t>((std::min)(copied - offset, std::uint64_t{1u << 20}));
             if (!impl_->ReadAt(offset, length, chunk) || !writeBytes(chunk)) {
                 return Status::Failure("Mpq", "OPAQUE_COPY_FAILED", "无法完整复制源归档原始字节。");
             }
             offset += length;
         }
         std::vector<BlockEntry> blocks = impl_->blockTable;
-        std::uint32_t nextPos = static_cast<std::uint32_t>(impl_->archiveSize);
+        const std::uint64_t tableBytes = static_cast<std::uint64_t>(blocks.size()) * kBlockEntrySize;
+        std::uint64_t next = layout.start;
+        // 接着写一个文件；块表也得放得下。
+        const auto append = [&](std::span<const std::byte> bytes) {
+            if (next + bytes.size() + tableBytes > (std::numeric_limits<std::uint32_t>::max)())
+                return Status::Failure("Mpq", "OPAQUE_PATCH_SIZE_OVERFLOW", "候选归档超过 MPQ v0 的长度范围。");
+            if (!writeBytes(bytes)) return Status::Failure("Mpq", "OPAQUE_APPEND_FAILED", "无法写入换过的文件。");
+            next += bytes.size();
+            return Status::Ok();
+        };
+        for (const auto index : layout.moved) {
+            auto& block = blocks[index];
+            if (!impl_->ReadAt(impl_->archiveBase + block.filePos, block.compressedSize, chunk))
+                return Status::Failure("Mpq", "OPAQUE_COPY_FAILED", "无法完整复制源归档原始字节。");
+            block.filePos = static_cast<std::uint32_t>(next);
+            if (const auto status = append(chunk); !status.Succeeded()) return status;
+        }
         std::size_t index = 0;
         for (const auto& replacement : replacements) {
-            const auto blockIndex = (*prepared.value)[index++];
-            auto& block = blocks[blockIndex];
-            block.filePos = nextPos;
-            block.compressedSize = static_cast<std::uint32_t>(replacement.data.size());
-            block.fileSize = block.compressedSize;
-            block.flags = kFileExists | kFileSingleUnit;
-            if (!writeBytes(replacement.data)) {
-                return Status::Failure("Mpq", "OPAQUE_APPEND_FAILED", "无法追加替换成员。");
-            }
-            nextPos += block.compressedSize;
+            const auto stored = StoreMember(replacement.data, replacement.compress, impl_->sectorSize);
+            if (!stored.Succeeded()) return Status{stored.diagnostics};
+            blocks[(*prepared.value)[index++]] = {static_cast<std::uint32_t>(next), static_cast<std::uint32_t>(stored.value->bytes.size()),
+                static_cast<std::uint32_t>(replacement.data.size()), stored.value->flags};
+            if (const auto status = append(stored.value->bytes); !status.Succeeded()) return status;
         }
-        const std::uint32_t newBlockTablePos = nextPos;
+        const auto newBlockTablePos = static_cast<std::uint32_t>(next);
         std::vector<std::byte> blockBytes(static_cast<std::size_t>(tableBytes));
         for (std::size_t i = 0; i < blocks.size(); ++i) {
             const auto at = i * kBlockEntrySize;
@@ -1189,7 +1249,7 @@ Status MpqArchive::WriteOpaquePreservingPatchToHandle(
         }
         return Status::Ok();
     } catch (const std::exception&) {
-        return Status::Failure("Mpq", "OPAQUE_PATCH_FAILED", "匿名归档候选构建失败。");
+        return Status::Failure("Mpq", "OPAQUE_PATCH_FAILED", "没能写出这张图，原图没有动。");
     }
 }
 
@@ -1199,45 +1259,14 @@ Status MpqArchive::VerifyOpaquePreservingPatch(
     if (!sourceInventory.Succeeded()) return Status{sourceInventory.diagnostics};
     const auto candidateInventory = candidate.ListFilesPreservingOpaque();
     if (!candidateInventory.Succeeded()) return Status{candidateInventory.diagnostics};
-    if (sourceInventory.value->size() != candidateInventory.value->size() ||
-        impl_->archiveBase != candidate.impl_->archiveBase ||
-        impl_->blockTable.size() != candidate.impl_->blockTable.size() ||
-        impl_->hashTable.size() != candidate.impl_->hashTable.size()) {
+    const auto& before = *impl_;
+    const auto& after = *candidate.impl_;
+    if (sourceInventory.value->size() != candidateInventory.value->size() || before.archiveBase != after.archiveBase ||
+        before.blockTable.size() != after.blockTable.size() || before.hashTablePos != after.hashTablePos ||
+        before.sectorSize != after.sectorSize || before.hashTable != after.hashTable) {
         return Status::Failure("Mpq", "OPAQUE_VERIFY_STRUCTURE_CHANGED", "候选改变了原归档的成员索引结构。");
     }
-    std::map<std::string, const MpqBuildFile*> edits;
     std::map<std::string, std::uint32_t> namedBlockIds;
-    for (const auto& member : *sourceInventory.value) {
-        const auto canonical = CanonicalMemberName(member.name);
-        if (!canonical.Succeeded()) return Status{canonical.diagnostics};
-        namedBlockIds.emplace(*canonical.value, member.blockIndex);
-    }
-    std::set<std::uint32_t> editedBlocks;
-    std::uint64_t nextPosition = impl_->archiveSize;
-    for (const auto& edit : replacements) {
-        const auto canonical = CanonicalMemberName(edit.name);
-        if (!canonical.Succeeded()) return Status{canonical.diagnostics};
-        if (!edits.emplace(*canonical.value, &edit).second) {
-            return Status::Failure("Mpq", "OPAQUE_REPLACEMENT_DUPLICATE", "候选替换成员重复。");
-        }
-        const auto found = namedBlockIds.find(*canonical.value);
-        if (found == namedBlockIds.end()) {
-            return Status::Failure("Mpq", "OPAQUE_VERIFY_NEW_MEMBER", "候选引入清单外的成员。");
-        }
-        editedBlocks.insert(found->second);
-        const auto& block = candidate.impl_->blockTable[found->second];
-        if (block.filePos != nextPosition || block.compressedSize != edit.data.size() ||
-            block.fileSize != edit.data.size() || block.flags != (kFileExists | kFileSingleUnit)) {
-            return Status::Failure("Mpq", "OPAQUE_VERIFY_EDIT_BLOCK_INVALID", "替换成员的追加块与预期不一致。");
-        }
-        nextPosition += edit.data.size();
-    }
-    if (candidate.impl_->blockTablePos != nextPosition ||
-        candidate.impl_->archiveSize != nextPosition +
-            static_cast<std::uint64_t>(impl_->blockTable.size()) * kBlockEntrySize ||
-        candidate.impl_->physicalSize != candidate.impl_->archiveBase + candidate.impl_->archiveSize) {
-        return Status::Failure("Mpq", "OPAQUE_VERIFY_APPEND_LAYOUT_INVALID", "候选追加区域和块表布局不一致。");
-    }
     for (std::size_t i = 0; i < sourceInventory.value->size(); ++i) {
         const auto& sourceMember = (*sourceInventory.value)[i];
         const auto& candidateMember = (*candidateInventory.value)[i];
@@ -1247,55 +1276,81 @@ Status MpqArchive::VerifyOpaquePreservingPatch(
             sourceMember.blockIndex != candidateMember.blockIndex) {
             return Status::Failure("Mpq", "OPAQUE_VERIFY_IDENTITY_CHANGED", "候选改变了清单成员身份。");
         }
-        const auto edit = edits.find(*key.value);
-        const auto actual = candidate.ReadFile(sourceMember.name);
+        namedBlockIds.emplace(*key.value, sourceMember.blockIndex);
+    }
+    std::vector<std::uint32_t> editedBlocks;
+    std::set<std::uint32_t> edited;
+    for (const auto& edit : replacements) {
+        const auto canonical = CanonicalMemberName(edit.name);
+        if (!canonical.Succeeded()) return Status{canonical.diagnostics};
+        const auto found = namedBlockIds.find(*canonical.value);
+        if (found == namedBlockIds.end()) {
+            return Status::Failure("Mpq", "OPAQUE_VERIFY_NEW_MEMBER", "候选引入清单外的成员。");
+        }
+        if (!edited.insert(found->second).second) {
+            return Status::Failure("Mpq", "OPAQUE_REPLACEMENT_DUPLICATE", "候选替换成员重复。");
+        }
+        editedBlocks.push_back(found->second);
+    }
+    const auto layout = before.LayOutPatch(*sourceInventory.value, edited);
+    // 末尾那一段依次是挪过来的文件、换掉的文件和块表，中间没有空隙。
+    std::vector<BlockEntry> expected = before.blockTable;
+    std::uint64_t next = layout.start;
+    for (const auto index : layout.moved) {
+        expected[index].filePos = static_cast<std::uint32_t>(next);
+        next += expected[index].compressedSize;
+    }
+    for (std::size_t i = 0; i < replacements.size(); ++i) {
+        const auto& edit = replacements[i];
+        const auto& block = after.blockTable[editedBlocks[i]];
+        if (block.filePos != next || block.fileSize != edit.data.size() ||
+            block.flags != (kFileExists | (edit.compress && !edit.data.empty() ? kFileCompress : 0u))) {
+            return Status::Failure("Mpq", "OPAQUE_VERIFY_EDIT_BLOCK_INVALID", "换掉的文件排的位置或大小与预期不一致。");
+        }
+        expected[editedBlocks[i]] = block;
+        next += block.compressedSize;
+        const auto actual = candidate.ReadFile(edit.name);
         if (!actual.Succeeded()) return Status{actual.diagnostics};
-        if (edit != edits.end()) {
-            if (*actual.value != edit->second->data) {
-                return Status::Failure("Mpq", "OPAQUE_VERIFY_EDIT_MISMATCH", "替换成员回读不一致。");
-            }
-        } else {
-            const auto original = ReadFile(sourceMember.name);
-            if (!original.Succeeded()) return Status{original.diagnostics};
-            if (*actual.value != *original.value) {
-                return Status::Failure("Mpq", "OPAQUE_VERIFY_MEMBER_CHANGED", "未修改成员回读不一致。");
-            }
+        if (*actual.value != edit.data) {
+            return Status::Failure("Mpq", "OPAQUE_VERIFY_EDIT_MISMATCH", "替换成员回读不一致。");
         }
     }
-    for (std::size_t i = 0; i < impl_->blockTable.size(); ++i) {
-        const auto& before = impl_->blockTable[i];
-        const auto& after = candidate.impl_->blockTable[i];
-        if (!editedBlocks.contains(static_cast<std::uint32_t>(i)) &&
-            (before.filePos != after.filePos ||
-            before.compressedSize != after.compressedSize || before.fileSize != after.fileSize ||
-            before.flags != after.flags)) {
-            return Status::Failure("Mpq", "OPAQUE_VERIFY_BLOCK_CHANGED", "未替换的块元数据发生变化。");
-        }
+    if (after.blockTable != expected) {
+        return Status::Failure("Mpq", "OPAQUE_VERIFY_BLOCK_CHANGED", "未替换的块元数据发生变化。");
     }
-    // 源文件尾的强签名块不在候选里，原始字节只核对到归档声明末尾。
-    const std::uint64_t sourceEnd = impl_->archiveBase + impl_->archiveSize;
-    if (candidate.impl_->physicalSize < sourceEnd) {
-        return Status::Failure("Mpq", "OPAQUE_VERIFY_TRUNCATED", "候选截断了原始归档。");
+    if (after.blockTablePos != next ||
+        after.archiveSize != next + static_cast<std::uint64_t>(before.blockTable.size()) * kBlockEntrySize ||
+        after.physicalSize != after.archiveBase + after.archiveSize) {
+        return Status::Failure("Mpq", "OPAQUE_VERIFY_APPEND_LAYOUT_INVALID", "候选追加区域和块表布局不一致。");
     }
-    std::vector<std::byte> sourceChunk;
-    std::vector<std::byte> candidateChunk;
-    for (std::uint64_t offset = 0; offset < sourceEnd;) {
-        const std::size_t length = static_cast<std::size_t>((std::min)(
-            sourceEnd - offset, std::uint64_t{1u << 20}));
-        if (!impl_->ReadAt(offset, length, sourceChunk) ||
-            !candidate.impl_->ReadAt(offset, length, candidateChunk)) {
-            return Status::Failure("Mpq", "OPAQUE_VERIFY_READ_FAILED", "无法复核原始归档字节。");
+    // 逐字节核对一段：来源和候选里的位置可以不同。
+    std::vector<std::byte> sourceChunk, candidateChunk;
+    const auto same = [&](std::uint64_t from, std::uint64_t to, std::uint64_t size, const auto& mayDiffer) {
+        for (std::uint64_t done = 0; done < size;) {
+            const auto length = static_cast<std::size_t>((std::min)(size - done, std::uint64_t{1u << 20}));
+            if (!before.ReadAt(from + done, length, sourceChunk) || !after.ReadAt(to + done, length, candidateChunk))
+                return Status::Failure("Mpq", "OPAQUE_VERIFY_READ_FAILED", "无法复核原始归档字节。");
+            for (std::size_t i = 0; i < length; ++i)
+                if (sourceChunk[i] != candidateChunk[i] && !mayDiffer(from + done + i))
+                    return Status::Failure("Mpq", "OPAQUE_VERIFY_SOURCE_BYTES_CHANGED", "候选修改了不该改的原始字节。");
+            done += length;
         }
-        for (std::size_t i = 0; i < length; ++i) {
-            const auto absolute = offset + i;
-            if ((absolute >= impl_->archiveBase + 8 && absolute < impl_->archiveBase + 12) ||
-                (absolute >= impl_->archiveBase + 0x14 && absolute < impl_->archiveBase + 0x18)) continue;
-            if (sourceChunk[i] != candidateChunk[i]) {
-                return Status::Failure("Mpq", "OPAQUE_VERIFY_SOURCE_BYTES_CHANGED",
-                    "候选修改了原归档中非头字段的原始字节。");
-            }
-        }
-        offset += length;
+        return Status::Ok();
+    };
+    const auto kept = same(0, 0, before.archiveBase + layout.start, [&](std::uint64_t at) {
+        const auto inHeader = at - before.archiveBase; // 归档大小和块表位置
+        return at >= before.archiveBase && ((inHeader >= 8 && inHeader < 12) || (inHeader >= 0x14 && inHeader < 0x18));
+    });
+    if (!kept.Succeeded()) return kept;
+    // 没有换的文件，不管挪没挪、认不认得出名字，原始字节都不变；没有挪、整个在那一段前面的，刚才已经比过。
+    for (std::size_t i = 0; i < before.blockTable.size(); ++i) {
+        const auto& block = before.blockTable[i];
+        if ((block.flags & kFileExists) == 0 || edited.contains(static_cast<std::uint32_t>(i))) continue;
+        if (after.blockTable[i].filePos == block.filePos
+            && static_cast<std::uint64_t>(block.filePos) + block.compressedSize <= layout.start) continue;
+        const auto unchanged = same(before.archiveBase + block.filePos, after.archiveBase + after.blockTable[i].filePos,
+            block.compressedSize, [](std::uint64_t) { return false; });
+        if (!unchanged.Succeeded()) return unchanged;
     }
     return Status::Ok();
 }

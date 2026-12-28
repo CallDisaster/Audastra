@@ -71,7 +71,7 @@ bool ReadMap(const ScriptBaseInputsRequest& request, std::string_view name, Scri
     absent = !replacement && !source;
     if (absent) {
         if (request.archive && request.archive->HasOpaqueMembers() && !request.archive->OpenedDirectoryLacks(name)) {
-            Reject(diagnostics, "SCRIPT_BASE_MAP_UNRESOLVED", std::string(name) + " 可能位于匿名成员，不能据命名清单回退基础库");
+            Reject(diagnostics, "SCRIPT_BASE_MAP_UNRESOLVED", std::string(name) + " 可能就在认不出名字的文件里，不能当成图里没有它，改用游戏自带的那一份");
             return false;
         }
         return true;

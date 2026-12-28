@@ -17,7 +17,7 @@ Status PublishBuildOutput(const std::filesystem::path& candidate, const std::fil
     const auto built=MapArchiveSession::Open(candidate);
     if(!built.Succeeded())return {built.diagnostics};
     if(original.value->HasOpaqueMembers() || built.value->HasOpaqueMembers())
-        return Status::Failure("HLua","HLUA_TARGET_OPAQUE","替换目标含匿名成员，无法确认完整替换；请另存到新路径。");
+        return Status::Failure("HLua","HLUA_TARGET_OPAQUE","要替换的地图里有文件认不出名字，不能整张换掉；请另存到新路径。");
     // 此入口需要重建命名成员集合。引导成员只能走归档原字节透传，不能在这里展开正文。
     for(const auto& member:built.value->Members()) if(Key(member.name).ends_with(".ai"))
         return Status::Failure("HLua","HLUA_TARGET_OPAQUE","候选含引导成员；请另存到新路径以保持原字节透传。");

@@ -377,7 +377,7 @@ void TestOpaqueMemberPreservedByAppendOnlyPatch() {
         "anonymous encrypted file remains readable with original name");
     const auto candidateBytes = ReadBytes(target);
     Require(candidateBytes.size() > originalBytes.size(), "patch appended data and block table");
-    for (std::size_t i = 0; i < originalBytes.size(); ++i) {
+    for (std::size_t i = 0; i < originalBytes.size() - 3 * 16; ++i) { // 最后是三个文件的块表，新的写在它原来的地方
         if ((i >= 8 && i < 12) || (i >= 0x14 && i < 0x18)) continue;
         Require(originalBytes[i] == candidateBytes[i], "all source bytes outside two header fields preserved");
     }
@@ -405,6 +405,137 @@ void TestOpaqueMemberPreservedByAppendOnlyPatch() {
     Require(!std::filesystem::exists(rejected), "failed append-only patch leaves no candidate");
     Require(!MapArchiveSession::Open(CreateOpaqueSource(directory, true)).Succeeded(),
         "aliased hash-to-block identity rejects opaque session");
+    RequireNoTemporary(directory.Path());
+}
+
+// 一块一块摆出来的归档：文件、两张表和来历不明的内容排在哪里，都由测试定。
+struct Placed {
+    std::string name; // "#hash"、"#blocks" 是两张表，其它 "#" 开头的不属于任何文件
+    std::vector<std::byte> data;
+    std::uint32_t flags = Mpq::kFileExists | Mpq::kFileSingleUnit;
+};
+std::filesystem::path PlaceArchive(const std::filesystem::path& path, const std::vector<Placed>& order) {
+    const auto& crypt = Mpq::MpqCrypt::Instance();
+    constexpr std::uint32_t hashCount = 16;
+    std::vector<const Placed*> files;
+    for (const auto& piece : order) if (!piece.name.starts_with('#')) files.push_back(&piece);
+    std::vector<std::byte> bytes(32), hash(hashCount * 16, std::byte{0xFF}), blocks(files.size() * 16);
+    std::size_t hashPos = 0, blockPos = 0;
+    for (const auto& piece : order) {
+        const auto at = bytes.size();
+        if (piece.name == "#hash") { hashPos = at; bytes.resize(at + hash.size()); continue; }
+        if (piece.name == "#blocks") { blockPos = at; bytes.resize(at + blocks.size()); continue; }
+        auto data = piece.data;
+        if (piece.flags & Mpq::kFileEncrypted) {
+            auto key = crypt.HashString(piece.name, Mpq::MpqCrypt::HashType::FileKey);
+            if (piece.flags & Mpq::kFileFixKey) key = (key + static_cast<std::uint32_t>(at)) ^ static_cast<std::uint32_t>(data.size());
+            crypt.EncryptBlock(data.data(), data.size(), key);
+        }
+        bytes.insert(bytes.end(), data.begin(), data.end());
+        if (piece.name.starts_with('#')) continue;
+        const auto index = static_cast<std::uint32_t>(std::ranges::find(files, &piece) - files.begin());
+        const auto size = static_cast<std::uint32_t>(data.size());
+        PutU32(blocks, index * 16, static_cast<std::uint32_t>(at)); PutU32(blocks, index * 16 + 4, size);
+        PutU32(blocks, index * 16 + 8, size); PutU32(blocks, index * 16 + 12, piece.flags);
+        auto bucket = crypt.HashString(piece.name, Mpq::MpqCrypt::HashType::TableOffset) & (hashCount - 1);
+        while (hash[bucket * 16 + 12] != std::byte{0xFF}) bucket = (bucket + 1) & (hashCount - 1);
+        PutU32(hash, bucket * 16, crypt.HashString(piece.name, Mpq::MpqCrypt::HashType::NameA));
+        PutU32(hash, bucket * 16 + 4, crypt.HashString(piece.name, Mpq::MpqCrypt::HashType::NameB));
+        PutU32(hash, bucket * 16 + 8, 0); PutU32(hash, bucket * 16 + 12, index);
+    }
+    crypt.EncryptBlock(hash.data(), hash.size(), crypt.HashString("(hash table)", Mpq::MpqCrypt::HashType::FileKey));
+    crypt.EncryptBlock(blocks.data(), blocks.size(), crypt.HashString("(block table)", Mpq::MpqCrypt::HashType::FileKey));
+    std::ranges::copy(hash, bytes.begin() + hashPos); std::ranges::copy(blocks, bytes.begin() + blockPos);
+    PutU32(bytes, 0, 0x1A51504D); PutU32(bytes, 4, 32); PutU32(bytes, 8, static_cast<std::uint32_t>(bytes.size()));
+    PutU32(bytes, 12, 0x00030000); PutU32(bytes, 16, static_cast<std::uint32_t>(hashPos)); PutU32(bytes, 20, static_cast<std::uint32_t>(blockPos));
+    PutU32(bytes, 24, hashCount); PutU32(bytes, 28, static_cast<std::uint32_t>(files.size()));
+    { std::ofstream file(path, std::ios::binary); file.write(reinterpret_cast<const char*>(bytes.data()), bytes.size()); }
+    return path;
+}
+
+// 有文件认不出名字的图存很多次：换掉的文件照常压缩，每次只重写末尾那一段，不会越存越大。
+void TestRepeatedOpaqueSavesDoNotGrow() {
+    TempDirectory directory;
+    constexpr auto encrypted = Mpq::kFileExists | Mpq::kFileSingleUnit | Mpq::kFileEncrypted;
+    const auto text = [](char letter) { return std::vector<std::byte>(30000, static_cast<std::byte>(letter)); }; // 压得很小
+    const auto secret = Bytes("secret-raw-12345"), odd = Bytes("nobody-knows-what-this-is");
+    // 存一次，返回新文件；内容、清单和认不出名字的文件都核对一遍。
+    int saves = 0;
+    const auto save = [&](const std::filesystem::path& from, const std::vector<MemberReplacement>& edits) {
+        auto session = MapArchiveSession::Open(from);
+        RequireSuccess(session, "open the map");
+        Require(session.value->OpaqueMemberCount() == 1, "one file has no name");
+        const auto to = directory.Path() / ("saved-" + std::to_string(++saves) + ".w3x");
+        RequireSuccess(session.value->SaveCandidate(to, edits), "save the map");
+        auto before = Mpq::MpqArchive::OpenReadOnly(from), after = Mpq::MpqArchive::OpenReadOnly(to);
+        RequireSuccess(before, "open the source"); RequireSuccess(after, "open the saved map");
+        Require(after.value->ReadFile("hidden.bin").value == std::optional(secret), "the file without a name is still there");
+        for (const auto& member : session.value->Members()) {
+            const auto edit = std::ranges::find(edits, member.name, &MemberReplacement::name);
+            Require(after.value->ReadFile(member.name).value == std::optional(edit == edits.end() ? member.data : edit->data), "every file reads back");
+        }
+        return to;
+    };
+    const auto place = [](const std::filesystem::path& path, std::string_view name) {
+        auto archive = Mpq::MpqArchive::OpenReadOnly(path);
+        const std::vector<std::string> names{std::string(name)};
+        const auto found = archive.value->QueryKnownFilesReadOnly(names);
+        Require(found.Succeeded() && found.value->size() == 1, "find the file");
+        return archive.value->BlockTableEntries()[found.value->front().blockIndex].filePos;
+    };
+    const auto startsWith = [](const std::filesystem::path& path, std::vector<std::byte> expected) {
+        auto bytes = ReadBytes(path);
+        for (auto* one : {&bytes, &expected}) { PutU32(*one, 8, 0); PutU32(*one, 0x14, 0); } // 归档大小和块表位置会变
+        return bytes.size() >= expected.size() && std::equal(expected.begin(), expected.end(), bytes.begin());
+    };
+
+    // 平常的排法：文件、哈希表、块表。两个文件轮流改，第二次以后大小就不再变。
+    auto path = PlaceArchive(directory.Path() / "source.w3x", {{"a.txt", text('a')}, {"hidden.bin", secret, encrypted}, {"b.txt", text('b')},
+        {"(listfile)", Bytes("a.txt\r\nb.txt\r\n")}, {"#hash"}, {"#blocks"}});
+    const auto original = ReadBytes(path);
+    std::size_t size = 0;
+    for (int round = 0; round < 6; ++round) {
+        path = save(path, {{round % 2 ? "b.txt" : "a.txt", text(static_cast<char>('c' + round))}});
+        const auto now = ReadBytes(path).size();
+        Require(now < original.size() + 3000, "what is added is compressed"); // 不压缩的话一个就要三万
+        Require(round < 2 || now <= size + 16, "saving again does not make the map larger");
+        size = now;
+        Require(startsWith(path, {original.begin(), original.end() - 4 * 16}), "everything before the tail stays as it was");
+    }
+    Require(ReadBytes(save(path, {{"a.txt", text('x')}, {"b.txt", text('y')}})).size() <= size + 16, "both at once");
+
+    // 末尾夹着来历不明的内容：留在原处，从它后面写；再存一次也不会接着变大。
+    const auto withOdd = PlaceArchive(directory.Path() / "odd.w3x", {{"a.txt", text('a')}, {"hidden.bin", secret, encrypted},
+        {"(listfile)", Bytes("a.txt\r\n")}, {"#hash"}, {"#odd", odd}, {"#blocks"}});
+    const auto oddBytes = ReadBytes(withOdd);
+    const std::vector<std::byte> untilOdd(oddBytes.begin(), oddBytes.end() - 3 * 16);
+    const auto oddOnce = save(withOdd, {{"a.txt", text('c')}}), oddTwice = save(oddOnce, {{"a.txt", text('d')}});
+    Require(startsWith(oddOnce, untilOdd) && startsWith(oddTwice, untilOdd), "unknown bytes stay where they are");
+    Require(ReadBytes(oddTwice).size() <= ReadBytes(oddOnce).size() + 16, "and the map does not grow");
+
+    // 认不出名字的文件、密钥跟着位置走的文件排在末尾：不挪，也不盖掉。
+    const auto last = PlaceArchive(directory.Path() / "last.w3x", {{"a.txt", text('a')}, {"(listfile)", Bytes("a.txt\r\nb.txt\r\nc.txt\r\n")},
+        {"#hash"}, {"#blocks"}, {"c.txt", text('c')}, {"b.txt", Bytes("key-by-position!"), encrypted | Mpq::kFileFixKey}, {"hidden.bin", secret, encrypted}});
+    const auto lastOnce = save(last, {{"a.txt", text('d')}}), lastTwice = save(lastOnce, {{"a.txt", text('e')}});
+    for (const auto* name : {"b.txt", "c.txt", "hidden.bin"})
+        Require(place(last, name) == place(lastOnce, name) && place(last, name) == place(lastTwice, name), "nothing before them moves");
+    Require(ReadBytes(lastTwice).size() <= ReadBytes(lastOnce).size() + 16, "only what comes after them is written again");
+    const auto keyed = PlaceArchive(directory.Path() / "keyed.w3x", {{"a.txt", text('a')}, {"hidden.bin", secret, encrypted},
+        {"(listfile)", Bytes("a.txt\r\nb.txt\r\nc.txt\r\n")}, {"#hash"}, {"b.txt", Bytes("key-by-position!"), encrypted | Mpq::kFileFixKey},
+        {"c.txt", text('c')}, {"#blocks"}});
+    const auto keyedOnce = save(keyed, {{"a.txt", text('d')}});
+    Require(place(keyed, "b.txt") == place(keyedOnce, "b.txt") && place(keyed, "c.txt") == place(keyedOnce, "c.txt"), "the ones that may move start right after it");
+    const auto keyedTwice = save(keyedOnce, {{"c.txt", text('e')}});
+    Require(place(keyed, "b.txt") == place(keyedTwice, "b.txt") && ReadBytes(keyedTwice).size() < ReadBytes(keyed).size() - 25000,
+        "its key belongs to its place; the space of the replaced one is used again");
+    // 换掉的正好排在它前面：空出来的地方就空着，不能把它往前拉。
+    const auto behind = PlaceArchive(directory.Path() / "behind.w3x", {{"a.txt", text('a')}, {"hidden.bin", secret, encrypted},
+        {"(listfile)", Bytes("a.txt\r\nb.txt\r\nc.txt\r\n")}, {"#hash"}, {"c.txt", text('c')},
+        {"b.txt", Bytes("key-by-position!"), encrypted | Mpq::kFileFixKey}, {"#blocks"}});
+    const auto behindOnce = save(behind, {{"c.txt", text('d')}}), behindTwice = save(behindOnce, {{"c.txt", text('e')}});
+    Require(place(behind, "b.txt") == place(behindOnce, "b.txt") && place(behind, "b.txt") == place(behindTwice, "b.txt"),
+        "a freed place in front does not pull it along");
+    Require(ReadBytes(behindTwice).size() <= ReadBytes(behindOnce).size() + 16, "and the map does not grow either");
     RequireNoTemporary(directory.Path());
 }
 
@@ -1603,7 +1734,7 @@ void TestStrongSignatureIsDroppedOnSave() {
     RequireNoTrailer(source, "in place");
     RequireNoSavingTemporary(directory.Path());
 
-    // 匿名成员的追加保存：只复制到归档末尾，签名不写回；签名前的源字节除两个头字段外不变。
+    // 有文件认不出名字的图：签名不写回；只重写末尾的块表，它前面的字节除两个头字段外不变。
     const auto opaque = CreateOpaqueSource(directory);
     const auto opaqueBytes = ReadBytes(opaque);
     AppendTrailer(opaque, "NGIS", 256);
@@ -1615,9 +1746,9 @@ void TestStrongSignatureIsDroppedOnSave() {
     RequireSuccess(opaqueSession.value->SaveCandidate(opaqueTarget, opaqueEdits), "append save of a signed opaque source");
     RequireNoTrailer(opaqueTarget, "append save");
     const auto opaqueCandidate = ReadBytes(opaqueTarget);
-    for (std::size_t i = 0; i < opaqueBytes.size(); ++i) {
+    for (std::size_t i = 0; i < opaqueBytes.size() - 3 * 16; ++i) {
         if ((i >= 8 && i < 12) || (i >= 0x14 && i < 0x18)) continue;
-        Require(opaqueBytes[i] == opaqueCandidate[i], "source bytes before the signature preserved");
+        Require(opaqueBytes[i] == opaqueCandidate[i], "source bytes before the block table preserved");
     }
     auto opaqueArchive = Mpq::MpqArchive::OpenReadOnly(opaqueTarget);
     RequireSuccess(opaqueArchive, "reopen signed opaque candidate");
@@ -1651,6 +1782,7 @@ int main() {
         TestIncompleteListAndTrailingData();
         TestStrongSignatureIsDroppedOnSave();
         TestOpaqueMemberPreservedByAppendOnlyPatch();
+        TestRepeatedOpaqueSavesDoNotGrow();
         TestUnusableListedNamesAreKeptAsTheyAre();
         TestExactMemberCaptureDistinguishesOpaqueMissingAndEmpty();
         TestExactCaptureLeaseIsOwnedAndKeepsRealReadback();

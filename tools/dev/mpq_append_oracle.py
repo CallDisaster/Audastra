@@ -1,6 +1,9 @@
-"""独立 classic MPQ v0 append 证明；只解索引，成员只比较原始 slice。
+"""独立 classic MPQ v0 证明：有文件认不出名字的图，存图只改了该改的。
 
-不调用产品 MPQ/verify/CLI，不解密、解压或导出任何成员正文。
+候选可以把新内容接在最后，也可以从末尾重写一段（上次接上去的文件、换掉的文件和块表）。
+重写的那一段里原来有来历不明的字节、认不出名字的文件，或者密钥跟着位置走的文件，都算没通过。
+没有改的成员只比较原始 slice；改过的成员按扇区解压后与冻结见证比较。
+不调用产品 MPQ/verify/CLI，不解密、不导出任何成员正文。
 只读输入；显式 receipt 不覆盖既有文件；不证明编译/native-save/游戏运行。
 """
 from __future__ import annotations
@@ -14,6 +17,7 @@ import re
 import stat
 import struct
 import sys
+import zlib
 
 sys.dont_write_bytecode = True
 
@@ -407,22 +411,62 @@ def preflight_intent(path, intent):
         archive.close()
 
 
-def _compare_source_region(source, candidate):
+def _compare_source_region(source, candidate, limit):
     windows = [(source.base + 8, source.base + 12), (source.base + 20, source.base + 24)]
     cursor, compared, ranges = 0, 0, []
-    for start, end in [*windows, (source.physical_size, source.physical_size)]:
+    for start, end in [*windows, (limit, limit)]:
         ranges.append({"offset": cursor, "bytes": start - cursor})
         while cursor < start:
             amount = min(CHUNK, start - cursor)
             before, after = source.read(cursor, amount), candidate.read(cursor, amount)
             if before != after:
                 first = next(index for index, pair in enumerate(zip(before, after)) if pair[0] != pair[1])
-                raise OracleError("SOURCE_REGION_CHANGED", "原完整物理区域出现非头窗口变化", physical_offset=cursor + first)
+                raise OracleError("SOURCE_REGION_CHANGED", "重写的那一段前面出现非头窗口变化", physical_offset=cursor + first)
             cursor += amount
             compared += amount
         cursor = end
     return {"bytes_compared": compared, "equal_ranges": ranges,
         "excluded_header_windows": [{"offset": start, "bytes": end - start} for start, end in windows]}
+
+
+def _stored_bytes(archive, index):
+    """改过的成员：原样存的直接读；压缩的按扇区表逐个还原，每个扇区要么是原文，要么是 0x02 加 zlib。"""
+    offset, compressed, size, flags = archive.blocks[index]
+    raw = archive.read(archive.base + offset, compressed)
+    if not flags & COMPRESS:
+        return raw
+    sector = 512 << archive.header["sector_shift"]
+    count = (size + sector - 1) // sector
+    check(compressed >= 4 * (count + 1), "REPLACEMENT_SECTORS", "扇区偏移表越界", block_index=index)
+    table = struct.unpack_from("<%dI" % (count + 1), raw)
+    check(table[0] == 4 * (count + 1) and table[-1] == compressed, "REPLACEMENT_SECTORS", "扇区没有占满整个成员", block_index=index)
+    output = bytearray()
+    for start, end in zip(table, table[1:]):
+        expected = min(sector, size - len(output))
+        check(0 < end - start <= expected, "REPLACEMENT_SECTORS", "扇区顺序或长度不对", block_index=index)
+        data = raw[start:end]
+        if len(data) < expected:
+            reader = zlib.decompressobj()
+            try:
+                check(data[0] == 2, "REPLACEMENT_SECTORS", "扇区只能是 zlib 压缩", block_index=index)
+                data = reader.decompress(data[1:], expected + 1)
+            except zlib.error as error:
+                raise OracleError("REPLACEMENT_SECTORS", "扇区解不开", block_index=index) from error
+            check(len(data) == expected and reader.eof and not reader.unused_data, "REPLACEMENT_SECTORS", "扇区长度不对", block_index=index)
+        output += data
+    return bytes(output)
+
+
+def _check_tail(source, changed, start):
+    """从 start 重写时，原来从那里到末尾只能是块表、换掉的和挪走的成员，不能夹着别的字节。"""
+    check(start <= source.archive_size, "APPEND_LAYOUT", "重写的那一段没有接着原来的内容", expected_offset=source.archive_size)
+    freed = [(source.block_pos, source.block_pos + source.block_size)]
+    freed += [(source.blocks[index][0], source.blocks[index][0] + source.blocks[index][1]) for index in changed & source.existing]
+    cursor = start
+    for begin, end in sorted(freed):
+        if end > cursor and begin <= cursor:
+            cursor = end
+    check(cursor == source.archive_size, "UNKNOWN_BYTES_DROPPED", "重写时盖掉了不该动的字节", offset=cursor)
 
 
 def prove_append(source_path, candidate_path, plan):
@@ -445,8 +489,7 @@ def prove_append(source_path, candidate_path, plan):
     try:
         source = _Archive(source_path, source_sha, names)
         candidate = _Archive(candidate_path, candidate_sha, names)
-        check(candidate.physical_size > source.physical_size and source.base == candidate.base,
-              "APPEND_IDENTITY", "候选必须保留 base 且实际追加")
+        check(source.base == candidate.base, "APPEND_IDENTITY", "候选必须保留 base")
         check(source.hash_count == candidate.hash_count and source.block_count == candidate.block_count,
               "INDEX_COUNT_CHANGED", "索引 count 改变")
         header_before, header_after = bytearray(source.header_bytes), bytearray(candidate.header_bytes)
@@ -463,9 +506,16 @@ def prove_append(source_path, candidate_path, plan):
         bindings = {source.lookup(name): (name, row) for name, row in payloads.items()}
         changed = {index for index, (before, after) in enumerate(zip(source.blocks, candidate.blocks)) if before != after}
         required = {index for index, (_, row) in bindings.items() if row["required"]}
-        unauthorized = changed - set(bindings)
-        check(not unauthorized and required <= changed, "REPLACEMENT_SET", "存在未授权重写或遗漏必需 replacement",
-              unauthorized_blocks=sorted(unauthorized), missing_required_blocks=sorted(required - changed))
+        start = min([candidate.block_pos, *(candidate.blocks[index][0] for index in changed & candidate.existing)])
+        # 只换了位置：大小、标志和原始字节都没变，原来就在重写的那一段里，而且认得出名字、密钥不跟着位置走。
+        moved = {index for index in (changed & source.existing) - source.anonymous
+            if source.blocks[index][1:] == candidate.blocks[index][1:] and source.blocks[index][0] >= start
+            and not source.blocks[index][3] & FIX_KEY
+            and source.sha_range(source.base + source.blocks[index][0], source.blocks[index][1])
+                == candidate.sha_range(candidate.base + candidate.blocks[index][0], candidate.blocks[index][1])}
+        unauthorized, rewritten = changed - set(bindings) - moved, changed - moved
+        check(not unauthorized and required <= rewritten, "REPLACEMENT_SET", "存在未授权重写或遗漏必需 replacement",
+              unauthorized_blocks=sorted(unauthorized), missing_required_blocks=sorted(required - rewritten))
         replacements, protected = [], []
         for index in sorted(source.existing - changed):
             offset, compressed, size, flags = source.blocks[index]
@@ -477,39 +527,44 @@ def prove_append(source_path, candidate_path, plan):
                 "block_entry": [offset, compressed, size, flags], "anonymous": index in source.anonymous,
                 "physical_offset": source.base + offset, "raw_bytes": compressed,
                 "source_raw_sha256": before_sha, "candidate_raw_sha256": after_sha})
-        for index in sorted(changed):
+        for index in sorted(rewritten):
             name, row = bindings[index]
             offset, compressed, size, flags = candidate.blocks[index]
             if not row["required"]:
                 check(source.blocks[index][2] == row["bytes"], "PLAN_SOURCE_SIZE", "source-equal 物编原 fileSize 不匹配", block_index=index)
-            check(flags == EXISTS | SINGLE and compressed == size == row["bytes"],
-                  "REPLACEMENT_FLAGS_SIZE", "新 replacement 必须为完整未压缩/未加密 single-unit", block_index=index)
-            check(offset >= source.archive_size, "REPLACEMENT_NOT_APPENDED", "新 replacement 复用了原区域", block_index=index)
-            actual_sha = candidate.sha_range(candidate.base + offset, compressed)
-            check(actual_sha == row["sha256"], "REPLACEMENT_PAYLOAD", "完整 appended payload SHA 未匹配冻结见证", block_index=index)
+            check(size == row["bytes"] and (flags in (EXISTS, EXISTS | SINGLE) and compressed == size
+                  or flags == EXISTS | COMPRESS and size), "REPLACEMENT_FLAGS_SIZE",
+                  "新 replacement 必须完整、不加密；原样存或按扇区压缩", block_index=index)
+            check(offset >= source.hash_pos + source.hash_size, "REPLACEMENT_NOT_APPENDED", "新 replacement 复用了原区域", block_index=index)
+            actual_sha = hashlib.sha256(_stored_bytes(candidate, index)).hexdigest()
+            check(actual_sha == row["sha256"], "REPLACEMENT_PAYLOAD", "完整 payload SHA 未匹配冻结见证", block_index=index)
             replacements.append({"name": name, "block_index": index, "file_pos": offset, "physical_offset": candidate.base + offset,
-                "bytes": compressed, "sha256": actual_sha, "origin": row["origin"], "required": row["required"]})
+                "bytes": size, "stored_bytes": compressed, "sha256": actual_sha, "origin": row["origin"], "required": row["required"]})
         replacements.sort(key=lambda row: (row["file_pos"], row["block_index"]))
-        check(sum(row["bytes"] for row in replacements) <= MAX_APPEND, "APPEND_BUDGET", "实际追加 payload 超预算")
-        cursor = source.archive_size
-        for row in replacements:
-            check(row["file_pos"] == cursor, "APPEND_LAYOUT", "追加 replacement 不连续或重叠", block_index=row["block_index"], expected_offset=cursor)
-            cursor += row["bytes"]
+        check(sum(row["stored_bytes"] for row in replacements) <= MAX_APPEND, "APPEND_BUDGET", "实际追加 payload 超预算")
+        _check_tail(source, changed, start)
+        cursor = start
+        for offset, end, index in sorted((candidate.blocks[index][0], sum(candidate.blocks[index][:2]), index) for index in changed):
+            check(offset == cursor, "APPEND_LAYOUT", "重写的那一段不连续或重叠", block_index=index, expected_offset=cursor)
+            cursor = end
             check(cursor <= U32, "APPEND_OVERFLOW", "追加超过 classic U32 范围")
         check(candidate.block_pos == cursor and cursor + candidate.block_size <= U32
               and candidate.archive_size == cursor + candidate.block_size,
               "NEW_BLOCK_TABLE_EOF", "最后 replacement/新块表/声明EOF未精确连接")
-        region = _compare_source_region(source, candidate)
+        region = _compare_source_region(source, candidate, source.base + start)
         source.unchanged()
         candidate.unchanged()
         return {"schema": "mpq-append-proof/v1", "passed": True, "oracle_file_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "intent_sha256": plan["intent_sha256"], "bound_plan_sha256": canonical_digest(plan),
             "source": source.summary(), "candidate": candidate.summary(), "original_region": region,
             "protected_blocks": protected, "unmodified_block_metadata_exact": True,
+            "rewritten_from": start, "moved_blocks": [{"block_index": index, "from": source.blocks[index][0], "to": candidate.blocks[index][0],
+                "raw_bytes": source.blocks[index][1]} for index in sorted(moved)],
             "unchanged_nonexistent_block_count": len(source.blocks) - len(source.existing),
             "actual_replacements": replacements, "allowed_physical_names": sorted(payloads),
             "business_change_names": sorted([DOO, script]), "new_block_table_eof_exact": True,
-            "index_metadata_decrypted": True, "member_decrypted": False, "member_decompressed": False,
+            "index_metadata_decrypted": True, "member_decrypted": False,
+            "member_decompressed": any(candidate.blocks[index][3] & COMPRESS for index in rewritten),
             "tiara_content_parsed": False, "inputs_unchanged": True,
             "source_equal_witness_boundary": "source decoded size/SHA supplied by product read chain; original members not decoded by oracle",
             "jass_witness_boundary": "product compiled/candidate identity bound to appended bytes; script semantics not independently verified",

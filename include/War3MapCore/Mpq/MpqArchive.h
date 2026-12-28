@@ -171,7 +171,7 @@ public:
     // 调用方用 IsMpqMetadataMemberName 识别它们，并自行决定丢弃或拒绝。
     [[nodiscard]] Result<std::vector<MpqStrictFileInfo>> ListFilesStrict() const;
 
-    // 仅用于保留原始 MPQ 字节的受限追加保存：验证清单中每个名字唯一指向一个
+    // 仅用于有文件认不出名字时的保存：验证清单中每个名字唯一指向一个
     // 活跃 block，同时允许其余 block 保持匿名。此结果不代表匿名内容可解码。
     [[nodiscard]] Result<std::vector<MpqStrictFileInfo>> ListFilesPreservingOpaque() const;
 
@@ -180,17 +180,18 @@ public:
     [[nodiscard]] Result<std::vector<MpqStrictFileInfo>> QueryKnownFilesReadOnly(
         std::span<const std::string> names) const;
 
-    // 将源归档逐字节复制到独占打开的候选句柄，仅追加替换已列出的现有成员。
-    // 原数据区、哈希表及匿名 block 不移动；不能新增成员或改变清单。
-    // allowFullyNamed 显式选择同样的原字节保留路径处理完整命名归档，不解码未改成员。
+    // 只换掉清单里已有的几个文件，写到独占打开的候选句柄；不能新增文件或改变清单。
+    // 认不出名字的文件、哈希表和它们前面的内容一个字节不动，只重写末尾那一段：以前存图接在后面的文件、
+    // 这次换掉的文件和块表。换掉的文件照常压缩，所以同一张图存多少次都不会越存越大。
+    // allowFullyNamed 显式选择用同样的办法处理每个文件都有名字的归档，不解码没有改的文件。
     [[nodiscard]] Status WriteOpaquePreservingPatchToHandle(
         void* outputHandle, std::span<const MpqBuildFile> replacements, bool allowFullyNamed = false) const;
-    // 共用追加写出器的纯输入准备校验；不复制/发布归档，不证明写权限或回读结果。
+    // 上面那种写法的纯输入准备校验；不复制/发布归档，不证明写权限或回读结果。
     [[nodiscard]] Status ValidateOpaquePreservingPatchInputs(
         std::span<const MpqBuildFile> replacements) const;
 
-    // 与源对象比较候选：原归档字节仅允许两个头字段改变，未替换的 block 元数据
-    // 以及所有哈希项必须相同，所有已知成员须可正确回读。
+    // 与源对象比较候选：重写的那一段前面只允许两个头字段改变；没有换的文件（包括认不出名字的）原始字节、
+    // 大小和标志不变，所有哈希项相同；换掉的文件须能正确回读。
     [[nodiscard]] Status VerifyOpaquePreservingPatch(
         const MpqArchive& candidate, std::span<const MpqBuildFile> replacements) const;
 

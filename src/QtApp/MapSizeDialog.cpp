@@ -229,8 +229,8 @@ void MapSizeDialog::Populate(const Services::MapSizeReport& report) {
         .arg(report.examinedMetadataRows);
     if (report.effectiveUnknown) notices << tr("当前编辑态大小未知，保留原始快照统计，不用旧大小代替。" );
     if (report.inputTruncated || report.outputTruncated) notices << tr("元数据或输出预算已截断范围。" );
-    if (report.opaqueMemberCountUnknown) notices << tr("匿名成员数量未知。" );
-    else if (report.opaqueMemberCount) notices << tr("另有 %1 个匿名成员，未计已知字节。" ).arg(report.opaqueMemberCount);
+    if (report.opaqueMemberCountUnknown) notices << tr("不知道还有多少个文件认不出名字。" );
+    else if (report.opaqueMemberCount) notices << tr("另有 %1 个文件认不出名字，大小没有算进来。" ).arg(report.opaqueMemberCount);
     for (const auto& diagnostic : report.diagnostics) notices << Text(diagnostic.message);
     status_->setText(notices.join(QLatin1Char('\n')));
 }

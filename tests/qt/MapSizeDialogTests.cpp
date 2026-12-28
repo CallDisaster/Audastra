@@ -209,7 +209,7 @@ void MapSizeDialogTests::UnknownDirectoryAndKnownZeroAreDistinct() {
     QCOMPARE(Totals(&dialog)->item(5, 4)->text(), QString("0")); QCOMPARE(Top(&dialog)->rowCount(), 1);
     QCOMPARE(Top(&dialog)->item(0, 2)->text(), QString("0 B"));
     fixture.context.opaqueMemberCount = 2; dialog.ContextChanged(); Refresh(&dialog);
-    QVERIFY(MapSizeStatusLabel(&dialog)->text().contains(QStringLiteral("2 个匿名成员")));
+    QVERIFY(MapSizeStatusLabel(&dialog)->text().contains(QStringLiteral("2 个文件认不出名字")));
     QVERIFY(MapSizeStatusLabel(&dialog)->text().contains(QStringLiteral("不能称为全图最大成员")));
 }
 

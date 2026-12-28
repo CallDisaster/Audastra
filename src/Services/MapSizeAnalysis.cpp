@@ -122,7 +122,7 @@ public:
         current_ = baseline_;
         report_.effectiveUnknown = !context_.overlayComplete || overlayTruncated_ || invalidOverlaySource_;
         if (!context_.membersComplete || membersTruncated_) Warn("MAP_SIZE_SOURCE_PARTIAL", "仅统计已捕获的命名成员窗口；目录跳过或清单截断未计为全图。");
-        if (context_.opaqueMemberCount || context_.opaqueMemberCountUnknown) Warn("MAP_SIZE_OPAQUE_MEMBERS", "归档含匿名或未确认数量的成员，其逻辑大小未知，命名成员小计不是完整归档大小。");
+        if (context_.opaqueMemberCount || context_.opaqueMemberCountUnknown) Warn("MAP_SIZE_OPAQUE_MEMBERS", "有文件认不出名字，它们的大小没有算进来，合计不是整张图的大小。");
         if (report_.effectiveUnknown) {
             Warn("MAP_SIZE_OVERLAY_UNKNOWN", "资源编辑态未完整可信地应用，当前大小未知；原始快照统计仍保留。");
             report_.effective.knownLogicalSubtotal.reset(); report_.effective.reportedUnverifiedSubtotal.reset();

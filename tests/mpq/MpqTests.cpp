@@ -2273,7 +2273,7 @@ void TestExplicitNamedAppendPreservesOriginalBytes() {
     const auto after = ReadAll(target);
     Require(after.size() > before.size(), "append retains source data area");
     const auto prefix = archive.value->ArchivePrefixSize();
-    for (std::size_t i = 0; i < before.size(); ++i) {
+    for (std::size_t i = 0; i < before.size() - 3 * 16; ++i) { // 三个文件的块表在最后，新的写在它原来的地方
         if ((i >= prefix + 8 && i < prefix + 12) || (i >= prefix + 0x14 && i < prefix + 0x18)) continue;
         Require(before[i] == after[i], "unmodified original bytes remain at their exact offsets");
     }
@@ -2321,7 +2321,7 @@ void TestStrongSignatureTrailer() {
             std::string("strict inventory still rejects ") + rejected.why);
     }
 
-    // 追加保存：只复制到归档声明末尾，追加块紧接归档，候选不带签名块；签名前的原始字节逐字节不变。
+    // 追加保存：最多复制到归档声明末尾，候选不带签名块；重写的那一段前面的原始字节逐字节不变。
     const auto target = temp.Path() / "signed-patched.mpq";
     const auto output = CreateFileW(target.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
         CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -2338,7 +2338,7 @@ void TestStrongSignatureTrailer() {
         "append verification compares the source up to the declared archive end");
     const auto after = ReadAll(target);
     const auto prefix = signedArchive.value->ArchivePrefixSize();
-    for (std::size_t i = 0; i < archiveBytes.size(); ++i) {
+    for (std::size_t i = 0; i < archiveBytes.size() - 3 * 16; ++i) {
         if ((i >= prefix + 8 && i < prefix + 12) || (i >= prefix + 0x14 && i < prefix + 0x18)) continue;
         Require(after[i] == archiveBytes[i], "original archive bytes remain at their exact offsets");
     }

@@ -1183,7 +1183,7 @@ Result<MapArchiveSession> MapArchiveSession::WithLeadingHeader(std::span<const s
         return Result<MapArchiveSession>::Failure("MapArchiveSession", "ARCHIVE_HEADER_SIZE", "外头大小不受支持，源归档保持不变。");
     const bool changed = header.size() != prefix_.size() || !std::equal(header.begin(), header.end(), prefix_.begin());
     if (changed && opaqueMembers_)
-        return Result<MapArchiveSession>::Failure("MapArchiveSession", "OPAQUE_HEADER_EDIT_UNSUPPORTED", "归档含有未命名成员，当前无损追加保存不能更改外头；请先提供完整成员清单。");
+        return Result<MapArchiveSession>::Failure("MapArchiveSession", "OPAQUE_HEADER_EDIT_UNSUPPORTED", "这张图里有文件认不出名字，改不了地图文件开头的那一段。");
     try {
         auto result = *this;
         result.prefix_.assign(header.begin(), header.end());

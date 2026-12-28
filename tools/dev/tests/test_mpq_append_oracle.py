@@ -18,6 +18,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import zlib
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -107,6 +108,35 @@ def reference_hash(name, kind):
 
 def index_cipher(entries, format_string, key):
     return reference_encrypt(b"".join(struct.pack(format_string, *entry) for entry in entries), key)
+
+
+def packed(data, sector=4096):
+    """按扇区压缩的成员：偏移表，然后每个扇区是 0x02 加 zlib，压不小的存原文。"""
+    parts = []
+    for start in range(0, len(data), sector):
+        raw = data[start:start + sector]
+        small = b"\x02" + zlib.compress(raw)
+        parts.append(small if len(small) < len(raw) else raw)
+    table = [4 * (len(parts) + 1)]
+    for part in parts:
+        table.append(table[-1] + len(part))
+    return struct.pack("<%dI" % len(table), *table) + b"".join(parts)
+
+
+def rewritten(source, base, blocks, start, moved, edits):
+    """从 start 重写到末尾：挪过去的成员、换掉的成员、块表。"""
+    blocks, tail = list(blocks), bytearray()
+    for index in moved:
+        offset, size = blocks[index][:2]
+        blocks[index] = (start + len(tail), *blocks[index][1:])
+        tail += source[base + offset:base + offset + size]
+    for index, stored, size in edits:
+        blocks[index] = (start + len(tail), len(stored), size, 0x80000200)
+        tail += stored
+    result = bytearray(source[:base + start])
+    struct.pack_into("<I", result, base + 8, start + len(tail) + 16 * len(blocks))
+    struct.pack_into("<I", result, base + 20, start + len(tail))
+    return bytes(result + tail) + index_cipher(blocks, "<IIII", 0xEC83B3A3)
 
 
 def header(archive_size, block_pos, block_count=4, hash_count=8, version=0, shift=3, size=32, hash_pos=65):
@@ -261,6 +291,70 @@ class AppendOracleTests(unittest.TestCase):
         result = self.proof(fixture, source, candidate, plan)
         self.assertEqual(result["original_region"]["bytes_compared"], len(source) - 8)
         self.assertEqual([row["name"] for row in result["actual_replacements"]], ["WAR3MAP.J", "WAR3MAP.DOO"])
+
+    def test_rewritten_tail_with_compressed_members(self):
+        fixture, script = Fixture(), b"J-long! " * 1100
+        source = fixture.source()
+        edits = [(0, packed(DOO_NEW), len(DOO_NEW)), (1, packed(script), len(script))]
+        candidate = rewritten(source, fixture.base, SOURCE_BLOCKS, 193, [], edits)
+        plan = fixture.plan(source, candidate)
+        plan["jass_witness"].update(bytes=len(script), sha256=sha(script))
+        result = self.proof(fixture, source, candidate, plan)
+        self.assertLess(len(candidate), len(source) + 200)
+        self.assertTrue(result["member_decompressed"])
+        self.assertEqual((result["rewritten_from"], result["moved_blocks"]), (193, []))
+        self.assertEqual(result["original_region"]["bytes_compared"], fixture.base + 193 - 8)
+        self.assertEqual({row["block_index"] for row in result["protected_blocks"]}, {2, 3})
+        # 扇区表和扇区内容都要对得上。
+        stored = edits[1][1]
+        for broken in (stored[:4] + struct.pack("<I", 1) + stored[8:], stored[:-1] + b"\0", stored[:16] + b"\x08" + stored[17:]):
+            with self.subTest(broken=broken[:20]):
+                candidate = rewritten(source, fixture.base, SOURCE_BLOCKS, 193, [], [edits[0], (1, broken, len(script))])
+                plan = fixture.plan(source, candidate)
+                plan["jass_witness"].update(bytes=len(script), sha256=sha(script))
+                self.rejected("REPLACEMENT_SECTORS", fixture, source, candidate, plan)
+
+    def test_saving_again_reuses_the_tail_but_not_unknown_bytes(self):
+        # 上一次接上去的三个成员和块表占着 257 到 339；193 到 257 是再上一次的块表，没有谁说明它是什么。
+        fixture = Fixture()
+        source = fixture.candidate(fixture.source())
+        script, places = b"J-more!", b"DOO-more"
+        def attempt(start, moved, blocks=CANDIDATE_BLOCKS):
+            candidate = rewritten(source, fixture.base, blocks, start, moved, [(0, packed(places), 8), (1, packed(script), 7)])
+            plan = fixture.plan(source, candidate, optional=False)
+            plan["intent"]["source_doo"] = {"bytes": 8, "sha256": sha(DOO_NEW)}
+            plan["intent"]["expected_doo"] = {"bytes": 8, "sha256": sha(places)}
+            plan["jass_witness"].update(bytes=7, sha256=sha(script))
+            plan["intent_sha256"] = independent_json_sha(plan["intent"])
+            return candidate, plan
+        candidate, plan = attempt(257, [2])
+        result = self.proof(fixture, source, candidate, plan)
+        self.assertEqual(result["rewritten_from"], 257)
+        self.assertEqual(result["moved_blocks"], [{"block_index": 2, "from": 271, "to": 257, "raw_bytes": 4}])
+        self.assertEqual({row["name"] for row in result["actual_replacements"]}, {"WAR3MAP.DOO", "WAR3MAP.J"})
+        candidate, plan = attempt(193, [2])
+        self.rejected("UNKNOWN_BYTES_DROPPED", fixture, source, candidate, plan)
+        # 认不出名字的不能挪；换了位置的成员字节变了也不行。
+        candidate, plan = attempt(257, [2, 3])
+        self.assertEqual(self.rejected("REPLACEMENT_SET", fixture, source, candidate, plan).location["unauthorized_blocks"], [3])
+        candidate, plan = attempt(257, [2])
+        candidate = bytearray(candidate)
+        candidate[fixture.base + 257] ^= 1
+        plan["candidate_sha256"] = plan["jass_witness"]["candidate_sha256"] = sha(candidate)
+        self.assertEqual(self.rejected("REPLACEMENT_SET", fixture, source, bytes(candidate), plan).location["unauthorized_blocks"], [2])
+
+    def test_member_keyed_by_its_place_is_not_moved(self):
+        fixture = Fixture()
+        first, blocks = fixture.source(), list(CANDIDATE_BLOCKS)
+        blocks[2] = (271, 4, 4, 0x81030000)
+        source = fixture.candidate(first, blocks)
+        candidate = rewritten(source, fixture.base, blocks, 257, [2], [(0, packed(b"DOO-more"), 8), (1, packed(b"J-more!"), 7)])
+        plan = fixture.plan(source, candidate, optional=False)
+        plan["intent"]["source_doo"] = {"bytes": 8, "sha256": sha(DOO_NEW)}
+        plan["intent"]["expected_doo"] = {"bytes": 8, "sha256": sha(b"DOO-more")}
+        plan["jass_witness"].update(bytes=7, sha256=sha(b"J-more!"))
+        plan["intent_sha256"] = independent_json_sha(plan["intent"])
+        self.assertEqual(self.rejected("REPLACEMENT_SET", fixture, source, candidate, plan).location["unauthorized_blocks"], [2])
 
     def test_preflight_and_inspect_do_not_modify_inputs(self):
         fixture = Fixture()
@@ -591,8 +685,8 @@ class AppendOracleTests(unittest.TestCase):
     def test_external_source_change_during_proof_is_detected(self):
         fixture, source = Fixture(), Fixture().source()
         compare = oracle._compare_source_region
-        def changed_after_compare(open_source, open_candidate):
-            result = compare(open_source, open_candidate)
+        def changed_after_compare(*arguments):
+            result = compare(*arguments)
             altered = bytearray(source)
             altered[4] ^= 1
             self.source_path.write_bytes(altered)
@@ -622,12 +716,14 @@ class AppendOracleTests(unittest.TestCase):
         tree = ast.parse(Path(oracle.__file__).read_text(encoding="utf-8"))
         imported = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
         imported |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
-        self.assertFalse(imported & {"subprocess", "ctypes", "zlib", "bz2", "lzma", "stormlib"})
+        self.assertFalse(imported & {"subprocess", "ctypes", "bz2", "lzma", "stormlib"})
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
                 for function in ([node] if isinstance(node, ast.FunctionDef) else node.body):
                     if not isinstance(function, ast.FunctionDef):
                         continue
+                    if any(isinstance(name, ast.Name) and name.id == "zlib" for name in ast.walk(function)):
+                        self.assertEqual(function.name, "_stored_bytes")  # 只解改过的成员
                     decrypt_calls = [call for call in ast.walk(function) if isinstance(call, ast.Call)
                         and isinstance(call.func, ast.Name) and call.func.id == "_decrypt_index"]
                     if decrypt_calls:

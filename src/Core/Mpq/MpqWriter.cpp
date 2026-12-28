@@ -201,6 +201,39 @@ Status ValidateListfileSize(std::span<const MpqBuildFile> files) {
 
 } // namespace
 
+Result<StoredMember> StoreMember(std::span<const std::byte> data, bool compress,
+    std::uint32_t sectorSize, const ProjectSaveControl* control) {
+    const auto cancelled = [] { return Result<StoredMember>{std::nullopt, ProjectSaveCancelledStatus().diagnostics}; };
+    StoredMember stored;
+    stored.flags = kFileExists;
+    if (data.empty()) return Result<StoredMember>::Success(std::move(stored));
+    if (!compress) {
+        // 未压缩：直接存原始数据。
+        stored.bytes.resize(data.size());
+        if (!CopyProjectSaveBytes(stored.bytes, data, control)) return cancelled();
+        return Result<StoredMember>::Success(std::move(stored));
+    }
+    // 压缩：扇区偏移表 + 各扇区。
+    stored.flags |= kFileCompress;
+    const std::size_t sectorCount = (data.size() + sectorSize - 1) / sectorSize;
+    std::vector<std::uint32_t> offsets(sectorCount + 1);
+    stored.bytes.resize(offsets.size() * 4);
+    offsets[0] = static_cast<std::uint32_t>(stored.bytes.size());
+    for (std::size_t s = 0; s < sectorCount; ++s) {
+        const std::size_t start = s * sectorSize;
+        if (control && !control->Checkpoint(ProjectSaveStage::Build, start)) return cancelled();
+        const auto sector = CompressSector(data.subspan(start, std::min<std::size_t>(sectorSize, data.size() - start)), true);
+        stored.bytes.insert(stored.bytes.end(), sector.begin(), sector.end());
+        if (stored.bytes.size() > (std::numeric_limits<std::uint32_t>::max)()) {
+            return Result<StoredMember>::Failure("Mpq", "COMPRESSED_SIZE_OVERFLOW", "compressed member exceeds uint32");
+        }
+        offsets[s + 1] = static_cast<std::uint32_t>(stored.bytes.size());
+    }
+    // 写入偏移表。
+    for (std::size_t s = 0; s < offsets.size(); ++s) PutU32(stored.bytes, s * 4, offsets[s]);
+    return Result<StoredMember>::Success(std::move(stored));
+}
+
 Status ValidateMpqArchiveInputs(
     std::span<const MpqBuildFile> files,
     std::span<const std::byte> leadingHeader,
@@ -296,52 +329,10 @@ Status WriteMpqArchiveToHandle(
             continue;
         }
         bf.fileSize = static_cast<std::uint32_t>(src.data.size());
-
-        if (src.data.empty()) {
-            bf.flags = kFileExists;
-            continue;
-        }
-
-        const std::uint32_t sectorCount = static_cast<std::uint32_t>(
-            (static_cast<std::uint64_t>(bf.fileSize) + sectorSize - 1) / sectorSize);
-        const bool useCompression = src.compress && bf.fileSize > 0;
-
-        if (!useCompression) {
-            // 未压缩：直接存原始数据。
-            bf.flags = kFileExists;
-            bf.archiveData.resize(src.data.size());
-            if (!CopyProjectSaveBytes(bf.archiveData, src.data, control)) return ProjectSaveCancelledStatus();
-        } else {
-            // 压缩：扇区偏移表 + 各扇区。
-            bf.flags = kFileExists | kFileCompress;
-            const std::size_t offsetTableSize = (sectorCount + 1) * 4;
-            bf.archiveData.resize(offsetTableSize);
-
-            std::vector<std::uint32_t> offsets(sectorCount + 1);
-            offsets[0] = static_cast<std::uint32_t>(offsetTableSize);
-
-            for (std::uint32_t s = 0; s < sectorCount; ++s) {
-                if (control && !control->Checkpoint(ProjectSaveStage::Build, static_cast<std::uint64_t>(s) * sectorSize))
-                    return ProjectSaveCancelledStatus();
-                const std::size_t start = static_cast<std::size_t>(s) * sectorSize;
-                const std::size_t len =
-                    std::min<std::size_t>(sectorSize, src.data.size() - start);
-                std::span<const std::byte> sector(
-                    src.data.data() + start, len);
-                auto sectorData = CompressSector(sector, true);
-                bf.archiveData.insert(
-                    bf.archiveData.end(), sectorData.begin(), sectorData.end());
-                if (bf.archiveData.size() > (std::numeric_limits<std::uint32_t>::max)()) {
-                    return Status::Failure(
-                        "Mpq", "COMPRESSED_SIZE_OVERFLOW", "compressed member exceeds uint32");
-                }
-                offsets[s + 1] = static_cast<std::uint32_t>(bf.archiveData.size());
-            }
-            // 写入偏移表。
-            for (std::uint32_t s = 0; s <= sectorCount; ++s) {
-                PutU32(bf.archiveData, s * 4, offsets[s]);
-            }
-        }
+        auto stored = StoreMember(src.data, src.compress, sectorSize, control);
+        if (!stored.Succeeded()) return Status{std::move(stored.diagnostics)};
+        bf.flags = stored.value->flags;
+        bf.archiveData = std::move(stored.value->bytes);
     }
 
     // 计算布局。

@@ -101,7 +101,7 @@ Result<ScriptMigrationReport> InspectScriptMigration(const MapArchiveSession& ar
             report.members.push_back(std::move(member));
         }
         if (archive.HasOpaqueMembers()) Finding(report, "MIGRATION_SOURCE_COVERAGE_UNKNOWN",
-            "归档含匿名成员；命名白名单不是完整内容审计，不能据缺失推断所有编辑源不存在。");
+            "图里有文件认不出名字，没有查到的来源不能当成没有。");
         std::vector<MapArchiveMember> mapMembers;
         for (std::size_t i = 0; i < 7; ++i) {
             const auto& member = report.members[i];
