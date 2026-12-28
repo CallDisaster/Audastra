@@ -96,8 +96,7 @@ private:
         std::uint32_t member = 0;       // 0：还没进来
         std::optional<HelloMessage> hello;
         bool live = false;              // 已经拿过清单，之后的修改要逐条送
-        std::uint64_t checked = 0;      // 核对到了第几次修改；拿到清单以后从头核对
-        bool due = false;               // 上次轮到核对时已经拿过清单：刚拿到的还要回头来要内容，对照完了才核对得成
+        std::uint64_t checked = 0;      // 核对到了第几次修改；拿到清单、来要过内容以后从头核对
         std::shared_ptr<BlockFeed> feed; // 正在给他发的那份文件；房主换了新文件时这一份照样发完
     };
     template <class T> void Send(Connection to, const T& message) { outgoing_.push_back({to, std::make_shared<const std::string>(PackMessage(message)), true, WayOf(message)}); }

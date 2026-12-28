@@ -470,14 +470,60 @@ void TestUnreliableHost(const Library& library) {
     }
     Require(asked == 3 && Fingerprint(seat.peer->document, seat.peer->workspace.State().Items()) == before, "only so many times, and nothing changes");
 
-    // 拿到清单以后从头核对一次，再往后只核对新动过的。刚拿到的时候他还在对照，先不核对。
+    // 拿到清单以后从头核对一次，再往后只核对新动过的。来要过内容的那时还在对照，前面发的不算，从头再来。
     const auto since = [&] {
         run.host.Check(1, 0);
         std::optional<std::uint64_t> from;
         for (const auto& out : run.host.TakeOutgoing()) if (const auto check = UnpackMessage<CheckMessage>(*out.message); check && out.to == seat.connection) from = check->since;
         return from;
     };
-    Require(!since() && since() == 0u && !since(), "checked from the start once, but not while he compares");
+    Require(since() == 0u && !since(), "checked from the start once");
+    Require(run.host.Received(seat.connection, PackMessage(WantItemsMessage{{seat.peer->workspace.State().Items().begin()->first}}), 1), "he asks for content");
+    Require(since() == 0u && !since(), "and once more after he has asked for content");
+}
+
+// 网慢的人内容还没取完，核对先到了：那一次他没法比。取完以后要再从头核对，哪怕往后谁也没有改过。按真正的心跳和间隔来。
+void TestSlowToFetch(const Library& library) {
+    RoomRun run(library, 961, 2);
+    run.Run(10);
+    auto& seat = run.seats[1];
+    auto& state = seat.peer->workspace.State();
+    std::int64_t now = 1'000'000; // 安静了很久
+    std::size_t checks = 0;
+    const auto toHost = [&] { for (const auto& message : seat.client->TakeOutgoing()) Require(run.host.Received(seat.connection, message, now), "the host answers"); };
+    const auto toSeat = [&] {
+        for (const auto& out : run.host.TakeOutgoing()) {
+            if (out.to != seat.connection) continue;
+            checks += MessageType(*out.message) == RoomMessage::Check;
+            Require(seat.client->Received(*out.message), "understood");
+        }
+    };
+    const auto beat = [&](int times) { for (; times; --times) { now += 4'000; run.host.Check(now); toSeat(); } };
+    const auto lose = [&] { // 悄悄少了一处
+        const auto at = std::ranges::find_if(state.Items(), [](const auto& item) { return item.first.kind == ItemKind::Object && item.second.server; });
+        Require(at != state.Items().end(), "something to lose");
+        const auto key = at->first;
+        state.CatchUp(key, nullptr, at->second.version, state.Sequence());
+    };
+    const auto found = [&] { return seat.client->TakeNews().astray; };
+
+    beat(20);
+    toHost(); toSeat();
+    Require(!found(), "nothing is wrong yet");
+    lose();
+    Require(seat.client->Received(PackMessage(CheckMessage{0, state.Sequence(), {}})), "he compares again");
+    toHost(); toSeat();
+    Require(seat.client->CurrentStage() == RoomClient::Stage::Comparing, "and has something to ask for");
+    checks = 0;
+    beat(3); // 他要的还在路上
+    Require(checks == 1 && seat.client->CurrentStage() == RoomClient::Stage::Comparing, "a check comes too early");
+    toHost(); toSeat();
+    Require(seat.client->CurrentStage() == RoomClient::Stage::Live && found() == 1u, "he has it back");
+    lose(); // 当作对照的时候漏了一处
+    checks = 0;
+    beat(20); // 房间里谁也没有再改
+    toHost(); toSeat(); toHost(); toSeat();
+    Require(checks == 1 && seat.client->CurrentStage() == RoomClient::Stage::Live && found() == 1u, "he is checked once more, and that is noticed");
 }
 
 // 还没进来过时，编辑器随时会关掉地图换一份：说了要重新准备以后，客户端不能再碰原来那份。
@@ -748,7 +794,7 @@ void TestAstray(const Library& library) {
             const auto from = pick([](const ItemKey& at, const auto&) { return at.kind == ItemKind::Object; });
             state.CatchUp({ItemKind::Object, from.id.substr(0, 1) + "zzzz"}, state.Items().at(from).server, state.Sequence(), state.Sequence());
         }
-        for (int i = 0; i < 2; ++i) run.host.Check(0, 0); // 前面断线回来的，头一次只是记下他在
+        run.host.Check(0, 0);
         run.Run(90);
         Require(run.astray == 1, "it was noticed and put right at once, seed " + std::to_string(seed) + ", " + std::to_string(run.astray));
     }
@@ -821,6 +867,7 @@ int main(int argc, char** argv) {
         TestSeats(); lap("seats");
         TestFileNames(); lap("file names");
         TestUnreliableHost(library); lap("unreliable host");
+        TestSlowToFetch(library); lap("slow to fetch");
         TestMapIsReplaced(library); lap("another map");
         for (unsigned seed = 1; seed <= 8; ++seed) RoomRun(library, seed, 2 + seed % 4).Run(80);
         lap("rooms");

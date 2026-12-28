@@ -545,7 +545,6 @@ bool RoomHost::SendSnapshot(Connection connection, const std::string& sha256) {
     auto& link = links_.at(connection);
     link.live = true;
     link.checked = 0;
-    link.due = false;
     return true;
 }
 
@@ -554,7 +553,7 @@ void RoomHost::Check(std::int64_t nowMs, std::int64_t everyMs) {
     const auto sequence = ledger_.Sequence();
     std::map<std::uint64_t, CheckMessage> messages; // 从哪一次以后核对起：刚进来的和别人不一样
     for (auto& [connection, link] : links_) {
-        if (!link.live || link.checked == sequence || !HasAbility(link.hello->version, kCheckAbility) || !std::exchange(link.due, true)) continue;
+        if (!link.live || link.checked == sequence || !HasAbility(link.hello->version, kCheckAbility)) continue;
         auto& message = messages[link.checked];
         if (!message.sequence) message = {link.checked, sequence, DigestSince(link.checked, ledger_.Items(), &RoomLedger::Entry::value)};
         Send(connection, message);
@@ -729,6 +728,7 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
             if (size >= kItemsBytes) { Send(connection, part); part.items.clear(); size = 0; }
         }
         if (!part.items.empty()) Send(connection, part);
+        link.checked = 0; // 他还在对照，这以前发的核对他没法比；这以后发的排在内容后面，到的时候已经比完了
         return true;
     }
     case RoomMessage::Leave:
