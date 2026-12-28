@@ -106,6 +106,7 @@ bool MainWindow::SaveEditorProjectToPath(const std::filesystem::path& target, bo
     if (soundsModule_->HasPendingDraft() && !soundsModule_->ApplyPendingDraft()) return false;
     if (!triggersModule_->CommitPendingEdits()) return false;
     if (room_ && !recovery) room_->TakeInBefore(false);
+    const QPointer<MainWindow> live(this);
     const auto written = [&] {
         // 工程里带着整张地图，大图要写上好几秒：写文件放在后台，窗口不卡住。
         const FileWorkHold hold(this);
@@ -115,6 +116,7 @@ bool MainWindow::SaveEditorProjectToPath(const std::filesystem::path& target, bo
         const War3Map::QtCommon::OwnedWorkScope ownedWork(isVisible());
         return project_->SaveProjectToPath(target, recovery);
     }();
+    if (!live) return false;
     for (const auto& diagnostic : written.diagnostics) {
         const auto level = diagnostic.severity == DiagnosticSeverity::Error ? tr("错误")
             : diagnostic.severity == DiagnosticSeverity::Warning ? tr("警告") : tr("信息");

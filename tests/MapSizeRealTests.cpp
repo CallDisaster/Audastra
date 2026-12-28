@@ -109,7 +109,7 @@ Json ReportJson(const MapSizeReport& report) {
         {"identity", row.identity}, {"originalPath", row.originalPath}, {"currentPath", row.currentPath},
         {"category", std::string(MapSizeCategoryName(row.category))}, {"originalLogicalBytes", Number(row.originalLogicalBytes)},
         {"currentLogicalBytes", Number(row.currentLogicalBytes)}, {"trust", static_cast<unsigned>(row.trust)},
-        {"origin", static_cast<unsigned>(row.origin)}, 
+        {"origin", static_cast<unsigned>(row.origin)},
         {"managedMember", row.managedMember}, {"navigationAllowed", row.navigationAllowed}});
     for (const auto& item : report.diagnostics) diagnostics.push_back(item.code);
     return {{"contextRevision", report.contextRevision}, {"sourceKind", "archive-members"},
