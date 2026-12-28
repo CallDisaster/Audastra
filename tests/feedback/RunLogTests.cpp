@@ -3,6 +3,7 @@
 #include "War3MapCore/Feedback/ErrorReport.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/Text/SourceEncoding.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -90,6 +91,9 @@ void RunLogLifecycle(const fs::path& root) {
     Require(current.find("[警告]") != std::string::npos && current.find("[填充]") != std::string::npos, "level and area are written");
     const auto marker = directory / ("running-" + std::to_string(GetCurrentProcessId()) + ".txt");
     Require(fs::exists(marker), "this run has a running marker");
+    RunLog::Info("测试", std::string(64 * 1024 - 1, 'x') + "图太大"); // 一条最多 64 KB，正好落在一个字的中间
+    const auto cut = Read(files.back());
+    Require(cut.find("x…（截断 ") != std::string::npos && Text::IsUtf8(cut), "a long message is not cut inside a character");
     RunLog::Stop("测试结束");
     Require(!RunLog::Active() && !fs::exists(marker), "clean stop removes the running marker");
     Require(Read(files.back()).find("正常退出：测试结束") != std::string::npos, "clean stop is recorded");
