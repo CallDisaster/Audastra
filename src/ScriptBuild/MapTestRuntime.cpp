@@ -17,6 +17,7 @@
 #include "War3MapCore/Lua/LuaModuleScan.h"
 #include "War3MapCore/ScriptLimits.h"
 #include "War3MapCore/Text/TextUtil.h"
+#include "War3MapCore/Trigger/UiCatalog.h"
 #include "RuntimePeInspection.h"
 #include "MapTestPluginRuntime.h"
 
@@ -877,6 +878,8 @@ Result<Services::MapTestLaunchPlan> BuildIndependentMapTestLaunchPlan(const Serv
                 + requirements.value->missing.begin()->substr(0, 80) + "。");
         auto selected = artifact;
         selected.externalDependencyFiles.clear();
+        // 设置里的 YDWE 目录可能就是游戏目录（不用 YDWE 时函数表取自游戏）：那里没有扩展运行库。
+        if (Trigger::UiCatalog::IsGameRoot(selected.runtimeYdweRoot)) selected.runtimeYdweRoot.clear();
         // 几个窗口打一局时不热重载：只改到其中一个，这一局就不同步了。
         if (selected.openMatch) selected.handwrittenLuaHotReload = false;
         std::vector<Diagnostic> notes;

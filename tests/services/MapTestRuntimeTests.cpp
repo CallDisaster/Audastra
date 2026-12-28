@@ -1,5 +1,6 @@
 #include "War3MapCore/Script/MapTestToolchain.h"
 #include "War3MapCore/ApplicationPaths.h"
+#include "War3MapCore/Feedback/Evidence.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/MapArchiveSession.h"
@@ -681,6 +682,30 @@ void ExplicitAndUnknownInterfacesNeedRuntime() {
         Require(result.diagnostics.front().message.find("无需启动 YDWE") != std::string::npos, "runtime message explains independent process launch and local library configuration");
         fixture.Unchanged(map);
     }
+}
+// 不用 YDWE 时设置里填的可能是游戏目录：不去那里找运行库，联机平台装在那里的插件不算；报错时也不列作者的游戏目录。
+void GameFolderIsNoYdwe() {
+    Fixture fixture;
+    const std::vector<MapArchiveMember> expansion{{"fixture-expansion.txt", Bytes("owned tiny fixture")}};
+    Success(WriteVerifiedArchive(fixture.game / "war3x.mpq", expansion), "write tiny readable expansion MPQ");
+    Write(fixture.game / "plugin/warcraft3/yd_jass_api.dll", Pe(true, true));
+    const auto script = Script("    call EXNative()", "native EXNative takes nothing returns nothing\n");
+    const auto listed = [&](const Services::MapTestArtifact& map, const char* code) {
+        const auto launched = Script::LaunchMapTest(map);
+        FailureCode(launched, code, "a launch without its runtime is refused");
+        const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const std::array codes{std::string(code)};
+        return Feedback::FindFailureEvidence(codes, now, true).has_value();
+    };
+    auto map = fixture.Artifact(script);
+    map.runtimeYdweRoot = fixture.game;
+    Require(!listed(map, "MAP_TEST_RUNTIME_REQUIRED"), "the game folder is neither used as YDWE nor listed");
+    auto broken = fixture.Artifact(script);
+    fixture.Runtime(broken, Services::MapTestRuntimeLayout::YdweTree, true);
+    std::filesystem::remove(fixture.runtime / "bin/ydwar3.dll");
+    Require(listed(broken, "MAP_TEST_RUNTIME_MISSING"), "an incomplete YDWE is listed for the report");
+    std::filesystem::remove_all(fixture.game / "plugin");
+    fixture.Unchanged(map);
 }
 // 1.24 以前的魔兽没有哈希表那一批函数：写明是游戏太老，不让作者去配扩展。
 void OldGamesNameWhatTheyLack() {
@@ -1604,7 +1629,7 @@ int wmain(int argc, wchar_t** argv) {
         ExternalDependencyCatalog(); CliAndHLuaDependencyPreferences();
         OwnedLuaSourcesAndComponents(); NativeMapsNeedNoToolsOrRuntime(); LexicalTextAndLocalPrefixesAreNotExtensions();
         CompiledJassOpaqueBytesPreserveRuntimeClassification(); CompiledJassByteRawcodesAndMalformedBoundaries();
-        ExplicitAndUnknownInterfacesNeedRuntime(); OldGamesNameWhatTheyLack(); OldGamesNeedTheirOwnScripts(); RuntimeFilesAndProfileAreCheckedWithoutExecution();
+        ExplicitAndUnknownInterfacesNeedRuntime(); GameFolderIsNoYdwe(); OldGamesNameWhatTheyLack(); OldGamesNeedTheirOwnScripts(); RuntimeFilesAndProfileAreCheckedWithoutExecution();
         YdweTreeFallbackIsReadonlyAndOnlyNeededForExtensions();
         PluginConfigRuntimeFollowsConfigAndImports();
         MixedRuntimeVersionsAreRejectedBeforeLaunch();

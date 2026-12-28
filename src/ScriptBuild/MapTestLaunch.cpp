@@ -12,6 +12,7 @@
 #include "War3MapCore/VerifiedFile.h"
 #include "War3MapCore/Runtime/RuntimeTestEvidence.h"
 #include "War3MapCore/Runtime/WindowTestInputProtocol.h"
+#include "War3MapCore/Trigger/UiCatalog.h"
 
 #include <nlohmann/json.hpp>
 
@@ -647,10 +648,13 @@ void RecordLaunchFailureEvidence(const Services::MapTestArtifact& artifact, cons
             messages.push_back(diagnostic.message);
         }
     std::vector<Feedback::EvidenceSource> sources;
-    if (!artifact.runtimeYdweRoot.empty())
-        sources.push_back({Feedback::EvidenceKind::Listing, "runtime-listing", "ydwe-files.txt", artifact.runtimeYdweRoot, {}, {}, 4});
-    if (!artifact.runtimeRoot.empty() && artifact.runtimeRoot != artifact.runtimeYdweRoot)
-        sources.push_back({Feedback::EvidenceKind::Listing, "runtime-listing", "runtime-files.txt", artifact.runtimeRoot, {}, {}, 4});
+    // 游戏目录里是作者自己的东西（地图、录像、日志），填成了它也不列。
+    const auto list = [&](const char* name, const std::filesystem::path& root) {
+        if (!root.empty() && !Trigger::UiCatalog::IsGameRoot(root))
+            sources.push_back({Feedback::EvidenceKind::Listing, "runtime-listing", name, root, {}, {}, 4});
+    };
+    list("ydwe-files.txt", artifact.runtimeYdweRoot);
+    if (artifact.runtimeRoot != artifact.runtimeYdweRoot) list("runtime-files.txt", artifact.runtimeRoot);
     if (codes.empty() || sources.empty()) return;
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     Feedback::RecordFailureEvidence(std::move(codes), std::move(sources), now, std::move(messages));
