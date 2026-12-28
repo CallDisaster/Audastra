@@ -1247,7 +1247,7 @@ Result<ArchiveSaveResult> MapArchiveSession::WriteCandidate(
             removed.insert(key);
         }
         if (opaqueMembers_ && !removed.empty()) return Result<ArchiveSaveResult>::Failure(
-            "MapArchiveSession", "REMOVAL_WITH_OPAQUE_MEMBERS", "归档含未命名成员，只能原样追加保存，不能删除或改名成员。");
+            "MapArchiveSession", "REMOVAL_WITH_OPAQUE_MEMBERS", "这张图里有文件认不出名字，只能改已有的文件，不能删除和改名。");
         auto opened = Mpq::MpqArchive::OpenReadOnlyHandle(source.Get(), sourcePath_, OpenLimits());
         if (!opened.Succeeded()) return ForwardFailure<ArchiveSaveResult>(std::move(opened.diagnostics));
         if (opaqueMembers_) {

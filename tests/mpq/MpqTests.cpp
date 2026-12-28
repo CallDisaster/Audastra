@@ -1417,6 +1417,30 @@ void TestStrictListfileRedundantDuplicate() {
     Require(names == std::vector<std::string>{"(listfile)", "a", "b"}, "each member listed once with its first spelling");
 }
 
+// 清单里的空行不指向任何文件：跳过，每个块都有名字时照常完整保存。
+void TestStrictListfileWithBlankLines() {
+    TempDirectory temp;
+    const auto archivePath = temp.Path() / "blank-lines.w3x";
+    const std::vector<War3Map::Mpq::MpqBuildFile> files{{"a", TextBytes("alpha"), false}, {"b", TextBytes("bravo"), false}};
+    Require(War3Map::Mpq::WriteMpqArchive(archivePath, files).Succeeded(), "blank line fixture must be written");
+    auto image = ReadAll(archivePath);
+    const auto tables = ReadMutableTables(image);
+    constexpr std::size_t kListfileBlock = 2;
+    const std::uint32_t listfilePos = GetU32(tables.block, kListfileBlock * 16);
+    const std::string original = "a\r\nb\r\n", replacement = "a\n\nb\n\n";
+    Require(GetU32(tables.block, kListfileBlock * 16 + 4) == original.size() + 8
+                && std::memcmp(image.data() + tables.archiveBase + listfilePos + 8, original.data(), original.size()) == 0,
+            "small synthetic listfile must be one raw sector with the expected names");
+    std::memcpy(image.data() + tables.archiveBase + listfilePos + 8, replacement.data(), replacement.size());
+    WriteAll(archivePath, image);
+
+    auto opened = MpqArchive::OpenReadOnly(archivePath);
+    Require(opened.Succeeded() && opened.value.has_value(), "archive with blank lines opens");
+    const auto strict = opened.value->ListFilesStrict();
+    Require(strict.Succeeded() && strict.value && strict.value->size() == 3 && strict.diagnostics.empty(),
+            "blank lines name nothing and hide nothing: " + DiagnosticsText(strict.diagnostics));
+}
+
 void TestBoundedArchiveReads() {
     using namespace War3Map::Mpq;
     TempDirectory temp;
@@ -2347,6 +2371,7 @@ int main() {
         TestStrictStaleListfileName();
         TestStrictCanonicalListfileCollision();
         TestStrictListfileRedundantDuplicate();
+        TestStrictListfileWithBlankLines();
         TestBoundedArchiveReads();
         TestEmptySectorChecksumLayout();
         TestGameBoundedReadPriority();

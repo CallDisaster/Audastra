@@ -363,8 +363,7 @@ std::unique_ptr<MapSaveJob> EditorProject::PrepareMapSaveImpl(
             return fail(tr("RUNTIME_INTERNAL_COPY_REQUIRED"), tr("测试运行或内部验收必须使用独立且不存在的新副本路径，不能写回或覆盖地图。"));
     }
     if (!archiveSession_) {
-        return fail(tr("REPACK_SOURCE_SNAPSHOT_MISSING"), tr("打开地图时源归档未能完整建立快照，地图只能只读查看，不能保存不完整副本。"
-            "原因见打开地图时问题列表里的归档诊断。"));
+        return fail(tr("REPACK_SOURCE_SNAPSHOT_MISSING"), tr("这张图里的文件认不全，只能看，不能保存，也不能测试。原因写在错误列表里，是打开它的时候列出来的。"));
     }
     std::error_code sourceError;
     if (!std::filesystem::equivalent(sourceArchivePath_, archiveSession_->SourcePath(), sourceError) || sourceError) {

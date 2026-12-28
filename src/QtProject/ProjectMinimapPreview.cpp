@@ -116,7 +116,9 @@ void ProjectMinimapPreview::Start() {
             emit Changed();
             return;
         }
-        failure("MINIMAP_CURRENT_SOURCE", "当前小地图需要已打开的地图归档。");
+        // 只能看的图（打开时已经说过原因）或者打开的是文件夹：小地图不画，不算出错。
+        failure("MINIMAP_CURRENT_SOURCE", project_.readOnlyArchive_ ? "这张图只能看，当前小地图画不了。"
+            : "打开的是文件夹，不是地图文件，当前小地图画不了。", DiagnosticSeverity::Info);
         return;
     }
     if (project_.sourceChangeSuspected_ || project_.sourceChangeConfirmed_) {

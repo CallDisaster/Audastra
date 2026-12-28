@@ -676,6 +676,7 @@ private slots:
     void MapDataPanelReadsSearchesAndPaginates();
     void MapDataSurvivesProjectRestoreAndSourceSwitch();
     void MapOpenRetainsNativeBaselineAndCurrentSource();
+    void MapsThatCannotBeSavedSaySoWhenOpened();
     void MapFileDropUsesOpenTransactionAndKeepsPendingEdits();
     void ResetClearsArchiveImportsAndVisibleList();
     void OpeningLniDoesNotInheritPreviousNativeBaseline();
@@ -1345,6 +1346,50 @@ void NativeWorkbenchTests::MapOpenRetainsNativeBaselineAndCurrentSource() {
     }
     QCOMPARE(ReadFile(first), firstSource);
     QCOMPARE(ReadFile(second), secondSource);
+}
+
+// 存不了的图打开时就说，不等改完保存才发现；能存的只提醒哪些做不了。
+void NativeWorkbenchTests::MapsThatCannotBeSavedSaySoWhenOpened() {
+    QTemporaryDir fixture;
+    QVERIFY(fixture.isValid());
+    const auto settings = MapDataFixtures::FullMapSettingsV25().bytes;
+    // 清单很短，写在文件里就是原文：直接换掉其中一个名字，图里那个文件就没有名字了。
+    const auto make = [&](const QString& name, std::vector<War3Map::Mpq::MpqBuildFile> files, const QByteArray& listed,
+        const QByteArray& replaced, const QByteArray& tail) {
+        const auto path = NativePath(fixture.filePath(name));
+        if (!War3Map::Mpq::WriteMpqArchive(path, files).Succeeded()) return std::filesystem::path{};
+        auto image = ReadFile(path);
+        if (image.count(listed) != 1 || listed.size() != replaced.size()) return std::filesystem::path{};
+        image.replace(listed, replaced);
+        QFile file(fixture.filePath(name));
+        return file.open(QIODevice::WriteOnly) && file.write(image + tail) == image.size() + tail.size() ? path : std::filesystem::path{};
+    };
+    const QByteArray own = "war3map.w3i\r\n";
+    const auto trailing = make(QStringLiteral("trailing.w3x"), {{"war3map.w3i", settings, false}}, own, own, "TAIL");
+    const auto unlisted = make(QStringLiteral("unlisted.w3x"), {{"war3map.w3i", settings, false}}, own, "unknown.w3i\r\n", {});
+    const auto partly = make(QStringLiteral("partly.w3x"), {{"war3map.w3i", settings, false}, {"a", settings, false}},
+        "\r\na\r\n", "\r\nb\r\n", {});
+    QVERIFY(!trailing.empty() && !unlisted.empty() && !partly.empty());
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    const auto rows = [&window](const QString& start) {
+        QStringList levels;
+        const auto* model = window.project_->diagnosticsModel_;
+        for (int row = 0; row < model->rowCount(); ++row)
+            if (model->item(row, 3)->text().startsWith(start)) levels << model->item(row, 0)->text();
+        return levels;
+    };
+    QVERIFY(window.OpenMapArchivePath(trailing));
+    QVERIFY(!window.project_->archiveSession_ && window.project_->readOnlyArchive_);
+    QCOMPARE(rows(QStringLiteral("这张图只能看，不能保存，也不能测试：")), QStringList{QStringLiteral("错误")});
+
+    QVERIFY(window.OpenMapArchivePath(unlisted));
+    QVERIFY(window.project_->archiveSession_ && window.project_->archiveSession_->HasOpaqueMembers());
+    QCOMPARE(rows(QStringLiteral("这张图只能看，改了存不回去：")), QStringList{QStringLiteral("错误")});
+
+    QVERIFY(window.OpenMapArchivePath(partly));
+    QCOMPARE(window.project_->archiveSession_->OpaqueMemberCount(), std::size_t{1});
+    QCOMPARE(rows(QStringLiteral("有 1 个文件认不出名字")), QStringList{QStringLiteral("警告")});
+    QVERIFY(rows(QStringLiteral("这张图只能看")).isEmpty());
 }
 
 void NativeWorkbenchTests::ResetClearsArchiveImportsAndVisibleList() {

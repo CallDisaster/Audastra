@@ -386,13 +386,10 @@ public:
             reinterpret_cast<const char*>(data.value->data()), data.value->size());
         std::set<std::string> unique;
         std::string current;
-        bool syntaxValid = !text.empty();
         for (std::size_t i = 0; i < text.size();) {
             const unsigned char c = static_cast<unsigned char>(text[i]);
             if (c == '\r' || c == '\n') {
-                if (current.empty()) {
-                    syntaxValid = false;
-                } else {
+                if (!current.empty()) { // 空行不指向任何文件，跳过
                     if (rawListNames.size() >= kMaxListfileEntries) {
                         listfileEntryBudgetExceeded = true;
                         return;
@@ -411,9 +408,6 @@ public:
                 }
                 continue;
             }
-            if (c < 0x20 || c >= 0x7F) {
-                syntaxValid = false;
-            }
             current.push_back(static_cast<char>(c));
             ++i;
         }
@@ -425,7 +419,7 @@ public:
             rawListNames.push_back(current);
             unique.insert(current);
         }
-        strictListfileSyntax = syntaxValid && !rawListNames.empty();
+        strictListfileSyntax = !rawListNames.empty();
         listNames.assign(unique.begin(), unique.end());
     }
 };
@@ -870,26 +864,26 @@ Result<std::vector<MpqStrictFileInfo>> MpqArchive::ListFilesValidated(bool allow
     }
     if (!queries && !impl_->listfilePresent) {
         return Result<std::vector<MpqStrictFileInfo>>::Failure(
-            "Mpq", "LISTFILE_MISSING", "archive does not contain (listfile)");
+            "Mpq", "LISTFILE_MISSING", "归档里没有文件清单 (listfile)，里面有哪些文件认不全，多半是做过保护。");
     }
     if (!queries && !impl_->listfileReadable) {
         return Result<std::vector<MpqStrictFileInfo>>::Failure(
-            "Mpq", "LISTFILE_UNREADABLE", "archive (listfile) cannot be decoded");
+            "Mpq", "LISTFILE_UNREADABLE", "归档里的文件清单 (listfile) 读不出来，里面有哪些文件认不全，多半是做过保护。");
     }
     if (!queries && impl_->listfileEntryBudgetExceeded) {
         return Result<std::vector<MpqStrictFileInfo>>::Failure(
             "Mpq", "LISTFILE_ENTRY_BUDGET_EXCEEDED",
-            "archive (listfile) exceeds the bounded strict member inventory");
+            "归档里的文件清单 (listfile) 太长，超过了能处理的条数。");
     }
     if (!queries && !impl_->strictListfileSyntax) {
         return Result<std::vector<MpqStrictFileInfo>>::Failure(
             "Mpq", "LISTFILE_SYNTAX_INVALID",
-            "strict (listfile) requires non-empty ASCII CR/LF-delimited names without blank lines");
+            "归档里的文件清单 (listfile) 是空的，里面有哪些文件认不全，多半是做过保护。");
     }
     if (impl_->archiveBase + impl_->archiveSize + impl_->strongSignatureSize != impl_->physicalSize) {
         return Result<std::vector<MpqStrictFileInfo>>::Failure(
             "Mpq", "ARCHIVE_TRAILING_BYTES_REJECTED",
-            "strict side-write rejects bytes after the declared MPQ archive (other than one strong signature block)");
+            "归档后面还有一段不认识的内容，保存时没法原样留住它。");
     }
     const std::size_t existingFileCount = FileCount();
     if (existingFileCount > impl_->strictMemberLimit) {
@@ -967,6 +961,8 @@ Result<std::vector<MpqStrictFileInfo>> MpqArchive::ListFilesValidated(bool allow
     for (const auto& name : names) {
         auto canonical = CanonicalMemberName(name);
         if (!canonical.Succeeded() || !canonical.value.has_value()) {
+            // 清单里的中文名和不规矩的名字当成没有名字：文件还在的话留作匿名块，走原样保留的保存，不挡住整张图。
+            if (!queries) continue;
             Result<std::vector<MpqStrictFileInfo>> failure;
             failure.diagnostics = std::move(canonical.diagnostics);
             return failure;
@@ -1083,8 +1079,10 @@ Result<std::vector<std::uint32_t>> MpqArchive::PrepareOpaquePreservingPatchInput
             if (!key.Succeeded()) return Result<std::vector<std::uint32_t>>{std::nullopt, key.diagnostics};
             const auto found = namedBlocks.find(*key.value);
             if (found == namedBlocks.end() || *key.value == "(LISTFILE)") {
+                // 游戏按名字的散列找文件：散列在表里，就是图里有这个文件，只是清单没写。
                 return Result<std::vector<std::uint32_t>>::Failure("Mpq", "OPAQUE_NEW_MEMBER_REJECTED",
-                    "匿名归档目前只允许替换清单中的现有成员：" + replacement.name);
+                    (impl_->FindBlock(replacement.name) ? "图里的文件清单没有写 " + replacement.name + "，改了存不回去，多半是做过保护。"
+                        : "这张图里有文件认不出名字，只能改已有的文件，不能新加：" + replacement.name));
             }
             if (!edits.emplace(found->second, &replacement).second) {
                 return Result<std::vector<std::uint32_t>>::Failure("Mpq", "OPAQUE_REPLACEMENT_DUPLICATE", "同一成员被重复替换。");

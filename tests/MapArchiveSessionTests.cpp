@@ -290,11 +290,12 @@ void PutU32(std::vector<std::byte>& bytes, std::size_t offset, std::uint32_t val
     std::memcpy(bytes.data() + offset, &value, sizeof(value));
 }
 
-std::filesystem::path CreateOpaqueSource(const TempDirectory& directory, bool aliasHash = false) {
+std::filesystem::path CreateOpaqueSource(const TempDirectory& directory, bool aliasHash = false,
+    const std::string& opaqueName = "opaque.bin", const std::string& listed = "known.bin\r\n") {
     const auto& crypt = Mpq::MpqCrypt::Instance();
     const auto known = Bytes("old-known");
     const auto opaque = Bytes("secret-raw-12345");
-    const auto listfile = Bytes("known.bin\r\n");
+    const auto listfile = Bytes(listed);
     constexpr std::uint32_t hashCount = 8;
     constexpr std::uint32_t blockCount = 3;
     const std::uint32_t knownPos = 32;
@@ -310,7 +311,7 @@ std::filesystem::path CreateOpaqueSource(const TempDirectory& directory, bool al
     std::copy(known.begin(), known.end(), bytes.begin() + knownPos);
     std::copy(opaque.begin(), opaque.end(), bytes.begin() + opaquePos);
     crypt.EncryptBlock(bytes.data() + opaquePos, opaque.size(),
-        crypt.HashString("opaque.bin", Mpq::MpqCrypt::HashType::FileKey));
+        crypt.HashString(std::string_view(opaqueName).substr(opaqueName.find_last_of('\\') + 1), Mpq::MpqCrypt::HashType::FileKey));
     std::copy(listfile.begin(), listfile.end(), bytes.begin() + listPos);
     std::fill(bytes.begin() + hashPos, bytes.begin() + blockPos, std::byte{0xFF});
     const auto putHash = [&](std::string_view name, std::uint32_t blockIndex) {
@@ -329,7 +330,7 @@ std::filesystem::path CreateOpaqueSource(const TempDirectory& directory, bool al
         }
     };
     putHash("known.bin", 0);
-    putHash("opaque.bin", aliasHash ? 0 : 1);
+    putHash(opaqueName, aliasHash ? 0 : 1);
     putHash("(listfile)", 2);
     crypt.EncryptBlock(bytes.data() + hashPos, hashCount * 16,
         crypt.HashString("(hash table)", Mpq::MpqCrypt::HashType::FileKey));
@@ -394,12 +395,45 @@ void TestOpaqueMemberPreservedByAppendOnlyPatch() {
         "opaque path refuses a forged receipt digest");
     const auto rejected = directory.Path() / "opaque-new-member.w3x";
     const std::vector<MemberReplacement> newMember{{"new.bin", Bytes("forbidden")}};
-    Require(!session.value->SaveCandidate(rejected, newMember).Succeeded(),
+    const auto refusedNew = session.value->SaveCandidate(rejected, newMember);
+    Require(!refusedNew.Succeeded() && refusedNew.diagnostics.front().message.find("不能新加：new.bin") != std::string::npos,
         "new name rejected when anonymous blocks exist");
+    const std::vector<MemberReplacement> unlisted{{"opaque.bin", Bytes("forbidden")}};
+    const auto refusedUnlisted = session.value->SaveCandidate(rejected, unlisted);
+    Require(!refusedUnlisted.Succeeded() && refusedUnlisted.diagnostics.front().message.find("清单没有写 opaque.bin") != std::string::npos,
+        "a file that is there but not listed is not called a new one");
     Require(!std::filesystem::exists(rejected), "failed append-only patch leaves no candidate");
     Require(!MapArchiveSession::Open(CreateOpaqueSource(directory, true)).Succeeded(),
         "aliased hash-to-block identity rejects opaque session");
     RequireNoTemporary(directory.Path());
+}
+
+// 清单里的中文名、不规矩的名字当成没有名字：图照样能保存，那些文件和清单原样留着。
+void TestUnusableListedNamesAreKeptAsTheyAre() {
+    for (const std::string name : {"资源\\背景.bin", "\xB1\xB3\xBE\xB0.bin", "bad?.bin", "tail .\\x.bin", "dot..\\x.bin"}) {
+        TempDirectory directory;
+        const std::string listed = "known.bin\r\n\r\n" + name + "\r\n";
+        const auto source = CreateOpaqueSource(directory, false, name, listed);
+        auto session = MapArchiveSession::Open(source);
+        RequireSuccess(session, "a name the editor cannot use does not close the map");
+        Require(session.value->OpaqueMemberCount() == 1 && session.value->Members().size() == 1
+            && session.value->HasMember("known.bin"), "only the usable name is offered");
+        const auto target = directory.Path() / "saved.w3x";
+        const std::vector<MemberReplacement> edits{{"known.bin", Bytes("changed")}};
+        RequireSuccess(session.value->SaveCandidate(target, edits), "the map is saved");
+        auto saved = Mpq::MpqArchive::OpenReadOnly(target);
+        RequireSuccess(saved, "open the saved map");
+        Require(saved.value->ReadFile("known.bin").value == std::optional(Bytes("changed"))
+            && saved.value->ReadFile(name).value == std::optional(Bytes("secret-raw-12345"))
+            && saved.value->ReadFile("(listfile)").value == std::optional(Bytes(listed)),
+            "the file behind the unusable name and the list stay as they were");
+        RequireSuccess(MapArchiveSession::Open(target), "the saved map opens again");
+    }
+    // 名字对不上任何文件：每个块都有名字，照常完整保存。
+    TempDirectory directory;
+    auto stale = MapArchiveSession::Open(CreateOpaqueSource(directory, false, "opaque.bin", "known.bin\r\nopaque.bin\r\n背景.bin\r\n"));
+    RequireSuccess(stale, "an unusable name of a file that is not there is ignored");
+    Require(!stale.value->HasOpaqueMembers() && stale.value->Members().size() == 2, "every file has a name");
 }
 
 // 复制会话共用同一份成员正文；原会话销毁后副本仍可读，被移走的会话只是没有成员。
@@ -912,7 +946,10 @@ void TestIncompleteListAndTrailingData() {
     auto loose = Mpq::MpqArchive::OpenReadOnly(path);
     RequireSuccess(loose, "loose reader accepts valid no-list fixture");
     Require(loose.value->ReadFile("war3map.w3e").Succeeded(), "fixture member can be decoded");
-    Require(!MapArchiveSession::Open(path).Succeeded(), "incomplete inventory cannot become editable snapshot");
+    const auto refusedOpen = MapArchiveSession::Open(path);
+    Require(!refusedOpen.Succeeded() && refusedOpen.diagnostics.front().code == "LISTFILE_MISSING"
+        && refusedOpen.diagnostics.front().message.find("没有文件清单") != std::string::npos,
+        "incomplete inventory cannot become editable snapshot, and says so");
     Require(!MapArchiveSession::OpenScriptAudit(path).Succeeded(), "script audit still requires listfile");
     auto minimap = MapArchiveSession::OpenMinimapAudit(path);
     RequireSuccess(minimap, "fixed minimap snapshot accepts absent listfile");
@@ -1614,6 +1651,7 @@ int main() {
         TestIncompleteListAndTrailingData();
         TestStrongSignatureIsDroppedOnSave();
         TestOpaqueMemberPreservedByAppendOnlyPatch();
+        TestUnusableListedNamesAreKeptAsTheyAre();
         TestExactMemberCaptureDistinguishesOpaqueMissingAndEmpty();
         TestExactCaptureLeaseIsOwnedAndKeepsRealReadback();
         TestPinnedAtomicReplaceKeepsIdentityAndVerifiedBackup();

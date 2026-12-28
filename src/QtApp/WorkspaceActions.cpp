@@ -385,7 +385,12 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
         }
         if (snapshot.Succeeded() && snapshot.value)
             binding.session = std::make_unique<War3Map::MapArchiveSession>(std::move(*snapshot.value));
-        else binding.readOnly = std::make_shared<const War3Map::MpqWorkspace>(std::move(*opened.value));
+        else {
+            binding.readOnly = std::make_shared<const War3Map::MpqWorkspace>(std::move(*opened.value));
+            // 里面的文件认不全（例如没有文件清单）：能看能改，但存不了也测不了。打开时就说，不等改完保存才发现。
+            const auto reason = std::ranges::find(snapshot.diagnostics, War3Map::DiagnosticSeverity::Error, &War3Map::Diagnostic::severity);
+            if (reason != snapshot.diagnostics.end()) reason->message = "这张图只能看，不能保存，也不能测试：" + reason->message;
+        }
         if (binding.session && prepareCatalog)
             binding.catalog = War3Map::QtProject::PrepareProjectObjectCatalog(*binding.session, gameRoot, strings);
         else if (binding.readOnly && prepareCatalog)
@@ -451,10 +456,15 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
     }
 
     // OpenWorkspacePath 会清空诊断，因此提取/导入诊断在其后追加。
-    if (openedOk && project_->archiveSession_ && project_->archiveSession_->HasOpaqueMembers())
-        AddDiagnostic(tr("警告"), tr("地图归档"), tr("MPQ_OPAQUE_MEMBERS_PRESERVED"),
-            tr("资源清单不完整：%1 个未命名成员已保留。此地图的候选仅能替换已有的具名成员。")
-                .arg(project_->archiveSession_->OpaqueMemberCount()));
+    if (openedOk && project_->archiveSession_ && project_->archiveSession_->HasOpaqueMembers()) {
+        const auto& session = *project_->archiveSession_;
+        // 清单里连地图自己的文件都没写：改了存不回去，打开时就说。
+        const bool viewOnly = !session.HasMember("war3map.w3i") && !session.OpenedDirectoryLacks("war3map.w3i");
+        AddDiagnostic(viewOnly ? tr("错误") : tr("警告"), tr("地图文件"), tr("MPQ_OPAQUE_MEMBERS_PRESERVED"),
+            (viewOnly ? tr("这张图只能看，改了存不回去：图里的文件清单没有写地图自己的文件，多半是做过保护。一共有 %1 个文件认不出名字。")
+                : tr("有 %1 个文件认不出名字（文件清单里没写，或者是中文名），保存时原样留着。这张图只能改已有的文件，不能新加、删除和改名。"))
+                .arg(session.OpaqueMemberCount()));
+    }
     for (const auto& diagnostic : intake.diagnostics)
         AddDiagnostic(DiagnosticLevel(diagnostic.severity), Utf8(diagnostic.subsystem), Utf8(diagnostic.code), Utf8(diagnostic.message));
     if (openedOk) {

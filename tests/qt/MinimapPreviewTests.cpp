@@ -93,6 +93,7 @@ private slots:
     void MissingCorruptBudgetAndStale();
     void ViewFollowsUndoSaveSourceAndSwitch();
     void ViewKeepsFailureDetailsInDiagnostics();
+    void ViewOnlyMapIsNoError();
     void CurrentDefaultsAndStaleRequest();
     void CurrentKeepsPixelsUntilReplacementAndClearsFailures();
     void CurrentPathingLayerBlendsFinalWpm();
@@ -639,6 +640,33 @@ void MinimapPreviewTests::ViewKeepsFailureDetailsInDiagnostics() try {
             QVERIFY(!project.diagnosticsModel_->item(row, 3)->text().isEmpty()); found = true;
         }
     QVERIFY(found);
+} catch (const std::exception& error) { QFAIL(error.what()); }
+// 只能看的图（归档后面多一段内容，建不了会话）：小地图不画，但不当成出错，原因在打开时已经说过。
+void MinimapPreviewTests::ViewOnlyMapIsNoError() try {
+    F::Fixture fixture;
+    const auto path = F::Take(WriteVerifiedArchive(fixture.root / "view-only.w3x", fixture.members)).path;
+    {
+        QFile file(QString::fromStdWString(path.wstring()));
+        QVERIFY(file.open(QIODevice::Append) && file.write("TAIL") == 4);
+    }
+    auto opened = MpqWorkspace::OpenReadOnly(path); QVERIFY(opened.Succeeded());
+    QtProject::EditorProject project;
+    project.projectRoot_ = fixture.root / "workspace"; project.sourceArchivePath_ = path;
+    project.readOnlyArchive_ = std::make_shared<MpqWorkspace>(std::move(*opened.value));
+    project.LoadMapDocument(); project.ResetEditTracking();
+    QVERIFY(project.mapEdits_ && !project.archiveSession_);
+    Modules::WorldMinimapPreview view(project);
+    view.show();
+    auto* state = view.findChild<QLabel*>("worldMinimapState"); QVERIFY(state);
+    QTRY_COMPARE_WITH_TIMEOUT(state->text(), QString("当前不可用"), 15000);
+    int told = 0;
+    for (int row = 0; row < project.diagnosticsModel_->rowCount(); ++row) {
+        if (project.diagnosticsModel_->item(row, 2)->text() != "MINIMAP_CURRENT_SOURCE") continue;
+        ++told;
+        QCOMPARE(project.diagnosticsModel_->item(row, 0)->text(), QString("信息"));
+        QVERIFY(project.diagnosticsModel_->item(row, 3)->text().contains("只能看"));
+    }
+    QVERIFY(told > 0);
 } catch (const std::exception& error) { QFAIL(error.what()); }
 void MinimapPreviewTests::AuthoredMarkersUseOneUndoStepAndRejectStaleRows() try {
     F::Fixture fixture;
