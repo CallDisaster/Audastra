@@ -60,6 +60,20 @@ void OtherErrorsAndDamagedText() {
     Require(bounded && bounded->stack.size() == 16 && bounded->reasons == std::vector<std::string>{"Reason ??"}, "the stack is bounded and the text stays readable");
 }
 
+void SaysWhichGameTheRuntimeNeeds() {
+    auto text = std::string(kReport);
+    text.replace(text.find("Game.dll\r\n"), 8, "YDWar3.dll");
+    const auto report = Script::ParseGameCrashReport(text);
+    Require(report && report->stack.front() == "YDWar3.dll 0001:00000234", "the runtime is the innermost module");
+    for (const std::uint16_t old : {std::uint16_t{22}, std::uint16_t{23}}) {
+        const auto advice = report->Advice(IO::FileVersion{1, old, 0, 6352});
+        Require(advice.find("1." + std::to_string(old) + ".0.6352") != std::string::npos && advice.find("1.24") != std::string::npos, "an old game with the runtime");
+    }
+    Require(report->Advice(IO::FileVersion{1, 24, 1, 6374}).empty() && report->Advice(IO::FileVersion{1, 20, 4, 6074}).empty()
+        && report->Advice(std::nullopt).empty(), "other games, or a game without a version");
+    Require(Script::ParseGameCrashReport(kReport)->Advice(IO::FileVersion{1, 23, 0, 6352}).empty(), "the game itself crashed");
+}
+
 void FindsTheNewestOneOfThisRun() {
     using namespace std::chrono_literals;
     const auto root = std::filesystem::temp_directory_path() / ("audastra-crash-report-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -83,7 +97,7 @@ void FindsTheNewestOneOfThisRun() {
 }
 
 int main() {
-    try { KeepsTheUsefulLinesOnly(); OtherErrorsAndDamagedText(); FindsTheNewestOneOfThisRun();
+    try { KeepsTheUsefulLinesOnly(); OtherErrorsAndDamagedText(); SaysWhichGameTheRuntimeNeeds(); FindsTheNewestOneOfThisRun();
         std::cout << "Game crash report tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

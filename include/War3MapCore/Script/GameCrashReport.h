@@ -1,5 +1,7 @@
 #pragma once
 
+#include "War3MapCore/IO/FileVersion.h"
+
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -16,6 +18,8 @@ struct GameCrashReport {
     std::vector<std::string> stack;   // 由里到外，如 Game.dll 0001:00196840；只有模块名和模块内的位置
     // 错误和出错的位置，如“0xC0000005 (ACCESS_VIOLATION)，Game.dll 0001:00196840”。
     [[nodiscard]] std::string Summary() const;
+    // 从报告就看得出该怎么办时的一句话；看不出时为空。
+    [[nodiscard]] std::string Advice(const std::optional<IO::FileVersion>& game) const;
     // 报告的文件名、原因和调用栈，每项一行。
     [[nodiscard]] std::string Lines() const;
 };

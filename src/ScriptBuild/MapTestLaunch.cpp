@@ -7,6 +7,7 @@
 #include "War3MapCore/Feedback/Evidence.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/IO/FileVersion.h"
 #include "War3MapCore/IO/WriteAccess.h"
 #include "War3MapCore/Services/MapTestWorkspace.h"
 #include "War3MapCore/VerifiedFile.h"
@@ -640,7 +641,8 @@ Status MapTestLaunchLease::Cleanup() {
         std::string detail = "游戏测试进程已退出（代码=" + std::to_string(impl_->exitCode) + "）。";
         if (ended) detail = "游戏被中途结束了（代码=" + std::to_string(static_cast<std::int32_t>(impl_->exitCode))
             + "）。在任务管理器里结束游戏就会这样；不是你结束的话，多半是别的程序结束了它。游戏自己没有留下出错报告。";
-        if (crash) detail = "游戏出错退出了：" + crash->Summary() + "（代码=" + std::to_string(impl_->exitCode) + "）。游戏自己的出错报告：" + IO::GenericPathUtf8(crash->file);
+        if (crash) detail = "游戏出错退出了：" + crash->Summary() + "（代码=" + std::to_string(impl_->exitCode) + "）。"
+            + crash->Advice(IO::ReadFileVersion(impl_->gameImage.parent_path() / L"Game.dll")) + "游戏自己的出错报告：" + IO::GenericPathUtf8(crash->file);
         bool failed = !ended;
         for (const auto& receipt : impl_->receipts) {
             const auto problem = ReceiptProblem(receipt, ended);

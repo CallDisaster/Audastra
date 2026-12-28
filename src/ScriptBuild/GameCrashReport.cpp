@@ -98,6 +98,13 @@ std::string GameCrashReport::Summary() const {
     return text;
 }
 
+// YDWE 1.32.13 的 ydwar3.dll 在 1.22 和 1.23 里开局几秒就出错，1.24 以后的都正常。
+std::string GameCrashReport::Advice(const std::optional<IO::FileVersion>& game) const {
+    if (!game || *game < IO::FileVersion{1, 22} || *game >= IO::FileVersion{1, 24}
+        || stack.empty() || !Text::LowerAscii(stack.front()).starts_with("yd")) return {};
+    return "YDWE 的运行库在 1.22 和 1.23 里会这样出错，设置里选的魔兽是 " + IO::VersionText(*game) + "，请换成 1.24 到 1.27 的。";
+}
+
 std::string GameCrashReport::Lines() const {
     std::string text = IO::PathUtf8(file.filename());
     for (const auto* list : {&reasons, &stack}) for (const auto& line : *list) text += '\n' + line;
