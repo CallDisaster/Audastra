@@ -108,6 +108,8 @@ public:
     void UseRights(RoomRights rights) noexcept { rights_ = rights; }
     [[nodiscard]] bool Allowed(const ItemKey& key) const noexcept { return (AreasOf(key.kind) & rights_) != 0; }
     [[nodiscard]] bool HasForbidden() const; // 改了不让改的
+    // 房间里的人是不是都收得下中文名的文件；有人收不下时，这样的文件算只留在本机。
+    void UseNames(bool any) noexcept { names_ = any; }
     // 不让改的那些修改作废，之后由 Integrate 换回房间里的内容。返回作废了哪些。
     std::vector<ItemKey> Withdraw() { return state_.Withdraw([this](const ItemKey& key) { return Allowed(key) || Held(key); }); }
     // 这一条目前只留在本机：别人的内容写不进来，或者本机的内容发不出去。
@@ -135,6 +137,7 @@ private:
     std::set<ItemKey> skipped_;                // 本机有、但写不成条目的内容
     bool keeper_ = false;
     RoomRights rights_ = kEveryArea;
+    bool names_ = true;
 };
 
 } // namespace War3Map::Collab

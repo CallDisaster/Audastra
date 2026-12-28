@@ -31,7 +31,11 @@ constexpr std::size_t kMaximumExtras = 128; // KKWE 有二三十个
 }
 } // namespace
 
-std::string VersionWithAbilities(std::string_view version) { return std::string(version) + "+" + std::string(kMatchAbility); }
+std::string VersionWithAbilities(std::string_view version) {
+    std::string text(version);
+    text.append("+").append(kMatchAbility).append(".").append(kNamesAbility);
+    return text;
+}
 
 bool HasAbility(std::string_view version, std::string_view ability) {
     const auto plus = version.find('+');

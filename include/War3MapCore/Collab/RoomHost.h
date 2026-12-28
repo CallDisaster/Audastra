@@ -109,6 +109,8 @@ private:
     [[nodiscard]] bool EditChannel(EditChannelMessage message);
     void Ask(RoomTask& task, const EditTaskMessage& message, const RoomMember& member) const; // 请不到的人就不请
     void SendMembers(Connection fresh = 0);
+    void SendNames(Connection fresh); // 变了才发；fresh 是刚进来的，总要给他。见 FileNamesMessage
+    [[nodiscard]] bool TooOld(const HelloMessage& hello) const; // 房间里已经有他收不下的文件
     [[nodiscard]] std::vector<RoomMatchHost::Person> People() const;
     void SendSuccession(Connection fresh = 0); // 变了才发；fresh 是刚进来的，总要给他
     [[nodiscard]] std::map<std::uint32_t, Member>::iterator Known(const std::string& token);
@@ -150,6 +152,7 @@ private:
     bool leaked_ = false;
     std::map<std::uint64_t, int> declined_; // 问过来的别的房主，该我们过去却几次都没过去
     bool open_ = false, taken_ = false; // taken_：刚接手，自己还没进来
+    bool names_ = true; // 在房间里的人都收得下中文名的文件
     RoomMatchHost match_;
 };
 

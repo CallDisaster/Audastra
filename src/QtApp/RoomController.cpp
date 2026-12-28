@@ -19,6 +19,7 @@
 #include "Widgets/RowMarks.h"
 #include "WorldModule.h"
 
+#include "War3MapCore/Collab/AssetItems.h"
 #include "War3MapCore/Collab/ObjectItems.h"
 #include "War3MapCore/ObjectData/ObjectTypes.h"
 #include "War3MapCore/Plugins/CoreEvents.h"
@@ -50,6 +51,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <functional>
 
 namespace War3Map::QtApp {
 using namespace Collab;
@@ -740,8 +742,12 @@ void RoomController::NoteHeld() {
     }
     held_ = std::move(held);
     if (held_.empty()) parts_.withdraw("held");
-    else if (!names.isEmpty())
-        Notify("held", static_cast<int>(NotificationLevel::Warning), tr("%1 处内容没有同步，两边可能不一样").arg(held_.size()), names.mid(0, 4).join(QStringLiteral("、")));
+    else if (!names.isEmpty()) {
+        auto text = names.mid(0, 4).join(QStringLiteral("、"));
+        if (session_.OlderEditorsHere() && std::ranges::any_of(held_, std::not_fn(Collab::PlainlyNamed)))
+            text += QLatin1Char('\n') + tr("房间里有人用的是旧版本，收不下中文名的文件；都更新以后会自己同步");
+        Notify("held", static_cast<int>(NotificationLevel::Warning), tr("%1 处内容没有同步，两边可能不一样").arg(held_.size()), text);
+    }
 }
 
 // 来宾打开地图以后、对照完以前，触发器的编号还不是房间里的，这时改动会对不上：先不收键盘鼠标。联机面板和弹出的对话框照常。

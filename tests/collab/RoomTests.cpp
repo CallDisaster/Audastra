@@ -1,5 +1,7 @@
 #include "RoomTestSupport.h"
 
+#include "War3MapCore/Collab/AssetItems.h"
+
 #include <windows.h>
 
 namespace {
@@ -502,6 +504,124 @@ void TestWays() {
     Require(host.Chat().size() == said + 3, "leaving and coming back is said");
 }
 
+// 中文名的文件，0.8.3 和更早的编辑器收到就断开：有他们在的时候先留在本机，都走了再同步；房间里已经有了，他们就进不来。
+struct FileSource final : SharedSource {
+    std::map<ItemKey, ItemValue> files, known;
+    bool Owns(ItemKind kind) const noexcept override { return kind == ItemKind::Asset; }
+    Result<std::map<ItemKey, ItemValue>> Reset() override { known = files; return Result<std::map<ItemKey, ItemValue>>::Success(files); }
+    std::vector<SharedState::LocalEdit> Collect() override {
+        std::vector<SharedState::LocalEdit> edits;
+        for (const auto& [key, value] : files)
+            if (auto& old = known[key]; !SameValue(old, value)) edits.push_back({key, std::exchange(old, value), value});
+        return edits;
+    }
+    std::vector<ItemKey> Skipped() const override { return {}; }
+    std::vector<ItemKey> Apply(Items items) override { for (const auto& [key, value] : items) files[key] = known[key] = value; return {}; }
+};
+struct Person {
+    FileSource source;
+    SharedWorkspace workspace{{&source}};
+    RoomClient client{{"Someone", {}}, "0.9"};
+    bool older = false; // 0.8.3 的编辑器
+    void Put(const ItemKey& key, const char* path) { source.files[key] = EncodeAssetItem({true, false, path, "x"}); (void)workspace.RecordLocal(); }
+    [[nodiscard]] bool Has(const ItemKey& key) const { const auto found = source.files.find(key); return found != source.files.end() && found->second; }
+};
+
+void TestFileNames() {
+    using Stage = RoomClient::Stage;
+    const auto sky = *MakeAssetItemKey("war3mapImported\\sky.blp"), tower = *MakeAssetItemKey("war3mapImported\\塔.mdx");
+    Require(PlainlyNamed(sky) && !PlainlyNamed(tower) && PlainlyNamed(MakeItemKey(ItemKind::Trigger, 1)), "which names every version takes");
+    RoomHost host("room", "0.9");
+    host.Open({}, {{"map.w3x", "00", 1}, "nowhere", {}});
+    std::map<RoomHost::Connection, std::unique_ptr<Person>> people;
+    const auto understood = [&](const std::string& message) { // 0.8.3 会怎么看这句话
+        const auto plain = [](const auto& rows) { return std::ranges::all_of(rows, [](const auto& row) { return PlainlyNamed(row.key); }); };
+        if (const auto change = UnpackMessage<ChangeMessage>(message)) return plain(change->change.writes);
+        if (const auto snapshot = UnpackMessage<SnapshotMessage>(message)) return plain(snapshot->items);
+        if (const auto items = UnpackMessage<ItemsMessage>(message)) return plain(items->items);
+        return MessageType(message) != RoomMessage::FileNames;
+    };
+    const auto talk = [&] {
+        for (bool more = true; more;) {
+            more = false;
+            for (auto& [connection, person] : people) {
+                auto& client = person->client;
+                if (client.CurrentStage() == Stage::Opening) client.MapReady(person->workspace, "00", [&](const std::string&) { return person->workspace.Capture(); });
+                if (client.CurrentStage() == Stage::Live) (void)person->workspace.Integrate();
+                for (auto message : client.TakeOutgoing()) {
+                    more = true;
+                    if (auto hello = person->older ? UnpackMessage<HelloMessage>(message) : std::nullopt) { hello->version = "0.8.3+match"; message = PackMessage(*hello); }
+                    Require(host.Received(connection, message, 1), "the host understands " + Why(message));
+                }
+            }
+            for (const auto& request : host.TakeRequests()) { host.Decide(request.connection, true, 1); more = true; }
+            for (const auto& out : host.TakeOutgoing()) {
+                const auto to = people.find(out.to);
+                if (to == people.end()) continue;
+                more = true;
+                Require(!to->second->older || understood(*out.message), "nothing an older editor cannot read: " + Why(*out.message));
+                Require(to->second->client.Received(*out.message), "understood");
+            }
+            for (const auto connection : host.TakeDropped()) if (const auto to = people.find(connection); to != people.end()) to->second->client.Disconnected();
+        }
+    };
+    const auto come = [&](RoomHost::Connection connection, bool older) -> Person& {
+        auto& person = *(people[connection] = std::make_unique<Person>());
+        person.older = older;
+        host.Connected(connection, connection == 1);
+        person.client.Connected();
+        talk();
+        return person;
+    };
+    const auto leave = [&](RoomHost::Connection connection) { people.erase(connection); host.Disconnected(connection, 1); talk(); };
+    const auto inRoom = [&](const ItemKey& key) { return host.Ledger().Items().contains(key); };
+    const auto held = [](const Person& person) { return person.workspace.HeldItems(); };
+    const std::vector<ItemKey> onlyTower{tower};
+
+    auto& own = come(1, false);
+    auto& guest = come(2, false);
+    Require(own.client.NamesAllowed() && guest.client.NamesAllowed(), "everyone takes any name");
+    auto& older = come(3, true);
+    Require(older.client.CurrentStage() == Stage::Live && !own.client.NamesAllowed() && !guest.client.NamesAllowed(), "an older editor is here");
+    guest.Put(sky, "war3mapImported\\sky.blp"); guest.Put(tower, "war3mapImported\\塔.mdx");
+    Require(guest.client.Flush("files", 1), "the plain one goes out");
+    talk();
+    Require(inRoom(sky) && !inRoom(tower) && own.Has(sky) && older.Has(sky) && held(guest) == onlyTower && !guest.workspace.HasUnsent() && !guest.client.Flush("files", 1),
+        "the other one stays here and holds up nothing");
+
+    leave(3);
+    Require(guest.client.NamesAllowed() && held(guest).empty() && guest.workspace.HasUnsent() && guest.client.Flush("files", 1), "it can go when the older editor has left");
+    const auto late = guest.client.TakeOutgoing(); // 还在路上，旧编辑器先进来了
+    auto& back = come(4, true);
+    for (const auto& message : late) Require(host.Received(2, message, 1), "a change that comes too late is no offence");
+    talk();
+    Require(!inRoom(tower) && back.client.CurrentStage() == Stage::Live && guest.client.CurrentStage() == Stage::Live && held(guest) == onlyTower, "it is kept back again");
+
+    leave(4);
+    Require(guest.client.Flush("files", 1), "gone again");
+    talk();
+    Require(inRoom(tower) && own.Has(tower) && held(guest).empty() && !guest.workspace.HasUnsent(), "now everyone has it");
+    const auto members = host.Members().size();
+    auto& refused = come(5, true);
+    Require(refused.client.Reason() == RoomClient::EndReason::Version && refused.client.HostVersion() == "0.9" && host.Members().size() == members, "too late for an older editor");
+    Require(come(6, false).client.CurrentStage() == Stage::Live && people.at(6)->Has(tower), "a new one gets it");
+
+    // 房主自己是旧版本：名单来了也没听他说过收得下。
+    Person alone;
+    const auto told = [&](const auto& message) { Require(alone.client.Received(PackMessage(message)), "understood"); };
+    RoomMember self;
+    self.id = 7;
+    alone.client.Connected();
+    told(WelcomeMessage{7, "token", "room", {"map.w3x", "00", 1}, {}, false, {{1, 1, 0}}, 2});
+    told(MembersMessage{{self}});
+    alone.client.MapReady(alone.workspace, "00", [&](const std::string&) { return alone.workspace.Capture(); });
+    told(SnapshotMessage{0, {}, {}, true});
+    alone.Put(tower, "war3mapImported\\塔.mdx");
+    Require(alone.client.CurrentStage() == Stage::Live && !alone.client.Flush("files", 1) && held(alone) == onlyTower, "an older host gets no such file");
+    told(FileNamesMessage{true});
+    Require(held(alone).empty() && alone.client.Flush("files", 1), "a new one does");
+}
+
 // 有一台记的版本号和房间对不上（不该发生，发生了要能自己恢复，不能一直发不出去）。
 void TestDivergedVersions(const Library& library) {
     for (unsigned seed = 931; seed < 934; ++seed) {
@@ -582,6 +702,7 @@ int main(int argc, char** argv) {
         TestRoomRules(library); lap("room rules");
         TestWays(); lap("ways");
         TestSeats(); lap("seats");
+        TestFileNames(); lap("file names");
         TestUnreliableHost(library); lap("unreliable host");
         for (unsigned seed = 1; seed <= 8; ++seed) RoomRun(library, seed, 2 + seed % 4).Run(80);
         lap("rooms");

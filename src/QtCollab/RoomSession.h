@@ -103,6 +103,7 @@ public:
     // 不让改的只算刚改的、马上要退回的。
     [[nodiscard]] bool HasUnsent() const { return document_ && (document_->Workspace().HasUnsent() || (edited_ && document_->Workspace().HasForbidden())); }
     [[nodiscard]] std::vector<Collab::ItemKey> HeldItems() const { return document_ ? document_->Workspace().HeldItems() : std::vector<Collab::ItemKey>{}; } // 没有同步、只留在本机的内容
+    [[nodiscard]] bool OlderEditorsHere() const { return client_ && !client_->NamesAllowed(); } // 房间里有人的编辑器收不下中文名的文件
     [[nodiscard]] std::uint64_t Sequence() const { return document_ ? document_->Workspace().State().Sequence() : 0; } // 房间里第几次修改
     // 本机的修改都被房间收下，收到的修改也都写进了文档。
     [[nodiscard]] bool Settled() const { return document_ && !HasUnsent() && !document_->Workspace().HasIncoming(); }

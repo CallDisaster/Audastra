@@ -1,5 +1,7 @@
 #include "War3MapCore/Collab/RoomClient.h"
 
+#include "War3MapCore/Collab/AssetItems.h"
+
 #include <algorithm>
 #include <functional>
 
@@ -103,10 +105,17 @@ void RoomClient::MapReady(SharedWorkspace& workspace, std::string openedSha256, 
     if (stage_ != Stage::Opening) return;
     workspace_ = &workspace;
     workspace_->UseRights(Rights());
+    workspace_->UseNames(names_);
     opened_ = std::move(openedSha256);
     prepare_ = std::move(prepare);
     SetStage(Stage::Comparing);
     Send(WantSnapshotMessage{opened_});
+}
+
+void RoomClient::UseNames(bool any) {
+    if (std::exchange(names_, any) == any) return;
+    if (workspace_) workspace_->UseNames(any);
+    news_.items = true;
 }
 
 bool RoomClient::TakeBack() {
@@ -299,6 +308,7 @@ bool RoomClient::Received(std::string_view bytes) {
         const bool related = WhereTheyPart(lineage_, message->lineage).has_value();
         welcome_ = std::move(*message);
         welcomed_ = true;
+        toldNames_ = false;
         handedTo_ = 0;
         // 换过房主、或者重新开过房：两边不一样的那一段聊天重新收，那一段里的改动记录也不算了。
         const auto& common = welcome_.common;
@@ -367,10 +377,11 @@ bool RoomClient::Received(std::string_view bytes) {
         if (!message || stage_ != Stage::Live) return false;
         auto& state = workspace_->State();
         if (!state.Waiting() || state.WaitingNumber() != message->clientNumber) return false;
-        const bool forbidden = std::ranges::any_of(state.WaitingChange()->writes, [&](const auto& write) { return !workspace_->Allowed(write.key); });
+        const bool forbidden = std::ranges::any_of(state.WaitingChange()->writes,
+            [&](const auto& write) { return !workspace_->Allowed(write.key) || (!names_ && !PlainlyNamed(write.key)); });
         state.OnStale(message->clientNumber);
         news_.items = true;
-        if (forbidden) return true; // 发出时还能改，到房主那里已经不让改了
+        if (forbidden) return true; // 发出时还能改、还收得下，到房主那里已经不行了
         // 让它过期的那份修改总是先到。没有新修改却过期，说明记的版本号不对：再发多少次都一样，重新逐条对照。
         if (state.Sequence() != sentAt_) { diverged_ = 0; return true; }
         if (++diverged_ > 3) return false;
@@ -379,9 +390,17 @@ bool RoomClient::Received(std::string_view bytes) {
         Send(WantSnapshotMessage{});
         return true;
     }
+    case RoomMessage::FileNames: {
+        const auto message = UnpackMessage<FileNamesMessage>(bytes);
+        if (!message || !welcomed_) return false;
+        toldNames_ = true;
+        UseNames(message->any);
+        return true;
+    }
     case RoomMessage::Members: {
         auto message = UnpackMessage<MembersMessage>(bytes);
         if (!message) return false;
+        if (!toldNames_) UseNames(false);
         if (welcomed_ && !match_.Able()) { // 会一起测试的房主，欢迎完先说那个，再说名单
             match_.HostIsOlder();
             news_.match = true;

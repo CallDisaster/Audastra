@@ -70,6 +70,7 @@ public:
     [[nodiscard]] const std::string& Failure() const noexcept { return failure_; } // Mismatch 的具体原因
     [[nodiscard]] const WelcomeMessage& Room() const noexcept { return welcome_; }
     [[nodiscard]] const std::map<std::uint32_t, RoomMember>& Members() const noexcept { return members_; }
+    [[nodiscard]] bool NamesAllowed() const noexcept { return names_; } // 房间里的人都收得下中文名的文件
     [[nodiscard]] RoomRights Rights() const { const auto own = members_.find(welcome_.member); return own == members_.end() ? kEveryArea : own->second.rights; }
     [[nodiscard]] const std::vector<ChatEntry>& Chat() const noexcept { return chat_; }
     [[nodiscard]] const std::vector<RoomTask>& Tasks() const noexcept { return tasks_; }
@@ -113,6 +114,7 @@ private:
     [[nodiscard]] bool OnChange(const SharedChange& change);
     [[nodiscard]] bool Take(const SharedChange& change); // 内容已经查过
     void Remember(const SharedChange& change, std::uint64_t sequence); // 生效之前调用，那时还看得到改之前的内容
+    void UseNames(bool any);
     void Compare();
     [[nodiscard]] bool FinishCompare();
     void AfterResume();
@@ -139,6 +141,7 @@ private:
     unsigned diverged_ = 0;       // 连续几次发现版本号和房间对不上
     bool trustVersions_ = true;   // 对照时版本号相同就当内容相同；对不上过以后这一次逐条比内容
     bool related_ = true;         // 房间的号数和本机记的是同一套
+    bool names_ = false, toldNames_ = false; // 见 FileNamesMessage；toldNames_：这一次连上以后房主说过
 
     std::optional<SnapshotMessage> snapshot_;
     std::map<ItemKey, ItemValue> local_;

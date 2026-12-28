@@ -183,9 +183,11 @@ QJsonObject SavedMembers(const War3Map::QtProject::EditorProject& project) {
 }
 // 各导入一个文件；导入文件的清单（路径、大小、内容）两台应当相同。
 void ImportSample(War3Map::QtProject::EditorProject& project, bool host) {
-    std::vector<std::byte> bytes(2000, host ? std::byte{'h'} : std::byte{'g'});
-    std::vector<War3Map::QtProject::EditorProject::ImportPayload> payloads{{host ? QStringLiteral("war3mapImported\\probe-roof.blp") : QStringLiteral("war3mapImported\\probe-door.blp"),
-        std::make_shared<const std::vector<std::byte>>(std::move(bytes))}};
+    const auto bytes = std::make_shared<const std::vector<std::byte>>(2000, host ? std::byte{'h'} : std::byte{'g'});
+    // 中文名的那个，对方是 0.8.3 或更早的版本时只留在本机
+    std::vector<War3Map::QtProject::EditorProject::ImportPayload> payloads{
+        {host ? QStringLiteral("war3mapImported\\probe-roof.blp") : QStringLiteral("war3mapImported\\probe-door.blp"), bytes},
+        {host ? QStringLiteral("war3mapImported\\屋顶.blp") : QStringLiteral("war3mapImported\\大门.blp"), bytes}};
     (void)project.AddImportPayloads(payloads, true, QStringLiteral("导入文件"));
 }
 QJsonArray PendingFiles(const War3Map::QtProject::EditorProject& project) {

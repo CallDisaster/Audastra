@@ -1,5 +1,6 @@
 #include "War3MapCore/Collab/SharedWorkspace.h"
 
+#include "War3MapCore/Collab/AssetItems.h"
 #include "War3MapCore/DiagnosticTrace.h"
 #include "War3MapCore/Trigger/TriggerNodeReplacement.h"
 
@@ -80,7 +81,7 @@ std::vector<SharedState::LocalEdit> SharedWorkspace::RecordLocal() {
 }
 
 bool SharedWorkspace::Held(const ItemKey& key) const {
-    if (skipped_.contains(key)) return true;
+    if (skipped_.contains(key) || (!names_ && !PlainlyNamed(key))) return true;
     const auto found = refused_.find(key);
     if (found == refused_.end()) return false;
     const auto entry = state_.Items().find(key);
@@ -88,9 +89,10 @@ bool SharedWorkspace::Held(const ItemKey& key) const {
 }
 
 std::vector<ItemKey> SharedWorkspace::HeldItems() const {
-    std::vector<ItemKey> keys(skipped_.begin(), skipped_.end());
-    for (const auto& [key, version] : refused_) if (!skipped_.contains(key) && Held(key)) keys.push_back(key);
-    return keys;
+    auto keys = skipped_;
+    for (const auto& [key, version] : refused_) if (Held(key)) keys.insert(key);
+    if (!names_) for (const auto& key : state_.Unsent()) if (!PlainlyNamed(key)) keys.insert(key);
+    return {keys.begin(), keys.end()};
 }
 
 bool SharedWorkspace::HasUnsent() const {

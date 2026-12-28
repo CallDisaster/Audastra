@@ -20,6 +20,7 @@ inline constexpr std::uint32_t kRoomProtocol = 1; // 消息格式变了就加一
 // 协议号没变，后来的版本又多会了几件事：写在 Hello 的版本号后面（0.8.1+match），房主据此知道哪些话能对他说。
 // 收到认不得的话会断开连接，所以没说过会的，不能把新的话发给他；来宾要等房主先说过，才对房主说。
 inline constexpr std::string_view kMatchAbility = "match"; // 一起测试，见 RoomMatch.h
+inline constexpr std::string_view kNamesAbility = "names"; // 图里的文件能用中文起名，见 FileNamesMessage
 [[nodiscard]] std::string VersionWithAbilities(std::string_view version);
 [[nodiscard]] bool HasAbility(std::string_view version, std::string_view ability);
 
@@ -33,6 +34,7 @@ enum class RoomMessage : std::uint8_t {
     FileInfo = 41, FileData = 42, Snapshot = 43, Items = 44, Closed = 45, NoFile = 46, Tasks = 47, Heard = 48, Channels = 49,
     Succession = 50, Will = 51, HandOver = 52, MeetAnswer = 53,
     Match = 54, MatchNews = 55, MatchGo = 56, MatchData = 57, MatchFile = 58, MatchBlock = 59, AskMatchBlocks = 60,
+    FileNames = 61,
     // 双向：保持连接、测延迟
     Ping = 64, Pong = 65,
 };
@@ -337,6 +339,11 @@ struct MembersMessage {
     static constexpr auto kType = RoomMessage::Members;
     std::vector<RoomMember> members;
     static void Fields(auto& self, auto& archive) { archive(self.members); }
+};
+struct FileNamesMessage { // 只对说过自己会的人说，总在名单前面：名单来了还没听到这个，就是房主不会
+    static constexpr auto kType = RoomMessage::FileNames;
+    bool any = false; // 在房间里的人都收得下中文名的文件；有人收不下时，这样的文件只留在本机
+    static void Fields(auto& self, auto& archive) { archive(self.any); }
 };
 struct SetProfileMessage {
     static constexpr auto kType = RoomMessage::SetProfile;

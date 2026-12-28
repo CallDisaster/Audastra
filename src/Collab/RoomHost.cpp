@@ -1,5 +1,7 @@
 #include "War3MapCore/Collab/RoomHost.h"
 
+#include "War3MapCore/Collab/AssetItems.h"
+
 #include <algorithm>
 #include <array>
 #include <set>
@@ -208,6 +210,7 @@ std::map<std::uint32_t, RoomHost::Member>::iterator RoomHost::Known(const std::s
 void RoomHost::Admit(Connection connection, std::int64_t nowMs, RoomRights rights) {
     auto& link = links_.at(connection);
     const auto hello = *link.hello;
+    if (TooOld(hello)) return Refuse(connection, RefuseReason::Protocol); // 等房主答复的时候可能刚有人放进来
     const auto known = Known(hello.token);
     auto seat = known == members_.end() ? 0 : known->second.seat;
     if (known == members_.end()) while (members_.contains(nextMember_)) ++nextMember_;
@@ -279,7 +282,23 @@ void RoomHost::Hear(Connection connection, Member& member, std::uint64_t number)
     Send(connection, HeardMessage{number});
 }
 
+bool RoomHost::TooOld(const HelloMessage& hello) const {
+    return !HasAbility(hello.version, kNamesAbility) && !std::ranges::all_of(ledger_.Items(), [](const auto& item) { return PlainlyNamed(item.first); });
+}
+
+void RoomHost::SendNames(Connection fresh) {
+    std::vector<Connection> able;
+    bool everyone = true;
+    for (const auto& [connection, link] : links_) {
+        if (!link.member) continue;
+        if (HasAbility(link.hello->version, kNamesAbility)) able.push_back(connection); else everyone = false;
+    }
+    const bool changed = std::exchange(names_, everyone) != everyone;
+    for (const auto connection : able) if (changed || connection == fresh) Send(connection, FileNamesMessage{everyone});
+}
+
 void RoomHost::SendMembers(Connection fresh) {
+    SendNames(fresh);
     Broadcast(MembersMessage{Members()});
     SendSuccession(fresh);
     match_.Meet(People());
@@ -537,6 +556,7 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
         if (link.member || link.hello || !head.in.Ok()) return false;
         if (protocol != kRoomProtocol) { Refuse(connection, RefuseReason::Protocol); return true; }
         if (!hello || !Acceptable(hello->profile) || hello->version.size() > 64 || hello->token.size() > 64) return false;
+        if (TooOld(*hello)) { Refuse(connection, RefuseReason::Protocol); return true; }
         if (!open_) { Drop(connection); return true; } // 刚关门或者让位：他会再找，找得到新的房主
         if (hello->lineage.size() > kLongestLineage) return false;
         link.hello = std::move(hello);
@@ -564,8 +584,8 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
         for (const auto& write : change.writes) if (!ReadableItem(write.key, write.value)) return false;
         change.member = link.member;
         const auto number = change.clientNumber;
-        // 他发出时可能还不知道不让他改；成员名单先到，他会自己退回去。
-        const auto forbidden = [&](const ItemWrite& write) { return !(AreasOf(write.key.kind) & member->info.rights); };
+        // 他发出时可能还不知道不让他改，或者刚进来的人收不下中文名的文件；成员名单先到，他会自己退回去。
+        const auto forbidden = [&](const ItemWrite& write) { return !(AreasOf(write.key.kind) & member->info.rights) || (!names_ && !PlainlyNamed(write.key)); };
         if (std::ranges::any_of(change.writes, forbidden)) { Send(connection, StaleMessage{number}); return true; }
         const auto outcome = ledger_.Submit(std::move(change));
         if (!outcome.accepted) { Send(connection, StaleMessage{number}); return true; }

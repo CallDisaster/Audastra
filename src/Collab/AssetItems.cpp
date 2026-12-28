@@ -67,6 +67,10 @@ bool ReadableAssetItem(const ItemKey& key, const ItemValue& value) {
     return item && (!item->present || MakeAssetItemKey(item->path) == key);
 }
 
+bool PlainlyNamed(const ItemKey& key) noexcept {
+    return key.kind != ItemKind::Asset || std::ranges::all_of(key.id, [](char c) { return static_cast<unsigned char>(c) < 0x80; });
+}
+
 MergedItem MergeAssetSide(const ItemKey& key, const std::string& base, const std::string& theirs, const std::string& mine) {
     MergedItem result{MakeItemValue(theirs), {}, {}};
     const auto from = DecodeAssetItem(base), other = DecodeAssetItem(theirs), own = DecodeAssetItem(mine);

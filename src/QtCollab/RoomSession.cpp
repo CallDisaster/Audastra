@@ -511,6 +511,7 @@ void RoomSession::AfterClient() {
     withdrawn_ |= news.withdrawn;
     if (!document_ || !document_->Workspace().HasIncoming()) withdrawn_ = 0;
     if (news.items && document_) {
+        document_->NoteHeld();
         if (document_->Workspace().HasIncoming()) { if (!integrate_.isActive()) integrate_.start(); }
         else if (HasUnsent()) { if (!flush_.isActive()) flush_.start(); }
         else edited_ = false;

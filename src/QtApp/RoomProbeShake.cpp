@@ -98,7 +98,8 @@ void EditGround(QtProject::EditorProject& project, RoomShake& shake) {
 }
 void ImportFile(QtProject::EditorProject& project, RoomShake& shake) {
     std::vector<std::byte> bytes(static_cast<std::size_t>(100 + shake.Pick(4000)), static_cast<std::byte>(shake.Pick(256)));
-    std::vector<QtProject::EditorProject::ImportPayload> payloads{{QStringLiteral("war3mapImported\\shake-%1.blp").arg(shake.Pick(6)),
+    const auto name = shake.Pick(6);
+    std::vector<QtProject::EditorProject::ImportPayload> payloads{{(name ? QStringLiteral("war3mapImported\\shake-%1.blp") : QStringLiteral("war3mapImported\\乱点%1.blp")).arg(name),
         std::make_shared<const std::vector<std::byte>>(std::move(bytes))}};
     (void)project.AddImportPayloads(payloads, true, QStringLiteral("导入文件"));
 }

@@ -70,6 +70,7 @@ public:
     };
     // withdrawn：不让改的那些刚作废（SharedWorkspace::Withdraw），也从撤销里去掉。
     [[nodiscard]] std::optional<Integrated> Integrate(bool withdrawn = false);
+    void NoteHeld(); // 看一遍哪些内容只留在本机，变了就发 HeldChanged
     // 到现在为止让改的修改都交给房间了；没交出去的那些，作废时从撤销里去掉。
     void Sent();
     // “改成我的”：冲突处换成本机的内容。成功后可以撤销。
@@ -112,7 +113,6 @@ private:
     void FinishMapWrites();
     void AfterUndo(); // 撤销命令返回以后要接着做的
     void CheckCurrent();
-    void NoteHeld();
     void Use(Place place);
     void NumberFrom(MapData::CreationNumbers numbers);
     static void Announce(QUndoStack& stack);

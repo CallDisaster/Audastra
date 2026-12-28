@@ -18,6 +18,8 @@ struct AssetItem {
 [[nodiscard]] ItemValue EncodeAssetItem(const AssetItem& item);
 [[nodiscard]] std::optional<AssetItem> DecodeAssetItem(std::string_view bytes);
 [[nodiscard]] bool ReadableAssetItem(const ItemKey& key, const ItemValue& value);
+// 0.8.3 和更早的编辑器也收得下：不是文件，或者文件名里没有中文。收不下的条目会让它断开连接。
+[[nodiscard]] bool PlainlyNamed(const ItemKey& key) noexcept;
 // 三份都是文本源码时按行合并，都是界面描述时按部件合并；其余的以先到的为准。
 [[nodiscard]] MergedItem MergeAssetSide(const ItemKey& key, const std::string& base, const std::string& theirs, const std::string& mine);
 
