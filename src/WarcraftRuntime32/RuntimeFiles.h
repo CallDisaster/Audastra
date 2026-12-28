@@ -29,12 +29,13 @@ inline bool PlainPath(const std::filesystem::path& path) {
     }
     return true;
 }
+// 只读锁定：开着的时候，从这个文件的哪个名字（硬链接）都改不了它的内容，path 这个名字也删不掉。
 inline HANDLE OpenLockedFile(const std::filesystem::path& path) {
     if (!PlainPath(path)) return INVALID_HANDLE_VALUE;
     const auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     BY_HANDLE_FILE_INFORMATION info{};
     if (handle == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(handle, &info)
-        || (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) || info.nNumberOfLinks != 1) {
+        || (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
         if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
         return INVALID_HANDLE_VALUE;
     }

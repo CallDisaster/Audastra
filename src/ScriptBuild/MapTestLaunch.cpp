@@ -770,6 +770,7 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
     if (!copy.Succeeded()) { Result<MapTestLaunchReceipt> result; result.diagnostics = copy.diagnostics; return result; }
     copy.value.reset();
     // 启动组件/Game.dll在预检与创建进程之间不可被替换或改写。
+    // 同一个文件有几个名字（版本切换器用硬链接省空间）不要紧：只读锁定时从哪个名字都改不了内容，这里用的名字也删不掉。
     struct Files { std::vector<HANDLE> handles; ~Files() { for (auto h : handles) CloseHandle(h); } } files;
     std::string executableFailure;
     const auto verifyExecutable = [&](const std::filesystem::path& path, const std::string& expected) {
@@ -793,14 +794,6 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
         if (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
             CloseHandle(file);
             executableFailure = "测试启动文件 " + name + " 不是普通文件或含符号链接/重解析点，测试已停止。";
-            return false;
-        }
-        if (info.nNumberOfLinks != 1) {
-            CloseHandle(file);
-            executableFailure = info.nNumberOfLinks > 1
-                ? "测试启动文件 " + name + " 存在多个硬链接（链接数=" + std::to_string(info.nNumberOfLinks)
-                    + "，常见于版本切换器或对战平台目录；请改用独立复制的游戏目录），测试已停止。"
-                : "测试启动文件 " + name + " 的文件链接数异常（链接数=0），测试已停止。";
             return false;
         }
         const auto sha = Sha256Handle(file);

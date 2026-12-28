@@ -499,18 +499,27 @@ int wmain(int argc, wchar_t** argv) {
             && std::wstring_view(own) == L"stale-editor-value", "host value overrides the inherited one only in the game tree");
         SetEnvironmentVariableW(L"WARVK_LIVELINK_PIPE", nullptr);
         Require(observed.value->lease->QueryRuntimeEvidence().Succeeded(), "own test evidence survives normal map cleanup");
-        // 硬链接（nNumberOfLinks > 1）：保持安全拒绝，但写明具体文件名与链接数。
+        // 版本切换器用硬链接省空间，同一个 Game.dll 有两个名字：照样能测。只读锁定以后，从另一个名字也改不了、删不掉。
         const auto gameModule = plan.workingDirectory / "Game.dll";
         const auto hardlink = temp.root / "Game-hardlink.dll";
         Require(CreateHardLinkW(hardlink.c_str(), gameModule.c_str(), nullptr) != FALSE, "create hardlink on game module");
-        plan.gameMapCopy = task("owned-hardlinked-game-module");
-        const auto hardlinkResult = Script::detail::LaunchVerifiedMapTestPlan(plan);
-        Require(Code(hardlinkResult, "MAP_TEST_EXECUTABLE_CHANGED")
-            && hardlinkResult.diagnostics.back().message.find("Game.dll") != std::string::npos
-            && hardlinkResult.diagnostics.back().message.find("硬链接") != std::string::npos
-            && hardlinkResult.diagnostics.back().message.find("链接数=2") != std::string::npos,
-            "hardlinked executable reports exact file and link count");
-        Require(!std::filesystem::exists(plan.gameMapCopy), "hardlinked failure cleans unstarted short copy");
+        {
+            const HANDLE locked = CreateFileW(gameModule.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            Require(locked != INVALID_HANDLE_VALUE, "lock the game module like the launcher does");
+            const HANDLE other = CreateFileW(hardlink.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            const auto refused = GetLastError();
+            if (other != INVALID_HANDLE_VALUE) CloseHandle(other);
+            const bool deleted = DeleteFileW(gameModule.c_str()) != FALSE;
+            CloseHandle(locked);
+            Require(other == INVALID_HANDLE_VALUE && refused == ERROR_SHARING_VIOLATION && !deleted, "a locked file keeps its name and cannot be changed through another one");
+        }
+        auto linked = evidencePlan;
+        linked.gameModuleSha256 = plan.gameModuleSha256;
+        linked.gameMapCopy = task("owned-hardlinked-game-module");
+        linked.arguments = {L"--exit-code", L"0", L"0"};
+        auto linkedRun = Script::detail::LaunchVerifiedMapTestPlan(linked); Success(linkedRun, "a game module with two names is launched");
+        WaitTerminal(linkedRun.value->lease);
+        Success(linkedRun.value->lease->Cleanup(), "hardlinked game run cleanup");
         Require(DeleteFileW(hardlink.c_str()) != FALSE, "remove temporary hardlink");
 
         // 其他程序持写入句柄占用（ERROR_SHARING_VIOLATION）：保持安全拒绝，但写明具体文件名与 Win32=32。
