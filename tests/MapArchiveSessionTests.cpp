@@ -413,6 +413,7 @@ struct Placed {
     std::string name; // "#hash"、"#blocks" 是两张表，其它 "#" 开头的不属于任何文件
     std::vector<std::byte> data;
     std::uint32_t flags = Mpq::kFileExists | Mpq::kFileSingleUnit;
+    bool editor = false; // 按原版编辑器的算法记名字
 };
 std::filesystem::path PlaceArchive(const std::filesystem::path& path, const std::vector<Placed>& order) {
     const auto& crypt = Mpq::MpqCrypt::Instance();
@@ -439,8 +440,8 @@ std::filesystem::path PlaceArchive(const std::filesystem::path& path, const std:
         PutU32(blocks, index * 16 + 8, size); PutU32(blocks, index * 16 + 12, piece.flags);
         auto bucket = crypt.HashString(piece.name, Mpq::MpqCrypt::HashType::TableOffset) & (hashCount - 1);
         while (hash[bucket * 16 + 12] != std::byte{0xFF}) bucket = (bucket + 1) & (hashCount - 1);
-        PutU32(hash, bucket * 16, crypt.HashString(piece.name, Mpq::MpqCrypt::HashType::NameA));
-        PutU32(hash, bucket * 16 + 4, crypt.HashString(piece.name, Mpq::MpqCrypt::HashType::NameB));
+        const auto [first, second] = piece.editor ? crypt.EditorNameHashes(piece.name) : crypt.NameHashes(piece.name);
+        PutU32(hash, bucket * 16, first); PutU32(hash, bucket * 16 + 4, second);
         PutU32(hash, bucket * 16 + 8, 0); PutU32(hash, bucket * 16 + 12, index);
     }
     crypt.EncryptBlock(hash.data(), hash.size(), crypt.HashString("(hash table)", Mpq::MpqCrypt::HashType::FileKey));
@@ -584,9 +585,75 @@ void TestStaleChecksumsAreCleared() {
     Require(save(odd) == odd, "a table of the wrong size, which the game does not read, stays as it is");
 }
 
-// 清单里的中文名、不规矩的名字当成没有名字：图照样能保存，那些文件和清单原样留着。
+// 中文名（UTF-8）和别的名字一样：能换、能加、能删，存好再打开还在。
+void TestChineseNamesAreNames() {
+    TempDirectory directory;
+    const auto source = CreateOpaqueSource(directory, false, "资源\\背景.bin", "known.bin\r\n资源\\背景.bin\r\n");
+    auto session = MapArchiveSession::Open(source);
+    RequireSuccess(session, "a Chinese name is a name");
+    Require(!session.value->HasOpaqueMembers() && session.value->HasMember("资源/背景.BIN")
+        && session.value->ReadMember("资源\\背景.bin").value == std::optional(Bytes("secret-raw-12345")), "it is listed and read like any other");
+    const auto renamed = directory.Path() / "renamed.w3x";
+    const std::vector<MemberReplacement> named{{"资源\\背景.bin", Bytes("new")}, {"图标\\新的.blp", Bytes("added")}};
+    const std::vector<std::string> gone{"known.bin"};
+    RequireSuccess(session.value->SaveCandidate(renamed, named, gone), "replace, add and remove");
+    auto after = MapArchiveSession::Open(renamed);
+    RequireSuccess(after, "open the saved map");
+    Require(!after.value->HasOpaqueMembers() && after.value->ReadMember("资源\\背景.bin").value == std::optional(Bytes("new"))
+        && after.value->ReadMember("图标\\新的.blp").value == std::optional(Bytes("added")) && !after.value->HasMember("known.bin"),
+        "the names and contents are what was saved");
+}
+
+// 原版编辑器存的中文名文件，游戏的算法找不到：按名字照样读得到，在这里存一次，名字就按游戏的算法记好了。
+void TestNamesStoredByTheWorldEditor() {
+    TempDirectory directory;
+    constexpr auto plain = Mpq::kFileExists | Mpq::kFileSingleUnit;
+    const std::string chinese = "war3mapImported\\图标.tga", gbk = "war3mapImported\\\xB1\xB3\xBE\xB0.tga", readable = "war3mapImported\\背景.tga";
+    const auto notes = [](const auto& diagnostics) { return std::ranges::count_if(diagnostics, [](const Diagnostic& item) { return item.code == "LISTFILE_EDITOR_NAMES"; }); };
+    // 两个数是真的原版编辑器存在图里的。
+    const auto& crypt = Mpq::MpqCrypt::Instance();
+    Require(crypt.EditorNameHashes(chinese) == Mpq::MpqCrypt::NamePair{0x879C177A, 0xF9722E6F} && crypt.NameHashes(chinese) != crypt.EditorNameHashes(chinese)
+        && crypt.EditorNameHashes("war3map.j") == crypt.NameHashes("war3map.j"), "only names with other letters are stored differently");
+    const auto listed = Bytes("known.bin\r\n" + chinese + "\r\n" + gbk + "\r\n");
+    const auto source = PlaceArchive(directory.Path() / "editor.w3x", {{"known.bin", Bytes("known")}, {chinese, Bytes("icon"), plain, true},
+        {gbk, Bytes("background"), plain, true}, {"(listfile)", listed}, {"#hash"}, {"#blocks"}});
+    auto session = MapArchiveSession::Open(source);
+    RequireSuccess(session, "open a map the World Editor saved");
+    Require(!session.value->HasOpaqueMembers() && session.value->ReadMember(chinese).value == std::optional(Bytes("icon"))
+        && session.value->ReadMember(readable).value == std::optional(Bytes("background")), "both files are read by their names");
+    Require(!session.value->OpenedDirectoryLacks(chinese) && !session.value->OpenedDirectoryLacks(readable), "they are not called missing");
+    const std::vector<std::string> wanted{chinese, readable, "war3mapImported\\没有.tga"};
+    const auto exact = session.value->CaptureExactMembers(wanted);
+    RequireSuccess(exact, "ask for the names one by one");
+    Require((*exact.value)[0].present && (*exact.value)[1].present && !(*exact.value)[2].present, "only the third is not there");
+    auto before = Mpq::MpqArchive::OpenReadOnly(source);
+    RequireSuccess(before, "open the archive");
+    Require(before.value->EditorStoredNames().size() == 2 && notes(before.value->ListFilesStrict().diagnostics) == 1, "the archive says how they are stored");
+    const auto target = directory.Path() / "saved.w3x";
+    const std::vector<MemberReplacement> edits{{"known.bin", Bytes("changed")}};
+    RequireSuccess(session.value->SaveCandidate(target, edits), "save the map");
+    auto after = Mpq::MpqArchive::OpenReadOnly(target);
+    RequireSuccess(after, "open the saved map");
+    Require(after.value->EditorStoredNames().empty() && notes(after.value->ListFilesStrict().diagnostics) == 0
+        && after.value->ReadFile(chinese).value == std::optional(Bytes("icon")) && after.value->ReadFile(readable).value == std::optional(Bytes("background")),
+        "now the names are stored the way the game looks for them");
+    // 图里还有认不出名字的文件：表原样留着，这些文件还是按名字读得到、换得掉。
+    const auto mixed = PlaceArchive(directory.Path() / "mixed.w3x", {{"known.bin", Bytes("known")}, {chinese, Bytes("icon"), plain, true},
+        {"hidden.bin", Bytes("hidden")}, {"(listfile)", listed}, {"#hash"}, {"#blocks"}});
+    auto partly = MapArchiveSession::Open(mixed);
+    RequireSuccess(partly, "open a map with a nameless file as well");
+    Require(partly.value->OpaqueMemberCount() == 1 && partly.value->ReadMember(chinese).value == std::optional(Bytes("icon")), "one file has no name");
+    const auto kept = directory.Path() / "kept.w3x";
+    const std::vector<MemberReplacement> icon{{chinese, Bytes("another icon")}};
+    RequireSuccess(partly.value->SaveCandidate(kept, icon), "replace the file");
+    auto again = MapArchiveSession::Open(kept);
+    RequireSuccess(again, "open it again");
+    Require(again.value->ReadMember(chinese).value == std::optional(Bytes("another icon")) && again.value->OpaqueMemberCount() == 1, "the file is replaced");
+}
+
+// 清单里不是 UTF-8 的名字、不规矩的名字当成没有名字：图照样能保存，那些文件和清单原样留着。
 void TestUnusableListedNamesAreKeptAsTheyAre() {
-    for (const std::string name : {"资源\\背景.bin", "\xB1\xB3\xBE\xB0.bin", "bad?.bin", "tail .\\x.bin", "dot..\\x.bin"}) {
+    for (const std::string name : {"资源\\\xB1\xB3\xBE\xB0.bin", "\xB1\xB3\xBE\xB0.bin", "bad?.bin", "tail .\\x.bin", "dot..\\x.bin"}) {
         TempDirectory directory;
         const std::string listed = "known.bin\r\n\r\n" + name + "\r\n";
         const auto source = CreateOpaqueSource(directory, false, name, listed);
@@ -607,7 +674,7 @@ void TestUnusableListedNamesAreKeptAsTheyAre() {
     }
     // 名字对不上任何文件：每个块都有名字，照常完整保存。
     TempDirectory directory;
-    auto stale = MapArchiveSession::Open(CreateOpaqueSource(directory, false, "opaque.bin", "known.bin\r\nopaque.bin\r\n背景.bin\r\n"));
+    auto stale = MapArchiveSession::Open(CreateOpaqueSource(directory, false, "opaque.bin", "known.bin\r\nopaque.bin\r\n\xB1\xB3.bin\r\n背景.bin\r\n"));
     RequireSuccess(stale, "an unusable name of a file that is not there is ignored");
     Require(!stale.value->HasOpaqueMembers() && stale.value->Members().size() == 2, "every file has a name");
 }
@@ -1828,6 +1895,8 @@ int main() {
         TestStrongSignatureIsDroppedOnSave();
         TestOpaqueMemberPreservedByAppendOnlyPatch();
         TestRepeatedOpaqueSavesDoNotGrow();
+        TestChineseNamesAreNames();
+        TestNamesStoredByTheWorldEditor();
         TestUnusableListedNamesAreKeptAsTheyAre();
         TestStaleChecksumsAreCleared();
         TestExactMemberCaptureDistinguishesOpaqueMissingAndEmpty();

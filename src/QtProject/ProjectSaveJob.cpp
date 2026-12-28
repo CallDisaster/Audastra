@@ -1,6 +1,7 @@
 #include "ProjectSaveJob.h"
 #include "ProjectDocumentHistory.h"
 #include "PendingImportPayload.h"
+#include "War3MapCore/IO/PathText.h"
 #include "War3MapCore/VerifiedFile.h"
 #include "War3MapCore/Services/TerrainPathingSave.h"
 
@@ -157,7 +158,7 @@ void EditorProject::RunProjectSave(ProjectSaveJob& job) {
                             return Failed(tr("克隆来源的 native 基线与实际源成员不同或不可读"));
                     } else {
                         // 沿用归档打开时已捕获的投影资格；不借用可变 EditorProject。
-                        const auto original = ReadVerifiedFile(job.sourceRoot_ / std::filesystem::path(*baseline.directoryMember), baseline.directorySha256, 256ull * 1024 * 1024, control);
+                        const auto original = ReadVerifiedFile(job.sourceRoot_ / IO::PathFromUtf8(*baseline.directoryMember), baseline.directorySha256, 256ull * 1024 * 1024, control);
                         if (!original.Succeeded() || !original.value || !EqualProjectSaveBytes(*original.value, baseline.expected, control))
                             return Failed(tr("克隆来源的 native 基线与实际源成员不同或不可读"));
                     }

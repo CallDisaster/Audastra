@@ -135,6 +135,7 @@ add_library(War3MapCore STATIC
     Types.cpp
     Workspace.cpp
     Mpq/ArchiveCandidateService.cpp
+    Mpq/MemberName.cpp
     Mpq/MpqArchive.cpp
     Mpq/MpqTableAudit.cpp
     Mpq/MpqCrypt.cpp

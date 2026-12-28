@@ -16,33 +16,8 @@ namespace {
 constexpr std::size_t kCategoryCount = static_cast<std::size_t>(MapSizeCategory::Count);
 std::size_t Index(MapSizeCategory category) { return static_cast<std::size_t>(category); }
 
-bool Utf8(std::string_view text) {
-    for (std::uint32_t offset = 0; offset < text.size();) {
-        const auto scalar = Text::ReadSourceScalar(text, offset, Text::SourceEncoding::Utf8);
-        if (!scalar.Succeeded() || !scalar.value || !scalar.value->bytes) return false;
-        offset += scalar.value->bytes;
-    }
-    return true;
-}
-struct Path {
-    std::string key;
-    bool nonAscii = false;
-};
-std::optional<Path> MemberPath(std::string_view text) {
-    if (!Utf8(text)) return {};
-    const auto canonical = Resources::CanonicalImportPath(text);
-    if (canonical.Succeeded() && canonical.value) return Path{*canonical.value, false};
-    // 有效UTF8来源继续统计。只把非ASCII字节替为安全字符来复用相对路径/组件安全门；
-    // 真正identity保留原UTF8字节，仅统一分隔符及ASCII大小写，不猜Unicode大小写或目录别名。
-    std::string shape(text);
-    bool nonAscii = false;
-    for (auto& character : shape) if (static_cast<unsigned char>(character) >= 0x80) {
-        character = 'X'; nonAscii = true;
-    }
-    if (!nonAscii || !Resources::CanonicalImportPath(shape).Succeeded()) return {};
-    auto key = Text::UpperAscii(text);
-    std::replace(key.begin(), key.end(), '/', '\\');
-    return Path{std::move(key), true};
+std::optional<std::string> MemberPath(std::string_view text) {
+    return Resources::CanonicalImportPath(text).value;
 }
 MapSizeCategory Category(std::string_view key) {
     const auto dot = key.find_last_of('.');
@@ -102,8 +77,8 @@ struct Item {
     std::string key;
     bool ambiguous = false, removed = false;
 };
-struct Edit { std::string from, displayTo; std::optional<Path> to; bool deleted = false; };
-struct Pending { MapSizePendingMetadata metadata; Path path; };
+struct Edit { std::string from, displayTo; std::optional<std::string> to; bool deleted = false; };
+struct Pending { MapSizePendingMetadata metadata; std::string path; };
 
 class Analysis {
 public:
@@ -149,11 +124,6 @@ public:
         const bool sourceClosed = context_.membersComplete && !membersTruncated_ && !context_.opaqueMemberCount && !context_.opaqueMemberCountUnknown;
         report_.baseline.state = TotalsState(report_.baseline, sourceClosed);
         report_.effective.state = report_.effectiveUnknown ? MapSizeState::Unknown : TotalsState(report_.effective, sourceClosed);
-        // UTF8非ASCII路径大小正常计数，但不把保守的ASCII-only身份称为完整Unicode去重证明。
-        if (report_.nonAsciiRows) {
-            if (baselineNonAscii_ && report_.baseline.state == MapSizeState::Ready) report_.baseline.state = MapSizeState::Partial;
-            if (report_.effective.state == MapSizeState::Ready) report_.effective.state = MapSizeState::Partial;
-        }
         if (!MakeTop(sourceClosed)) return Result<MapSizeReport>::Failure("MapSizeAnalysis", "MAP_SIZE_OUTPUT_BUDGET", "输出预算不足以容纳固定统计与诊断，未返回超预算报告。");
         report_.state = report_.baseline.state == MapSizeState::Ready && report_.effective.state == MapSizeState::Ready
             ? MapSizeState::Ready : report_.baseline.state != MapSizeState::Unknown || report_.effective.state != MapSizeState::Unknown
@@ -169,7 +139,7 @@ private:
         if (report_.examinedMetadataRows == options_.maxMetadataRows) { report_.inputTruncated = true; return false; }
         ++report_.examinedMetadataRows; return true;
     }
-    std::optional<Path> ReadPath(std::string_view text) {
+    std::optional<std::string> ReadPath(std::string_view text) {
         if (text.size() > options_.maxPathBytes) { Warn("MAP_SIZE_PATH_INVALID", "成员路径过长或不安全，没有截短路径后猜身份。"); return {}; }
         if (text.size() > options_.maxTotalPathBytes - report_.processedPathBytes) {
             report_.inputTruncated = true; pathBudgetExhausted_ = true;
@@ -178,9 +148,6 @@ private:
         report_.processedPathBytes += text.size();
         auto path = MemberPath(text);
         if (!path) Warn("MAP_SIZE_PATH_INVALID", "成员路径编码无效或不安全，未改写、替换或猜测其来源身份。");
-        else if (path->nonAscii) {
-            Warn("MAP_SIZE_NON_ASCII_IDENTITY", "有效UTF8非ASCII路径保留原路径并统计大小；只比较分隔符和ASCII大小写，不猜Unicode别名或授予资源导航。");
-        }
         return path;
     }
     void CaptureMembers() {
@@ -191,12 +158,11 @@ private:
                 if (pathBudgetExhausted_) { membersTruncated_ = true; break; }
                 ++report_.invalidPathRows; ++invalidMembers_; continue;
             }
-            MapSizeRow row; row.identity = "member/" + path->key;
+            MapSizeRow row; row.identity = "member/" + *path;
             row.originalPath = row.currentPath = member.path; row.originalLogicalBytes = row.currentLogicalBytes = member.logicalBytes;
-            row.category = Category(path->key); row.trust = member.logicalBytes ? MapSizeByteTrust::OwnedMetadata : MapSizeByteTrust::Unknown;
-            row.nonAsciiIdentity = path->nonAscii; row.managedMember = Managed(path->key);
-            if (path->nonAscii) { ++report_.nonAsciiRows; baselineNonAscii_ = true; }
-            baseline_.push_back({std::move(row), std::move(path->key)});
+            row.category = Category(*path); row.trust = member.logicalBytes ? MapSizeByteTrust::OwnedMetadata : MapSizeByteTrust::Unknown;
+            row.managedMember = Managed(*path);
+            baseline_.push_back({std::move(row), std::move(*path)});
         }
     }
     void CaptureEdits() {
@@ -207,12 +173,11 @@ private:
                 if (pathBudgetExhausted_) { overlayTruncated_ = true; break; }
                 ++report_.invalidPathRows; invalidOverlaySource_ = true; continue;
             }
-            Edit edit; edit.from = std::move(from->key); edit.deleted = metadata.to.empty();
+            Edit edit; edit.from = std::move(*from); edit.deleted = metadata.to.empty();
             if (!edit.deleted) edit.to = ReadPath(metadata.to);
             if (edit.to) edit.displayTo = metadata.to;
             if (pathBudgetExhausted_) { overlayTruncated_ = true; break; }
             if (!edit.deleted && !edit.to) ++report_.invalidPathRows;
-            if (from->nonAscii || (edit.to && edit.to->nonAscii)) ++report_.nonAsciiRows;
             edits_.push_back(std::move(edit));
         }
     }
@@ -224,7 +189,6 @@ private:
                 if (pathBudgetExhausted_) { overlayTruncated_ = true; break; }
                 ++report_.invalidPathRows; invalidOverlaySource_ = true; continue;
             }
-            if (path->nonAscii) ++report_.nonAsciiRows;
             auto bounded = metadata;
             if (bounded.trust != MapSizeByteTrust::OwnedMetadata && bounded.trust != MapSizeByteTrust::ReportedUnverified
                 && bounded.trust != MapSizeByteTrust::Unknown) {
@@ -272,11 +236,11 @@ private:
             const auto& edit = edits_[indices.front()];
             if (edit.deleted) { found.removed = true; ++report_.deletedRows; continue; }
             if (!edit.to) { MarkUnknown(found); continue; }
-            if (Managed(edit.to->key)) {
+            if (Managed(*edit.to)) {
                 MarkUnknown(found); Warn("MAP_SIZE_EDIT_SOURCE_AMBIGUOUS", "资源编辑原始来源重复、歧义或属于受管成员，未猜测当前大小。"); continue;
             }
-            found.key = edit.to->key; found.row.currentPath = edit.displayTo;
-            found.row.category = Category(found.key); found.row.nonAsciiIdentity = found.row.nonAsciiIdentity || edit.to->nonAscii;
+            found.key = *edit.to; found.row.currentPath = edit.displayTo;
+            found.row.category = Category(found.key);
             found.row.managedMember = false; found.row.origin = MapSizeRowOrigin::Renamed;
         }
         if (report_.effectiveUnknown) Warn("MAP_SIZE_OVERLAY_UNKNOWN", "资源编辑态未完整可信地应用，当前大小未知；原始快照统计仍保留。");
@@ -285,19 +249,19 @@ private:
         std::map<std::string, std::vector<std::size_t>> currentRows;
         for (std::size_t index = 0; index < current_.size(); ++index) if (!current_[index].removed) currentRows[current_[index].key].push_back(index);
         for (const auto& pending : pending_) {
-            auto& indices = currentRows[pending.path.key];
+            auto& indices = currentRows[pending.path];
             if (indices.size() == 1 && current_[indices.front()].row.origin != MapSizeRowOrigin::PendingImport
                 && current_[indices.front()].row.origin != MapSizeRowOrigin::PendingReplacement) {
                 auto& found = current_[indices.front()];
                 found.row.currentPath = pending.metadata.path; found.row.currentLogicalBytes = pending.metadata.logicalBytes;
                 found.row.trust = pending.metadata.logicalBytes ? pending.metadata.trust : MapSizeByteTrust::Unknown;
-                found.row.origin = MapSizeRowOrigin::PendingReplacement; found.row.nonAsciiIdentity = found.row.nonAsciiIdentity || pending.path.nonAscii;
+                found.row.origin = MapSizeRowOrigin::PendingReplacement;
             } else {
-                MapSizeRow row; row.identity = "pending/" + pending.path.key; row.currentPath = pending.metadata.path;
+                MapSizeRow row; row.identity = "pending/" + pending.path; row.currentPath = pending.metadata.path;
                 row.currentLogicalBytes = pending.metadata.logicalBytes; row.trust = pending.metadata.logicalBytes ? pending.metadata.trust : MapSizeByteTrust::Unknown;
-                row.category = Category(pending.path.key); row.origin = MapSizeRowOrigin::PendingImport;
-                row.nonAsciiIdentity = pending.path.nonAscii; row.managedMember = Managed(pending.path.key);
-                indices.push_back(current_.size()); current_.push_back({std::move(row), pending.path.key});
+                row.category = Category(pending.path); row.origin = MapSizeRowOrigin::PendingImport;
+                row.managedMember = Managed(pending.path);
+                indices.push_back(current_.size()); current_.push_back({std::move(row), pending.path});
             }
         }
     }
@@ -325,7 +289,7 @@ private:
             const auto count = (std::min)(std::size_t{20}, ordered.size());
             for (std::size_t index = 0; index < count; ++index) {
                 auto row = ordered[index]->row;
-                row.navigationAllowed = sourceClosed && !row.nonAsciiIdentity && !row.managedMember;
+                row.navigationAllowed = sourceClosed && !row.managedMember;
                 const auto bytes = 384 + 6 * (row.identity.size() + row.currentPath.size() + row.originalPath.size());
                 if (bytes > options_.maxResultBytes - bill) { report_.outputTruncated = true; break; }
                 bill += bytes; report_.top20.push_back(std::move(row));
@@ -346,7 +310,7 @@ private:
     std::vector<Edit> edits_;
     std::vector<Pending> pending_;
     std::size_t invalidMembers_ = 0;
-    bool membersTruncated_ = false, overlayTruncated_ = false, pathBudgetExhausted_ = false, invalidOverlaySource_ = false, baselineNonAscii_ = false;
+    bool membersTruncated_ = false, overlayTruncated_ = false, pathBudgetExhausted_ = false, invalidOverlaySource_ = false;
 };
 }
 
@@ -365,7 +329,7 @@ Result<MapSizeReport> AnalyzeMapSize(const MapSizeContext& context, std::string_
         || !options.maxTotalPathBytes || options.maxTotalPathBytes > 8 * 1024 * 1024 || !options.maxResultBytes || options.maxResultBytes > 256 * 1024)
         return Result<MapSizeReport>::Failure("MapSizeAnalysis", "MAP_SIZE_OPTIONS_INVALID", "元数据、路径或输出预算不在允许范围内。");
     if (context.contextRevision.empty() || context.contextRevision.size() > 1024 || context.contextRevision.find('\0') != std::string::npos
-        || !Utf8(context.contextRevision) || context.contextRevision != expectedContextRevision)
+        || !Text::IsUtf8(context.contextRevision) || context.contextRevision != expectedContextRevision)
         return Result<MapSizeReport>::Failure("MapSizeAnalysis", "MAP_SIZE_REVISION_MISMATCH", "工程上下文修订无效或已变化，未用旧结果替代当前地图。");
     if (context.sourceKind != MapSizeSourceKind::ArchiveMembers && context.sourceKind != MapSizeSourceKind::DirectorySnapshot)
         return Result<MapSizeReport>::Failure("MapSizeAnalysis", "MAP_SIZE_SOURCE_INVALID", "来源不是已冻结的归档命名成员或目录快照。");

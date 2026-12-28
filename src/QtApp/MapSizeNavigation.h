@@ -17,7 +17,7 @@ namespace War3Map::QtApp {
     const Services::MapSizeRow& row, std::span<const QtProject::AssetEntry> entries) {
     using Origin = Services::MapSizeRowOrigin;
     using Trust = Services::MapSizeByteTrust;
-    if (!row.navigationAllowed || row.managedMember || row.nonAsciiIdentity || !row.currentLogicalBytes
+    if (!row.navigationAllowed || row.managedMember || !row.currentLogicalBytes
         || (row.trust != Trust::OwnedMetadata && row.trust != Trust::ReportedUnverified)
         || row.currentPath.empty() || row.currentPath.size() > 2048 || row.originalPath.size() > 2048
         || row.currentPath.find('\0') != std::string::npos || row.originalPath.find('\0') != std::string::npos)

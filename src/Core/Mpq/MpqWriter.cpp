@@ -1,4 +1,5 @@
 #include "War3MapCore/IO/PathText.h"
+#include "War3MapCore/Mpq/MemberName.h"
 #include "War3MapCore/Mpq/MpqWriter.h"
 
 #include "War3MapCore/Mpq/MpqArchive.h"
@@ -10,7 +11,6 @@
 #include <Windows.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cstring>
 #include <limits>
 #include <span>
@@ -42,57 +42,8 @@ bool NextPow2(std::uint64_t v, std::uint32_t& output) {
 }
 
 Result<std::string> CanonicalBuildName(std::string_view name) {
-    if (name.empty() || name.front() == '/' || name.front() == '\\') {
-        return Result<std::string>::Failure(
-            "Mpq", "BUILD_NAME_UNSAFE", "archive member name is empty or absolute");
-    }
-    std::string canonical;
-    canonical.reserve(name.size());
-    bool componentStart = true;
-    std::string component;
-    auto componentSafe = [](std::string_view value) {
-        if (value.empty() || value == "." || value == ".." ||
-            value.back() == '.' || value.back() == ' ') {
-            return false;
-        }
-        std::string upper;
-        upper.reserve(value.size());
-        for (const unsigned char c : value) {
-            upper.push_back(static_cast<char>(std::toupper(c)));
-        }
-        const std::string stem = upper.substr(0, upper.find('.'));
-        static const std::set<std::string> kReserved{
-            "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5",
-            "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
-            "LPT6", "LPT7", "LPT8", "LPT9"};
-        return !kReserved.contains(stem);
-    };
-    for (const unsigned char raw : name) {
-        if (raw < 0x20 || raw >= 0x7F || raw == ':' || raw == '"' ||
-            raw == '<' || raw == '>' || raw == '|' || raw == '?' || raw == '*') {
-            return Result<std::string>::Failure(
-                "Mpq", "BUILD_NAME_UNSAFE", "archive member name contains unsafe bytes");
-        }
-        const char c = static_cast<char>(raw);
-        if (c == '/' || c == '\\') {
-            if (componentStart || !componentSafe(component)) {
-                return Result<std::string>::Failure(
-                    "Mpq", "BUILD_NAME_UNSAFE", "archive member path is not canonical");
-            }
-            canonical.push_back('\\');
-            component.clear();
-            componentStart = true;
-            continue;
-        }
-        canonical.push_back(static_cast<char>(std::toupper(raw)));
-        component.push_back(c);
-        componentStart = false;
-    }
-    if (componentStart || !componentSafe(component)) {
-        return Result<std::string>::Failure(
-            "Mpq", "BUILD_NAME_UNSAFE", "archive member path is not canonical");
-    }
-    return Result<std::string>::Success(std::move(canonical));
+    if (auto normalized = NormalizeMemberName(name)) return Result<std::string>::Success(std::move(*normalized));
+    return Result<std::string>::Failure("Mpq", "BUILD_NAME_UNSAFE", "有个文件名写不进地图：不能是空的、绝对路径、设备名，也不能有 : \" < > | ? * 这些符号。");
 }
 
 Status WriteHandle(

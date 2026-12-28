@@ -9,6 +9,7 @@ namespace War3Map { class ProjectSaveControl; }
 #include <cstdint>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -211,6 +212,9 @@ public:
     [[nodiscard]] std::vector<MpqHashEntry> HashTableEntries() const;
     [[nodiscard]] std::vector<MpqBlockEntry> BlockTableEntries() const;
     [[nodiscard]] const std::vector<std::string>& RawListfileNames() const noexcept;
+    // 原版编辑器存的中文名文件（统一写法的名字 → 块编号）：它把名字算错了，游戏找不到，这里照样按名字读得到。
+    // 它用旧的中文编码写进清单的，RawListfileNames 里已经换成 UTF-8。
+    [[nodiscard]] const std::map<std::string, std::uint32_t>& EditorStoredNames() const noexcept;
 
 private:
     [[nodiscard]] Result<std::vector<std::uint32_t>> PrepareOpaquePreservingPatchInputs(

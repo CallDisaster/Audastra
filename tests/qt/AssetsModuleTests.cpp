@@ -658,10 +658,14 @@ void AssetsModuleTests::ExplorerFoldersMoveRenameDeleteWithUndo() {
     undo->redo();
     QCOMPARE(project.assetEdits_.size(), std::size_t{1});
 
-    // 非法名称（中文）被拒绝，不入撤销栈。
+    // 非法名称被拒绝，不入撤销栈；中文名字可以用。
     const int before = undo->count();
-    QVERIFY(!module.RenameAsset(QStringLiteral("Units\\Foo.mdx"), QStringLiteral("Units\\英雄.mdx")).isEmpty());
+    QVERIFY(!module.RenameAsset(QStringLiteral("Units\\Foo.mdx"), QStringLiteral("Units\\Foo?.mdx")).isEmpty());
     QCOMPARE(undo->count(), before);
+    QVERIFY(module.RenameAsset(QStringLiteral("Units\\Foo.mdx"), QStringLiteral("Units\\英雄.mdx")).isEmpty());
+    QCOMPARE(project.assetEdits_.back().to, QStringLiteral("Units\\英雄.mdx"));
+    undo->undo();
+    QCOMPARE(project.assetEdits_.size(), std::size_t{1});
 
     // 重命名文件夹：其中全部资源一起移动。
     QVERIFY(module.RenameFolder(QStringLiteral("Units"), QStringLiteral("Models")).isEmpty());
@@ -742,8 +746,10 @@ void AssetsModuleTests::PropertiesDialogValidatesCustomPath() {
         custom->setChecked(true);
         path->setText(QStringLiteral("ReplaceableTextures\\CommandButtons\\BTNOk.blp")); // 重名
         QVERIFY(!ok->isEnabled());
-        path->setText(QStringLiteral("图标\\BTNHero.blp")); // 非 ASCII
+        path->setText(QStringLiteral("图标\\BTN?.blp"));
         QVERIFY(!ok->isEnabled());
+        path->setText(QStringLiteral("图标\\BTN英雄.blp")); // 中文名和别的名字一样
+        QVERIFY(ok->isEnabled());
         path->setText(QStringLiteral("ReplaceableTextures\\CommandButtons\\BTNHero.blp"));
         QVERIFY(ok->isEnabled());
         checked = true;
@@ -830,7 +836,7 @@ void AssetsModuleTests::UsagesOpenTheirPlace() {
     QVERIFY(project.editTrackingReady_ && !project.editTrackingFailed_);
     bool stayed = false;
     QVERIFY(!LookAtUsages(module, path, [&](QDialog& dialog, QTreeWidget& list) {
-        rename(dialog, QStringLiteral("图标\\BTNHero.blp"));
+        rename(dialog, QStringLiteral("..\\BTNHero.blp"));
         open(list, 0);
         stayed = dialog.isVisible();
     }).isEmpty());

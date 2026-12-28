@@ -7,7 +7,6 @@ add_library(audastra-own-lua-game-data STATIC
     "${CMAKE_CURRENT_LIST_DIR}/../../Core/Resources/ImportTable.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../../Core/Text/SlkCells.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../../Core/Text/TextUtil.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/../../Core/Text/SourceEncoding.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../../Jass/JassLexer.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../../Jass/JassParser.cpp")
 target_link_libraries(audastra-own-lua-game-data PUBLIC audastra-own-lua-mpq PRIVATE audastra-own-lua-host bcrypt)

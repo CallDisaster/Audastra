@@ -271,20 +271,22 @@ struct ArchiveExactReadLease {
 };
 
 namespace {
+std::uint64_t NameHash(std::string_view name) {
+    const auto [first, second] = Mpq::MpqCrypt::Instance().NameHashes(name);
+    return std::uint64_t{first} << 32 | second;
+}
 std::shared_ptr<const std::vector<std::uint64_t>> NameHashes(const Mpq::MpqArchive& archive) {
     auto hashes = std::make_shared<std::vector<std::uint64_t>>();
     for (const auto& entry : archive.HashTableEntries())
         if (entry.blockIndex != Mpq::kMpqHashEmpty && entry.blockIndex != Mpq::kMpqHashDeleted)
             hashes->push_back(std::uint64_t{entry.name1} << 32 | entry.name2);
+    for (const auto& [name, block] : archive.EditorStoredNames()) hashes->push_back(NameHash(name)); // 按名字也读得到，不能说没有
     std::sort(hashes->begin(), hashes->end());
     hashes->shrink_to_fit();
     return hashes;
 }
 bool ListsName(const std::vector<std::uint64_t>& hashes, std::string_view canonical) {
-    const auto& crypt = Mpq::MpqCrypt::Instance();
-    return std::binary_search(hashes.begin(), hashes.end(),
-        std::uint64_t{crypt.HashString(canonical, Mpq::MpqCrypt::HashType::NameA)} << 32
-            | crypt.HashString(canonical, Mpq::MpqCrypt::HashType::NameB));
+    return std::binary_search(hashes.begin(), hashes.end(), NameHash(canonical));
 }
 }
 
@@ -755,8 +757,7 @@ Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureMembers(
         std::map<std::pair<std::uint32_t, std::uint32_t>, std::size_t> queriedHashes;
         for (std::size_t index = 0; index < canonicalNames.size(); ++index) {
             const auto& name = canonicalNames[index];
-            if (!queriedHashes.emplace(std::pair{crypt.HashString(name, Mpq::MpqCrypt::HashType::NameA),
-                    crypt.HashString(name, Mpq::MpqCrypt::HashType::NameB)}, index).second)
+            if (!queriedHashes.emplace(crypt.NameHashes(name), index).second)
                 return fail("EXACT_MEMBER_HASH_CONFLICT", "不同明确来源名字具有相同的 MPQ hash 对。");
         }
         std::vector<std::uint32_t> queriedBlocks(names.size(), Mpq::kMpqHashEmpty);
@@ -765,6 +766,8 @@ Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureMembers(
             const auto wanted = queriedHashes.find({hash.name1, hash.name2});
             if (wanted != queriedHashes.end()) queriedBlocks[wanted->second] = hash.blockIndex;
         }
+        for (const auto& [name, block] : opened.value->EditorStoredNames())
+            if (const auto wanted = queriedHashes.find(crypt.NameHashes(name)); wanted != queriedHashes.end()) queriedBlocks[wanted->second] = block;
         Output result;
         result.reserve(names.size());
         std::size_t retained = 0;

@@ -75,7 +75,7 @@ struct MapSizeRow {
     std::optional<std::uint64_t> originalLogicalBytes, currentLogicalBytes;
     MapSizeByteTrust trust = MapSizeByteTrust::Unknown;
     MapSizeRowOrigin origin = MapSizeRowOrigin::Original;
-    bool nonAsciiIdentity = false, managedMember = false, navigationAllowed = false;
+    bool managedMember = false, navigationAllowed = false;
 };
 struct MapSizeReport {
     std::string contextRevision;
@@ -88,7 +88,7 @@ struct MapSizeReport {
     bool topWindowComplete = false, inputTruncated = false, outputTruncated = false;
     bool effectiveUnknown = false, generatedScriptSizeUnknown = false;
     std::size_t examinedMetadataRows = 0, processedPathBytes = 0;
-    std::size_t invalidPathRows = 0, ambiguousRows = 0, nonAsciiRows = 0, deletedRows = 0;
+    std::size_t invalidPathRows = 0, ambiguousRows = 0, deletedRows = 0;
     std::uint64_t opaqueMemberCount = 0;
     bool opaqueMemberCountUnknown = false;
     std::size_t outputBudgetBytes = 0;

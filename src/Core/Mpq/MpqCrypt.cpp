@@ -23,6 +23,18 @@ const MpqCrypt& MpqCrypt::Instance() {
 
 std::uint32_t MpqCrypt::HashString(
     std::string_view name, HashType type) const noexcept {
+    return Mix(name, type, false);
+}
+
+MpqCrypt::NamePair MpqCrypt::NameHashes(std::string_view name) const noexcept {
+    return {Mix(name, HashType::NameA, false), Mix(name, HashType::NameB, false)};
+}
+
+MpqCrypt::NamePair MpqCrypt::EditorNameHashes(std::string_view name) const noexcept {
+    return {Mix(name, HashType::NameA, true), Mix(name, HashType::NameB, true)};
+}
+
+std::uint32_t MpqCrypt::Mix(std::string_view name, HashType type, bool editor) const noexcept {
     std::uint32_t seed1 = 0x7FED7FED;
     std::uint32_t seed2 = 0xEEEEEEEE;
     const std::uint32_t base = static_cast<std::uint32_t>(type) << 8;
@@ -34,8 +46,9 @@ std::uint32_t MpqCrypt::HashString(
         } else if (ch == '/') {
             ch = '\\';
         }
-        seed1 = table_[base + ch] ^ (seed1 + seed2);
-        seed2 = ch + seed1 + seed2 + (seed2 << 5) + 3;
+        const std::uint32_t value = editor && ch >= 0x80 ? ch - 0x100u : ch; // 当成负数时查到的是前一组
+        seed1 = table_[base + value] ^ (seed1 + seed2);
+        seed2 = value + seed1 + seed2 + (seed2 << 5) + 3;
     }
     return seed1;
 }

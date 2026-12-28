@@ -1,6 +1,8 @@
 #include "War3MapCore/IO/PathText.h"
+#include "War3MapCore/Mpq/MemberName.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/ProjectSaveControl.h"
+#include "War3MapCore/Text/SourceEncoding.h"
 
 #include "MpqCrypt.h"
 #include "MpqDecompress.h"
@@ -70,57 +72,8 @@ std::string BaseName(std::string_view name) {
 }
 
 Result<std::string> CanonicalMemberName(std::string_view name) {
-    if (name.empty() || name.front() == '/' || name.front() == '\\') {
-        return Result<std::string>::Failure(
-            "Mpq", "LISTFILE_NAME_UNSAFE", "archive member name is empty or absolute");
-    }
-    std::string canonical;
-    canonical.reserve(name.size());
-    bool componentStart = true;
-    std::string component;
-    auto componentSafe = [](std::string_view value) {
-        if (value.empty() || value == "." || value == ".." ||
-            value.back() == '.' || value.back() == ' ') {
-            return false;
-        }
-        std::string upper;
-        upper.reserve(value.size());
-        for (const unsigned char c : value) {
-            upper.push_back(static_cast<char>(std::toupper(c)));
-        }
-        const std::string stem = upper.substr(0, upper.find('.'));
-        static const std::set<std::string> kReserved{
-            "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5",
-            "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
-            "LPT6", "LPT7", "LPT8", "LPT9"};
-        return !kReserved.contains(stem);
-    };
-    for (const unsigned char raw : name) {
-        if (raw < 0x20 || raw >= 0x7F || raw == ':' || raw == '"' ||
-            raw == '<' || raw == '>' || raw == '|' || raw == '?' || raw == '*') {
-            return Result<std::string>::Failure(
-                "Mpq", "LISTFILE_NAME_UNSAFE", "archive member name contains unsafe bytes");
-        }
-        const char c = static_cast<char>(raw);
-        if (c == '/' || c == '\\') {
-            if (componentStart || !componentSafe(component)) {
-                return Result<std::string>::Failure(
-                    "Mpq", "LISTFILE_NAME_UNSAFE", "archive member path is not canonical");
-            }
-            canonical.push_back('\\');
-            component.clear();
-            componentStart = true;
-            continue;
-        }
-        canonical.push_back(static_cast<char>(std::toupper(raw)));
-        component.push_back(c);
-        componentStart = false;
-    }
-    if (componentStart || !componentSafe(component)) {
-        return Result<std::string>::Failure(
-            "Mpq", "LISTFILE_NAME_UNSAFE", "archive member path is not canonical");
-    }
-    return Result<std::string>::Success(std::move(canonical));
+    if (auto normalized = NormalizeMemberName(name)) return Result<std::string>::Success(std::move(*normalized));
+    return Result<std::string>::Failure("Mpq", "LISTFILE_NAME_UNSAFE", "归档里有个文件名用不了，不能当成普通文件处理。");
 }
 
 } // namespace
@@ -141,6 +94,7 @@ public:
     std::vector<BlockEntry> blockTable;
     std::vector<std::string> listNames;
     std::vector<std::string> rawListNames;
+    std::map<std::string, std::uint32_t> editorNames; // 原版编辑器存的中文名文件：规范名 → 块编号
     bool listfilePresent = false;
     bool listfileReadable = false;
     bool strictListfileSyntax = false;
@@ -191,6 +145,14 @@ public:
     }
 
     [[nodiscard]] const BlockEntry* FindBlock(std::string_view name) const {
+        if (const auto* block = FindHashed(name); block || editorNames.empty()) return block;
+        const auto canonical = NormalizeMemberName(name);
+        const auto found = canonical ? editorNames.find(*canonical) : editorNames.end();
+        return found == editorNames.end() ? nullptr : &blockTable[found->second];
+    }
+
+    // 游戏的找法。
+    [[nodiscard]] const BlockEntry* FindHashed(std::string_view name) const {
         if (hashTable.empty()) {
             return nullptr;
         }
@@ -432,7 +394,6 @@ public:
         listfileReadable = true;
         std::string text(
             reinterpret_cast<const char*>(data.value->data()), data.value->size());
-        std::set<std::string> unique;
         std::string current;
         for (std::size_t i = 0; i < text.size();) {
             const unsigned char c = static_cast<unsigned char>(text[i]);
@@ -443,7 +404,6 @@ public:
                         return;
                     }
                     rawListNames.push_back(current);
-                    unique.insert(current);
                     current.clear();
                 }
                 if (c == '\r' && i + 1 < text.size() && text[i + 1] == '\n') {
@@ -465,10 +425,27 @@ public:
                 return;
             }
             rawListNames.push_back(current);
-            unique.insert(current);
         }
+        RecognizeEditorNames();
         strictListfileSyntax = !rawListNames.empty();
+        const std::set<std::string> unique(rawListNames.begin(), rawListNames.end());
         listNames.assign(unique.begin(), unique.end());
+    }
+
+    // 清单里写着、游戏的算法找不到的中文名，按原版编辑器的算法再找一次。它自己导入的文件，名字还是 GBK 编码的。
+    void RecognizeEditorNames() {
+        std::map<MpqCrypt::NamePair, std::uint32_t> blocks;
+        for (auto& name : rawListNames) {
+            if (std::ranges::none_of(name, [](unsigned char c) { return c >= 0x80; }) || FindHashed(name)) continue;
+            if (blocks.empty()) for (const auto& entry : hashTable)
+                if (entry.blockIndex < blockTable.size()) blocks.emplace(MpqCrypt::NamePair{entry.name1, entry.name2}, entry.blockIndex);
+            const auto found = blocks.find(MpqCrypt::Instance().EditorNameHashes(name));
+            if (found == blocks.end() || (blockTable[found->second].flags & (kFileExists | kFileEncrypted)) != kFileExists) continue;
+            auto readable = Text::ReadableUtf8(name); // 读不懂的字节成了问号，下面就不收
+            const auto canonical = NormalizeMemberName(readable);
+            if (!canonical || FindHashed(readable) || !editorNames.emplace(*canonical, found->second).second) continue;
+            name = std::move(readable);
+        }
     }
 };
 
@@ -892,6 +869,10 @@ const std::vector<std::string>& MpqArchive::RawListfileNames() const noexcept {
     return impl_->rawListNames;
 }
 
+const std::map<std::string, std::uint32_t>& MpqArchive::EditorStoredNames() const noexcept {
+    return impl_->editorNames;
+}
+
 Result<std::vector<MpqStrictFileInfo>> MpqArchive::ListFilesStrict() const {
     return ListFilesValidated(false);
 }
@@ -992,9 +973,7 @@ Result<std::vector<MpqStrictFileInfo>> MpqArchive::ListFilesValidated(bool allow
         const bool listed = std::any_of(names.begin(), names.end(), [metadata](const std::string& name) {
             return _stricmp(name.c_str(), metadata) == 0;
         });
-        const auto& hashing = MpqCrypt::Instance();
-        if (!listed && hashPairs.contains({hashing.HashString(metadata, MpqCrypt::HashType::NameA),
-                hashing.HashString(metadata, MpqCrypt::HashType::NameB)})) {
+        if (!listed && hashPairs.contains(MpqCrypt::Instance().NameHashes(metadata))) {
             names.emplace_back(metadata);
         }
     }
@@ -1003,6 +982,8 @@ Result<std::vector<MpqStrictFileInfo>> MpqArchive::ListFilesValidated(bool allow
     std::string firstDuplicate;
     std::size_t staleNames = 0;
     std::string firstStale;
+    std::size_t editorNames = 0;
+    std::string firstEditorName;
     std::map<std::uint32_t, std::string> blockNames;
     std::vector<MpqStrictFileInfo> result;
     result.reserve(names.size());
@@ -1010,7 +991,7 @@ Result<std::vector<MpqStrictFileInfo>> MpqArchive::ListFilesValidated(bool allow
     for (const auto& name : names) {
         auto canonical = CanonicalMemberName(name);
         if (!canonical.Succeeded() || !canonical.value.has_value()) {
-            // 清单里的中文名和不规矩的名字当成没有名字：文件还在的话留作匿名块，走原样保留的保存，不挡住整张图。
+            // 清单里不是 UTF-8 的名字和不规矩的名字当成没有名字：文件还在的话留作匿名块，走原样保留的保存，不挡住整张图。
             if (!queries) continue;
             Result<std::vector<MpqStrictFileInfo>> failure;
             failure.diagnostics = std::move(canonical.diagnostics);
@@ -1022,50 +1003,52 @@ Result<std::vector<MpqStrictFileInfo>> MpqArchive::ListFilesValidated(bool allow
             continue;
         }
 
-        const std::uint32_t n1 = crypt.HashString(name, MpqCrypt::HashType::NameA);
-        const std::uint32_t n2 = crypt.HashString(name, MpqCrypt::HashType::NameB);
-        const auto pair = hashPairs.find({n1, n2});
-        if (pair == hashPairs.end()) {
+        std::uint32_t blockIndex = 0;
+        if (const auto pair = hashPairs.find(crypt.NameHashes(name)); pair != hashPairs.end()) {
+            const HashEntry* match = pair->second.size() == 1 ? pair->second.front() : nullptr;
+            if (match == nullptr ||
+                match->blockIndex >= impl_->blockTable.size()) {
+                return Result<std::vector<MpqStrictFileInfo>>::Failure(
+                    "Mpq", "LISTFILE_HASH_AMBIGUOUS",
+                    "listed member must resolve to exactly one hash entry: " + name);
+            }
+            const std::uint32_t mask = static_cast<std::uint32_t>(impl_->hashTable.size() - 1);
+            const std::uint32_t start =
+                crypt.HashString(name, MpqCrypt::HashType::TableOffset) & mask;
+            std::uint32_t probe = start;
+            bool reachable = false;
+            do {
+                const HashEntry& entry = impl_->hashTable[probe];
+                if (entry.blockIndex == kHashEmpty) {
+                    break;
+                }
+                if (&entry == match) {
+                    reachable = true;
+                    break;
+                }
+                probe = (probe + 1) & mask;
+            } while (probe != start);
+            if (!reachable) {
+                return Result<std::vector<MpqStrictFileInfo>>::Failure(
+                    "Mpq", "HASH_ENTRY_UNREACHABLE",
+                    "listed member hash entry is not reachable from its TableOffset bucket: " + name);
+            }
+            blockIndex = match->blockIndex;
+        } else if (const auto editor = impl_->editorNames.find(*canonical.value); editor != impl_->editorNames.end()) {
+            blockIndex = editor->second;
+            if (editorNames++ == 0) firstEditorName = name;
+        } else {
             // 清单里有、归档里没有的名字（常见为早已删除的 (attributes)）：游戏按哈希找文件，这一行不指向任何内容。
             // 不补造成员，只跳过；每个块仍须由其余名字唯一命名（见下方 ANONYMOUS_BLOCK_REJECTED）。
             if (!queries && staleNames++ == 0) firstStale = name;
             continue;
         }
-        const HashEntry* match = pair != hashPairs.end() && pair->second.size() == 1
-            ? pair->second.front() : nullptr;
-        if (match == nullptr ||
-            match->blockIndex >= impl_->blockTable.size()) {
-            return Result<std::vector<MpqStrictFileInfo>>::Failure(
-                "Mpq", "LISTFILE_HASH_AMBIGUOUS",
-                "listed member must resolve to exactly one hash entry: " + name);
-        }
-        const std::uint32_t mask = static_cast<std::uint32_t>(impl_->hashTable.size() - 1);
-        const std::uint32_t start =
-            crypt.HashString(name, MpqCrypt::HashType::TableOffset) & mask;
-        std::uint32_t probe = start;
-        bool reachable = false;
-        do {
-            const HashEntry& entry = impl_->hashTable[probe];
-            if (entry.blockIndex == kHashEmpty) {
-                break;
-            }
-            if (&entry == match) {
-                reachable = true;
-                break;
-            }
-            probe = (probe + 1) & mask;
-        } while (probe != start);
-        if (!reachable) {
-            return Result<std::vector<MpqStrictFileInfo>>::Failure(
-                "Mpq", "HASH_ENTRY_UNREACHABLE",
-                "listed member hash entry is not reachable from its TableOffset bucket: " + name);
-        }
-        if (!blockNames.emplace(match->blockIndex, name).second) {
+        if (!blockNames.emplace(blockIndex, name).second) {
             return Result<std::vector<MpqStrictFileInfo>>::Failure(
                 "Mpq", "BLOCK_NAME_DUPLICATE",
                 "multiple listed names resolve to one block");
         }
-        const BlockEntry& block = impl_->blockTable[match->blockIndex];
+        const BlockEntry& block = impl_->blockTable[blockIndex];
         if ((block.flags & ~kKnownFileFlags) != 0 ||
             ((block.flags & kFileFixKey) != 0 && (block.flags & kFileEncrypted) == 0) ||
             ((block.flags & kFileImplode) != 0 && (block.flags & kFileCompress) != 0)) {
@@ -1083,7 +1066,7 @@ Result<std::vector<MpqStrictFileInfo>> MpqArchive::ListFilesValidated(bool allow
                 "strict side-write rejects unimplemented sector CRC tables");
         }
         result.push_back(MpqStrictFileInfo{
-            name, match->blockIndex, block.compressedSize, block.fileSize, block.flags});
+            name, blockIndex, block.compressedSize, block.fileSize, block.flags});
     }
 
     if (!allowOpaque && blockNames.size() != existingFileCount) {
@@ -1101,6 +1084,11 @@ Result<std::vector<MpqStrictFileInfo>> MpqArchive::ListFilesValidated(bool allow
         success.diagnostics.push_back({DiagnosticSeverity::Warning, "Mpq", "LISTFILE_MEMBER_MISSING",
             "地图文件清单 (listfile) 中有 " + std::to_string(staleNames) + " 个名字在地图里找不到对应文件，"
             "已忽略；保存时清单不再列出它们。首个：" + firstStale, {}});
+    }
+    if (editorNames > 0 && !queries) {
+        success.diagnostics.push_back({DiagnosticSeverity::Warning, "Mpq", "LISTFILE_EDITOR_NAMES",
+            "有 " + std::to_string(editorNames) + " 个中文名的文件是原版编辑器存的，它把名字算错了，游戏里找不到这些文件"
+            + (blockNames.size() == existingFileCount ? "；在这里存一次就能找到。首个：" : "。首个：") + firstEditorName, {}});
     }
     return success;
 }
@@ -1383,7 +1371,7 @@ Status MpqArchive::ExtractTo(
         // 归一路径分隔符为子目录。
         std::string relative = name;
         std::replace(relative.begin(), relative.end(), '\\', '/');
-        const std::filesystem::path outPath = outDir / std::filesystem::path(relative);
+        const std::filesystem::path outPath = outDir / IO::PathFromUtf8(relative);
         std::filesystem::create_directories(outPath.parent_path(), ec);
         std::ofstream out(outPath, std::ios::binary);
         if (!out) {

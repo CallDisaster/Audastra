@@ -20,7 +20,7 @@ class AssetUsageList;
 
 // 导入文件属性（对应原版 WE 的“导入的文件属性”）：显示文件名、来源与大小，
 // “使用自定义路径”未勾选时路径为 war3mapImported\文件名，勾选后可以编辑完整路径。
-// 路径实时检查（非法字符、非 ASCII、编辑器管理的文件、重名），有问题时不能确定。
+// 路径实时检查（非法字符、编辑器管理的文件、重名），有问题时不能确定。
 // 下面列出用到它的地方，双击一处就关掉窗口去那里。
 class AssetPropertiesDialog final : public QDialog {
     Q_OBJECT

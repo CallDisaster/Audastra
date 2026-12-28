@@ -1,5 +1,7 @@
 #include "War3MapCore/Resources/ImportTable.h"
 
+#include "War3MapCore/Mpq/MemberName.h"
+
 #include <algorithm>
 #include <limits>
 
@@ -34,19 +36,6 @@ std::string NormalizeSeparators(std::string_view path) {
     return normalized;
 }
 
-bool ComponentSafe(std::string_view component) {
-    if (component.empty() || component == "." || component == ".." ||
-        component.back() == '.' || component.back() == ' ') {
-        return false;
-    }
-    const auto stem = component.substr(0, component.find('.'));
-    if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL") {
-        return false;
-    }
-    return !(stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) &&
-        stem[3] >= '1' && stem[3] <= '9');
-}
-
 Result<std::string> UnsafePath() {
     return Result<std::string>::Failure("ImportTable", "IMPORT_PATH_UNSAFE",
         "导入路径必须是安全的相对归档路径，不能包含绝对路径、父目录、设备名或不支持的字符");
@@ -77,27 +66,8 @@ bool IsEditorManagedMemberPath(std::string_view path) {
 }
 
 Result<std::string> CanonicalImportPath(std::string_view path) {
-    if (path.empty() || path.front() == '/' || path.front() == '\\') {
-        return UnsafePath();
-    }
-    std::string canonical;
-    canonical.reserve(path.size());
-    std::size_t componentBegin = 0;
-    for (unsigned char character : path) {
-        if (character < 0x20 || character >= 0x7F || character == ':' || character == '"' ||
-            character == '<' || character == '>' || character == '|' || character == '?' || character == '*') {
-            return UnsafePath();
-        }
-        if (character == '/' || character == '\\') {
-            if (!ComponentSafe(std::string_view(canonical).substr(componentBegin))) return UnsafePath();
-            canonical.push_back('\\');
-            componentBegin = canonical.size();
-        } else {
-            canonical.push_back(static_cast<char>(character >= 'a' && character <= 'z' ? character - 'a' + 'A' : character));
-        }
-    }
-    if (!ComponentSafe(std::string_view(canonical).substr(componentBegin))) return UnsafePath();
-    return Result<std::string>::Success(std::move(canonical));
+    if (auto normalized = Mpq::NormalizeMemberName(path)) return Result<std::string>::Success(std::move(*normalized));
+    return UnsafePath();
 }
 
 Result<std::string> ResolveArchivePath(const ImportRecord& record, const ImportMemberExists& exists, ImportScope scope) {
@@ -132,6 +102,8 @@ Result<bool> MatchesRecord(const ImportRecord& record, const std::string& wanted
         output.diagnostics = std::move(diagnostics);
         return output;
     };
+    // 路径本身就用不了的记录（空的一段、别的编码……）不会指着一个写得规矩的名字：原样留着，不拦别的文件。
+    if (!CanonicalImportPath(record.path).Succeeded()) return Result<bool>::Success(false);
     const auto resolved = ResolveArchivePath(record, exists, scope);
     if (resolved.Succeeded()) {
         const auto canonical = CanonicalImportPath(*resolved.value);

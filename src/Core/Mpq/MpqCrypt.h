@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <utility>
 
 namespace War3Map::Mpq {
 
@@ -30,6 +31,13 @@ public:
     [[nodiscard]] std::uint32_t HashString(
         std::string_view name, HashType type) const noexcept;
 
+    // 哈希表里认一个名字的两个值（NameA、NameB）。
+    using NamePair = std::pair<std::uint32_t, std::uint32_t>;
+    [[nodiscard]] NamePair NameHashes(std::string_view name) const noexcept;
+    // 原版编辑器存图时算的那一对：它把 0x80 以上的字节当成负数，和游戏不一样，所以它存的中文名文件游戏找不到。
+    // 只用来认出这些文件，写归档一律按游戏的算。
+    [[nodiscard]] NamePair EditorNameHashes(std::string_view name) const noexcept;
+
     // 原地解密一段 DWORD 数据（长度按字节给出，仅处理完整的 4 字节块）。
     void DecryptBlock(void* data, std::size_t byteLength, std::uint32_t key) const noexcept;
 
@@ -43,6 +51,7 @@ public:
 
 private:
     MpqCrypt() noexcept;
+    [[nodiscard]] std::uint32_t Mix(std::string_view name, HashType type, bool editor) const noexcept;
 
     std::array<std::uint32_t, 0x500> table_{};
 };

@@ -2,9 +2,11 @@
 
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/Resources/ImportTable.h"
+#include "War3MapCore/Services/ArchiveExpand.h"
 
 #include <Windows.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -109,6 +111,18 @@ int main() {
             "other members are kept");
         const auto afterTable = Resources::ImportTable::Parse(*removed.value->ReadMember("war3map.imp").value);
         Require(afterTable.Succeeded() && afterTable.value && afterTable.value->Entries().empty(), "import record is removed");
+
+        // 中文名照样加进地图、照样展开到磁盘上。é 和 É 在地图里是两个文件，在磁盘上是同一个名字：后来的不盖上去，也说出来。
+        const auto widePath = root / "wide.w3x", folder = root / "wide";
+        Require(Run({source.wstring(), sha, widePath.wstring(), L"图标/背景.mdx", payload.wstring(),
+            L"\u00C9.txt", payload.wstring(), L"\u00E9.txt", payload.wstring()}) == 0, "Chinese names are added");
+        auto wide = MapArchiveSession::Open(widePath);
+        Require(wide.Succeeded() && wide.value && wide.value->ReadMember("图标\\背景.mdx").value == std::optional{Bytes("MDLX")}, "and read back");
+        const auto expanded = Services::ExpandArchive(widePath, wide.value->SourceSha256(), folder);
+        Require(expanded.Succeeded() && expanded.value && std::filesystem::is_regular_file(folder / L"图标" / L"背景.mdx")
+            && std::filesystem::is_regular_file(folder / L"\u00E9.txt"), "the folder on the disk has the same names");
+        Require(std::ranges::count_if(expanded.value->skipped, [](const auto& one) { return one.reason == "case-collision"; }) == 1,
+            "the one the disk cannot keep apart is named");
 
         // 未列入导入清单的成员也能删，清单保持原字节。
         const auto unlistedPath = root / "unlisted.w3x";

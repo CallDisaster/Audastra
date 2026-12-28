@@ -103,6 +103,10 @@ void TestCreationAndFailureAtomicity() {
         Require(after.Succeeded() && *after.value == *before.value,
             "failed insertion must not mutate an already edited table");
     }
+    for (const std::string path : {std::string("\xB1\xB3.blp"), std::string("a\xC2\x85.blp"), std::string("\xE8\x83.blp"), std::string("背景. "), std::string("背景/")})
+        Require(!CanonicalImportPath(path).Succeeded(), "only whole UTF-8 characters that are no control characters");
+    const auto wide = CanonicalImportPath("图标/btn背景é.blp");
+    Require(wide.Succeeded() && *wide.value == "图标\\BTN背景é.BLP", "only English letters change, like in the game");
     const auto canonical = CanonicalImportPath("Models/Test Model.mdx");
     Require(canonical.Succeeded() && *canonical.value == "MODELS\\TEST MODEL.MDX",
         "path comparison must retain allowed spaces and normalize slash/case");
@@ -186,7 +190,14 @@ void TestUnrecognizedAndArchiveDisambiguation() {
     auto legacy = ImportTable::Parse(nonAscii);
     Require(legacy.Succeeded() && legacy.value->Serialize().value == nonAscii,
         "unresolved legacy path bytes must still roundtrip");
-    Require(!legacy.value->Upsert("new.blp").Succeeded(), "unsupported legacy encoding must not be guessed");
+    Require(legacy.value->Upsert("new.blp").Succeeded() && legacy.value->Entries().size() == 2
+        && legacy.value->Entries().front().path == std::string("icon-") + static_cast<char>(0x80) + ".blp",
+        "a record in another encoding is kept as it is and does not stand in the way");
+    auto chinese = ImportTable::Parse(Fixture({}));
+    Require(chinese.Succeeded() && chinese.value->Upsert("war3mapImported\\背景.blp").Succeeded()
+        && chinese.value->Upsert("WAR3MAPIMPORTED/背景.BLP").Succeeded() && chinese.value->Entries().size() == 1
+        && chinese.value->Remove("war3mapimported\\背景.blp").Succeeded() && chinese.value->Entries().empty(),
+        "a Chinese name is one record, whatever the case of the letters around it");
 }
 
 void TestUnrelatedAmbiguousRecordsPreserveBytesAndRelatedRefusals() {
@@ -234,9 +245,10 @@ void TestUnrelatedAmbiguousRecordsPreserveBytesAndRelatedRefusals() {
         && parsed.value->Serialize().value == unproven, "no archive evidence cannot bypass even an unrelated ambiguous record");
     const auto unsafe = Fixture({{8, "../Darion.blp"}}, tail);
     parsed = ImportTable::Parse(unsafe); Require(parsed.Succeeded(), "unsafe path remains parseable for byte preservation");
-    Require(HasCode(parsed.value->Upsert("New.blp", archiveEvidence), "IMPORT_PATH_UNSAFE")
-        && HasCode(parsed.value->Remove("Absent.blp", archiveEvidence), "IMPORT_PATH_UNSAFE") && !parsed.value->IsModified()
-        && parsed.value->Serialize().value == unsafe, "other diagnostics never gain an unrelated-target bypass");
+    Require(parsed.value->Remove("Absent.blp", archiveEvidence).Succeeded() && !parsed.value->IsModified() && parsed.value->Serialize().value == unsafe
+        && parsed.value->Upsert("New.blp", archiveEvidence).Succeeded()
+        && parsed.value->Serialize().value == Fixture({{8, "../Darion.blp"}, {13, "New.blp"}}, tail),
+        "a record whose path cannot be used is kept byte for byte and stands in nobody's way");
 }
 
 } // namespace

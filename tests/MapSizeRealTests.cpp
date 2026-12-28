@@ -109,7 +109,7 @@ Json ReportJson(const MapSizeReport& report) {
         {"identity", row.identity}, {"originalPath", row.originalPath}, {"currentPath", row.currentPath},
         {"category", std::string(MapSizeCategoryName(row.category))}, {"originalLogicalBytes", Number(row.originalLogicalBytes)},
         {"currentLogicalBytes", Number(row.currentLogicalBytes)}, {"trust", static_cast<unsigned>(row.trust)},
-        {"origin", static_cast<unsigned>(row.origin)}, {"nonAsciiIdentity", row.nonAsciiIdentity},
+        {"origin", static_cast<unsigned>(row.origin)}, 
         {"managedMember", row.managedMember}, {"navigationAllowed", row.navigationAllowed}});
     for (const auto& item : report.diagnostics) diagnostics.push_back(item.code);
     return {{"contextRevision", report.contextRevision}, {"sourceKind", "archive-members"},
@@ -120,7 +120,7 @@ Json ReportJson(const MapSizeReport& report) {
         {"generatedScriptSizeUnknown", report.generatedScriptSizeUnknown},
         {"examinedMetadataRows", report.examinedMetadataRows}, {"processedPathBytes", report.processedPathBytes},
         {"invalidPathRows", report.invalidPathRows}, {"ambiguousRows", report.ambiguousRows},
-        {"nonAsciiRows", report.nonAsciiRows}, {"deletedRows", report.deletedRows},
+        {"deletedRows", report.deletedRows},
         {"opaqueMemberCount", report.opaqueMemberCount}, {"opaqueMemberCountUnknown", report.opaqueMemberCountUnknown},
         {"outputBudgetBytes", report.outputBudgetBytes}, {"diagnosticCodes", std::move(diagnostics)}};
 }
@@ -168,7 +168,7 @@ void CheckReport(const MapSizeContext& context, const MapSizeAnalysisOptions& op
         "without edits all actual subtotal/category/row values agree and no reported external sizes are invented");
     if (!context.membersComplete || context.opaqueMemberCount != 0 || context.opaqueMemberCountUnknown
         || report.inputTruncated || report.outputTruncated || report.invalidPathRows != 0 || report.ambiguousRows != 0
-        || report.nonAsciiRows != 0 || report.effective.unknownRows != 0)
+        || report.effective.unknownRows != 0)
         Require(report.state != MapSizeState::Ready && !report.topWindowComplete, "an incomplete real window is not claimed to cover the entire map");
     for (std::size_t index = 0; index < report.top20.size(); ++index) {
         const auto& row = report.top20[index];
@@ -180,7 +180,7 @@ void CheckReport(const MapSizeContext& context, const MapSizeAnalysisOptions& op
         });
         Require(found != context.members.end(), "top row is bound to actual captured member metadata");
         // 大小未知的 attributes 等可令统计 Partial，但不使已闭合来源中的另一条可信身份失效。
-        if (row.nonAsciiIdentity || row.managedMember || !context.membersComplete || report.inputTruncated
+        if (row.managedMember || !context.membersComplete || report.inputTruncated
             || context.opaqueMemberCount != 0 || context.opaqueMemberCountUnknown)
             Require(!row.navigationAllowed, "an unclosed source or managed/non-ASCII row does not authorize resource navigation");
         if (index != 0) {

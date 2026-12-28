@@ -60,11 +60,6 @@ bool EditorProject::ImportChangeOnly(std::initializer_list<ImportUse> uses) cons
 QString EditorProject::CheckAssetPath(const QString& path) {
     if (path.trimmed().isEmpty()) return tr("路径不能为空。");
     if (path.endsWith(QLatin1Char('\\')) || path.endsWith(QLatin1Char('/'))) return tr("路径必须以文件名结尾。");
-    for (const QChar character : path) {
-        if (character.unicode() >= 0x7F) {
-            return tr("路径只能使用英文字母、数字与常见符号（魔兽的导入清单不支持中文等非 ASCII 字符）。");
-        }
-    }
     if (!Resources::CanonicalImportPath(path.toStdString()).Succeeded()) {
         return tr("路径含有非法字符（: \" < > | ? *）、设备名、空的文件夹名或以点 / 空格结尾的名称。");
     }

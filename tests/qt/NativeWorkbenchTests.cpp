@@ -6273,7 +6273,7 @@ void NativeWorkbenchTests::AssetEditsSaveMovesDeletesAndDisabledIcons() {
     auto& project = *window.project_;
     QCOMPARE(project.MissingDisabledIcons(), QStringList{QStringLiteral("war3mapImported\\BTNHero.blp")});
     // 非法路径被拒绝，不改变状态。
-    QVERIFY(!project.MoveAsset(QStringLiteral("Units\\Foo.mdx"), QStringLiteral("单位\\Foo.mdx")).isEmpty());
+    QVERIFY(!project.MoveAsset(QStringLiteral("Units\\Foo.mdx"), QStringLiteral("Units\\Foo?.mdx")).isEmpty());
     QVERIFY(!project.MoveAsset(QStringLiteral("Units\\Foo.mdx"), QStringLiteral("war3map.j")).isEmpty());
     QVERIFY(project.assetEdits_.empty());
     QVERIFY(project.MoveAsset(QStringLiteral("war3mapImported\\BTNHero.blp"),
@@ -8483,21 +8483,20 @@ void NativeWorkbenchTests::ProjectDirectoryUnicodeBaselineRoundTrip() {
     QCOMPARE(ReadFile(recovered), originalBytes);
     QCOMPARE(War3Map::Sha256File(recovered).value, originalSha.value);
     QCOMPARE(ReadFile(original), originalBytes); QCOMPARE(War3Map::Sha256File(original).value, originalSha.value);
-    // 公共 MPQ 仍按 ASCII 成员合同拒绝未支持的 Unicode 内部名字；来源目录/目标路径可为 Unicode。
-    const auto unsupportedRoot = fixture.filePath(QStringLiteral("另一个原创目录源"));
-    QVERIFY(WriteText(unsupportedRoot + "/table/unit.ini", "[hfoo]\nudef = 7\n"));
-    const auto unsupportedFile = unsupportedRoot + QStringLiteral("/resource/中文目录/星图✨/地图😀.bin");
-    QVERIFY(WriteText(unsupportedFile, bytes));
-    const auto unsupportedSourceSha = War3Map::Sha256File(NativePath(unsupportedFile)); QVERIFY(unsupportedSourceSha.Succeeded());
-    MainWindow unsupported(MainWindow::StartupMode::HeadlessProbe); QVERIFY(unsupported.OpenWorkspacePath(NativePath(unsupportedRoot)));
-    const auto rejectedPath = NativePath(fixture.filePath("unsupported.forge"));
-    auto rejected = unsupported.project_->PrepareProjectSave(rejectedPath, true); QVERIFY(rejected.Succeeded());
-    War3Map::QtProject::EditorProject::RunProjectSave(**rejected.value);
-    QVERIFY(!(*rejected.value)->Outcome().Succeeded());
-    QVERIFY(std::any_of((*rejected.value)->Outcome().diagnostics.begin(), (*rejected.value)->Outcome().diagnostics.end(),
-        [](const auto& diagnostic) { return diagnostic.code == "BUILD_NAME_UNSAFE"; }));
-    QVERIFY(!std::filesystem::exists(rejectedPath));
-    QCOMPARE(War3Map::Sha256File(NativePath(unsupportedFile)).value, unsupportedSourceSha.value);
+    // 里面的文件夹和文件用中文起名也一样。
+    const auto namedRoot = fixture.filePath(QStringLiteral("另一个原创目录源"));
+    QVERIFY(WriteText(namedRoot + "/table/unit.ini", "[hfoo]\nudef = 7\n"));
+    const auto name = QStringLiteral("resource/中文目录/星图✨/地图😀.bin");
+    const auto named = NativePath(namedRoot + QLatin1Char('/') + name);
+    QVERIFY(WriteText(QString::fromStdWString(named.wstring()), bytes));
+    MainWindow naming(MainWindow::StartupMode::HeadlessProbe); QVERIFY(naming.OpenWorkspacePath(NativePath(namedRoot)));
+    const auto namedTarget = NativePath(fixture.filePath("named.forge"));
+    auto namedSave = naming.project_->PrepareProjectSave(namedTarget, true); QVERIFY(namedSave.Succeeded());
+    War3Map::QtProject::EditorProject::RunProjectSave(**namedSave.value);
+    QVERIFY((*namedSave.value)->Outcome().Succeeded() && naming.project_->CommitProjectSave(**namedSave.value).Succeeded());
+    MainWindow again(MainWindow::StartupMode::HeadlessProbe); QVERIFY(again.OpenEditorProjectPath(namedTarget));
+    QCOMPARE(ReadFile(again.project_->projectRoot_ / NativePath(name)), originalBytes);
+    QCOMPARE(ReadFile(named), originalBytes);
 }
 
 void NativeWorkbenchTests::CodeDraftFailureKeepsSourceAndExplicitDiscardWorks() {

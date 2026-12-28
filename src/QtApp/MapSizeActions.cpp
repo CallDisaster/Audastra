@@ -117,7 +117,7 @@ void MainWindow::ShowMapSizeAnalysis() {
 }
 void MainWindow::ActivateMapSizeRow(const War3Map::Services::MapSizeRow& row, std::string_view expectedRevision) {
     if (expectedRevision != CommandContextRevision()) { ShowStatusMessage(tr("工程已变化，请刷新体积分析。")); return; }
-    if (!row.navigationAllowed || row.managedMember || row.nonAsciiIdentity || row.trust == War3Map::Services::MapSizeByteTrust::Unknown) {
+    if (!row.navigationAllowed || row.managedMember || row.trust == War3Map::Services::MapSizeByteTrust::Unknown) {
         ShowStatusMessage(tr("成员 %1 只有元数据" ).arg(MapSizeText(row.currentPath))); return;
     }
     // 复用同一纯元数据服务，核identity/原路径/当前路径，不用名字、行号或低层fallback猜资源。
@@ -127,7 +127,7 @@ void MainWindow::ActivateMapSizeRow(const War3Map::Services::MapSizeRow& row, st
         return item.identity == row.identity && item.originalPath == row.originalPath && item.currentPath == row.currentPath
             && item.originalLogicalBytes == row.originalLogicalBytes && item.currentLogicalBytes == row.currentLogicalBytes
             && item.category == row.category && item.origin == row.origin && item.trust == row.trust && item.navigationAllowed
-            && !item.managedMember && !item.nonAsciiIdentity;
+            && !item.managedMember;
     });
     if (found == current.value->top20.end() || CommandContextRevision() != expectedRevision) {
         ShowStatusMessage(tr("资源元数据已变化，请刷新后定位。")); return;

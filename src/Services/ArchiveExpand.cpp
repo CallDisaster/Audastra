@@ -94,6 +94,8 @@ Result<ArchiveExpandReceipt> ExpandArchive(const std::filesystem::path& source, 
             std::string relative = member.name;
             for (auto& character : relative) if (character == '\\') character = '/';
             const auto file = staging.Path() / IO::PathFromUtf8(relative);
+            // é 和 É 这类字游戏分大小写，磁盘不分：先写的留着，后来的不盖上去。
+            if (std::filesystem::exists(file)) { receipt.skipped.push_back({member.name, "case-collision"}); continue; }
             std::error_code directoryError;
             std::filesystem::create_directories(file.parent_path(), directoryError);
             if (directoryError)

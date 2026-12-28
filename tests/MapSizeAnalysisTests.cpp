@@ -117,12 +117,11 @@ void UnicodeAndDirectoryScopeAreMetadataOnly() {
     context.members = {{"资源/界面.blp", 100}, {"resource/a.blp", 200}, {"a.blp", 300}, {"table/unit.ini", 40}};
     const auto report = Analyze(context);
     Require(report.sourceKind == MapSizeSourceKind::DirectorySnapshot && report.baseline.knownLogicalSubtotal == 640
-        && report.effective.knownLogicalSubtotal == 640 && report.nonAsciiRows == 1, "valid UTF8 path counts known logical bytes in frozen directory metadata");
+        && report.effective.knownLogicalSubtotal == 640, "valid UTF8 path counts known logical bytes in frozen directory metadata");
     const auto& unicode = Row(report, "资源/界面.blp");
-    Require(unicode.nonAsciiIdentity && !unicode.navigationAllowed && unicode.currentLogicalBytes == 100 && unicode.category == MapSizeCategory::Texture,
-        "nonASCII inability to safely navigate does not turn known byte count unknown");
-    Require(report.state == MapSizeState::Partial && Reason(report, "MAP_SIZE_NON_ASCII_IDENTITY") && !report.topWindowComplete,
-        "Unicode comparison coverage limitation is explicit");
+    Require(unicode.navigationAllowed && unicode.currentLogicalBytes == 100 && unicode.category == MapSizeCategory::Texture,
+        "a Chinese name is a name like any other");
+    Require(report.state == MapSizeState::Ready && report.topWindowComplete && report.invalidPathRows == 0, "and nothing is left open because of it");
     Require(Row(report, "resource/a.blp").identity != Row(report, "a.blp").identity && report.top20.size() == 4,
         "directory resource prefix remains original identity, no archive alias or merge");
     Require(Row(report, "table/unit.ini").managedMember && !Row(report, "table/unit.ini").navigationAllowed,
@@ -130,9 +129,10 @@ void UnicodeAndDirectoryScopeAreMetadataOnly() {
     context = Context(); context.members = {{"模型/unit.mdx", 80}}; context.assetEdits = {{"模型/unit.mdx", "unit.mdx"}};
     context.pending = {{"unit.mdx", 90, MapSizeByteTrust::OwnedMetadata}};
     const auto renamed = Analyze(context);
-    Require(renamed.effective.knownLogicalSubtotal == 90 && Row(renamed, "unit.mdx").nonAsciiIdentity
-        && !Row(renamed, "unit.mdx").navigationAllowed && Row(renamed, "unit.mdx").originalPath == "模型/unit.mdx",
-        "ASCII target and owned replacement do not clear original Unicode identity limitation");
+    Require(renamed.effective.knownLogicalSubtotal == 90 && Row(renamed, "unit.mdx").navigationAllowed
+        && Row(renamed, "unit.mdx").originalPath == "模型/unit.mdx", "renaming away from a Chinese name keeps the original one");
+    context = Context(); context.members = {{"\xB1\xB3\xBE\xB0.blp", 10}}; // 不是 UTF-8，说不清叫什么
+    Require(Analyze(context).invalidPathRows == 1, "a name in another encoding stays unusable");
 }
 void UnknownOpaqueGeneratedAndAbsentSources() {
     auto context = Context(); context.members = {{"war3map.j", 100}, {"utility.lua", 50}, {"a.blp", 20}, {"unknown.mdx", {}}};

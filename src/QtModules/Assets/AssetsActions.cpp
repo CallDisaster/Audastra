@@ -192,7 +192,7 @@ void AssetsModule::NewFolder(const QString& name) {
     QString folderName = name;
     if (folderName.isEmpty()) {
         bool accepted = false;
-        folderName = QInputDialog::getText(page_, tr("新建文件夹"), tr("文件夹名（英文字母、数字与常见符号）："),
+        folderName = QInputDialog::getText(page_, tr("新建文件夹"), tr("文件夹名："),
             QLineEdit::Normal, QStringLiteral("NewFolder"), &accepted).trimmed();
         if (!accepted || folderName.isEmpty()) return;
     }
