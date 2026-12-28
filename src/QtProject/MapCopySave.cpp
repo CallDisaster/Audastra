@@ -28,6 +28,7 @@
 #include "War3MapCore/VerifiedFile.h"
 #include "War3MapCore/Services/MapObjectReferenceCapture.h"
 #include "War3MapCore/Services/AuxiliaryTransaction.h"
+#include "War3MapCore/Services/ImportListSave.h"
 #include "War3MapCore/Services/ObjectCatalogSources.h"
 #include "War3MapCore/Services/PluginSaveValidators.h"
 #include "War3MapCore/Services/ObjectCommands.h"
@@ -675,6 +676,7 @@ std::unique_ptr<MapSaveJob> EditorProject::PrepareMapSaveImpl(
         if (!encoded.Succeeded() || !encoded.value) return nullptr;
         replaceMember("war3map.imp", std::move(*encoded.value));
     }
+    if (!explicitMinimap) Services::AdoptImportNames(*job); // 只补小地图的保存不许顺带改别的文件
 
     // 使用预放对象的GUI图将实际成员/分类依赖纳入同一保存任务。前缀只选择需要检查
     // 的候选，真正资格由sealed快照及共用resolver给出，不按名字猜对象存在。

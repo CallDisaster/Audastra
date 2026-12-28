@@ -6,6 +6,7 @@
 #include "War3MapCore/Resources/ImportTable.h"
 #include "War3MapCore/Services/CampaignService.h"
 #include "../MapDataFixtures.h"
+#include "../support/PlacedArchive.h"
 #include "../../src/Core/Mpq/MpqCrypt.h"
 
 #include <Windows.h>
@@ -292,6 +293,32 @@ void SharedDataHeaderAndSaveUndo() {
     NoPartial(temporary.path);
 }
 
+// 战役也一样：原版编辑器存的中文名文件，存一次以后清单里的名字和文件对得上，撤销重做照旧。
+void ImportListFollowsTheFiles() {
+    TemporaryDirectory temporary;
+    Campaign::CampaignInfo info; info.name = "Names";
+    const std::string gbk = "war3campaignImported\\\xB1\xB3\xBE\xB0.tga", name = "war3campaignImported\\背景.tga";
+    std::vector<std::byte> list = Bytes(std::string_view("\x01\0\0\0\x01\0\0\0\r", 9));
+    for (const char c : gbk) list.push_back(static_cast<std::byte>(c));
+    list.push_back(std::byte{0});
+    const auto source = PlacedArchive::PlaceArchive(temporary.path / "editor.w3n", {{"war3campaign.w3f", Good(Campaign::SerializeInfo(info))},
+        {"war3campaign.imp", list}, {gbk, Bytes("picture"), Mpq::kFileExists | Mpq::kFileSingleUnit, true},
+        {"(listfile)", Bytes("war3campaign.w3f\r\nwar3campaign.imp\r\n" + gbk + "\r\n")}, {"#hash"}, {"#blocks"}});
+    auto session = Good(CampaignSession::Open(source));
+    CampaignCommand settings; settings.operation = CampaignOperation::SetInfo; settings.info = session->Info(); settings.info.description = "changed";
+    (void)Good(session->Apply(session->Revision(), settings));
+    for (const auto* file : {"first.w3n", "again.w3n"}) {
+        const auto target = temporary.path / file;
+        (void)Good(session->Save(session->Revision(), target, false));
+        const auto archive = Good(MapArchiveSession::Open(target));
+        const auto records = Good(Resources::ImportTable::Parse(Good(archive.ReadMember("war3campaign.imp")), Resources::ImportScope::Campaign)).Entries();
+        Require(records == std::vector<Resources::ImportRecord>{{13, name}} && Good(archive.ReadMember(name)) == Bytes("picture"), "the record names the file");
+        Good(session->Undo(session->Revision()));
+        Good(session->Redo(session->Revision()));
+    }
+    NoPartial(temporary.path);
+}
+
 void OpaqueHeaderAndChangedSource() {
     TemporaryDirectory temporary;
     Campaign::CampaignInfo info; info.name = "Opaque";
@@ -346,7 +373,7 @@ void OpaqueHeaderAndChangedSource() {
 int main() {
     try {
         CodecRoundTripAndRejection(); EditingIdentityHistoryAndFailure(); BatchRemovalUsesOneHistoryEntry();
-        SharedDataHeaderAndSaveUndo(); OpaqueHeaderAndChangedSource();
+        SharedDataHeaderAndSaveUndo(); ImportListFollowsTheFiles(); OpaqueHeaderAndChangedSource();
         std::cout << "Campaign codec, identity, shared data, header, atomic save and history checks passed\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

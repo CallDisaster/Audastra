@@ -12,6 +12,7 @@ add_library(War3MapServices STATIC
     MapEditCodeIdentity.cpp
     ArchiveExpand.cpp
     ArchiveMemberEdit.cpp
+    ImportListSave.cpp
     CampaignService.cpp
     CampaignSourceCapture.cpp
     ObjectCatalogSources.cpp

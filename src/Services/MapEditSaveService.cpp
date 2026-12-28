@@ -16,6 +16,7 @@
 #include "War3MapCore/MapData/TerrainPathingResources.h"
 #include "War3MapCore/MapDocument.h"
 #include "War3MapCore/ObjectData/ObjectImport.h"
+#include "War3MapCore/Services/ImportListSave.h"
 #include "War3MapCore/Services/ScriptSavePreparation.h"
 #include "War3MapCore/Services/ObjectTransactionSnapshot.h"
 #include "War3MapCore/Services/AuxiliaryTransaction.h"
@@ -1171,6 +1172,8 @@ static Result<MapEditSaveReceipt> SaveMapEditCandidateImpl(const MapEditSaveRequ
         task.diagnostics.insert(task.diagnostics.end(), fieldDiagnostics.begin(), fieldDiagnostics.end());
         task.replacements = std::move(replacements);
         if (terrainReplay) task.removals = terrainReplay->Removals();
+        if (request.minimapChoice == TerrainMinimapSaveChoice::Automatic || request.minimapChoice == TerrainMinimapSaveChoice::Preserve)
+            AdoptImportNames(task); // 只补小地图的保存不许顺带改别的文件
         const auto runtime = PrepareMapRuntimeInputs(task, request.runtime, request.runtimePackageSources, request.runtimeCatalogDiagnostics);
         if (!runtime.Succeeded()) return Forward(runtime.diagnostics);
         editTiming.Finish();

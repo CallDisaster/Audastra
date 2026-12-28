@@ -251,6 +251,36 @@ void TestUnrelatedAmbiguousRecordsPreserveBytesAndRelatedRefusals() {
         "a record whose path cannot be used is kept byte for byte and stands in nobody's way");
 }
 
+// 原版编辑器把自己导入的中文名写成 GBK，文件存好以后叫 UTF-8 的名字：是同一条记录，归档里有那个文件时改成它的名字。
+void TestNamesTheWorldEditorWrote() {
+    const std::string gbk = "war3mapImported\\\xB1\xB3\xBE\xB0.tga", name = "war3mapImported\\背景.tga", gone = "war3mapImported\\\xD6\xD0.tga";
+    const std::vector<std::byte> tail{std::byte{0x01}, std::byte{0xB1}};
+    const auto original = Fixture({{13, "a.blp"}, {13, gbk}, {13, gone}, {8, "\xB1\xB3\xBE\xB0.mdx"}, {13, "bad\x80\xFF.tga"}}, tail);
+    const auto members = [&](std::string_view path) { return path == "a.blp" || path == name || path == "war3mapImported\\背景.mdx"; };
+    const auto resolved = ResolveArchivePath({13, gbk});
+    Require(resolved.Succeeded() && *resolved.value == name, "an old record names the file by its present name");
+    auto table = ImportTable::Parse(original);
+    Require(table.value->AdoptMemberNames([](std::string_view path) { return path == "a.blp"; }) == 0 && !table.value->IsModified()
+        && table.value->Serialize().value == original, "records without a file stay as they are");
+    Require(table.value->AdoptMemberNames({}) == 0 && !table.value->IsModified(), "nothing is known about the files");
+    const std::vector<ImportRecord> adopted{{13, "a.blp"}, {13, name}, {13, gone}, {8, "背景.mdx"}, {13, "bad\x80\xFF.tga"}};
+    Require(table.value->AdoptMemberNames(members) == 2 && table.value->IsModified() && table.value->Serialize().value == Fixture(adopted, tail)
+        && table.value->AdoptMemberNames(members) == 0, "only the names change, and only once");
+    // 换掉、删掉这样的文件：认得是同一条，不会多出一条，也不会留下一条。
+    for (const bool known : {true, false}) {
+        auto replaced = ImportTable::Parse(original);
+        Require((known ? replaced.value->Upsert("war3mapimported/背景.TGA", members) : replaced.value->Upsert("war3mapimported/背景.TGA")).Succeeded()
+            && replaced.value->Entries().size() == 5 && replaced.value->Entries()[1].path == name && replaced.value->Entries()[2].path == gone,
+            "replacing the file keeps its one record");
+    }
+    auto removed = ImportTable::Parse(original);
+    Require(removed.value->Remove(name, members).Succeeded() && removed.value->Entries()
+        == std::vector<ImportRecord>{{13, "a.blp"}, {13, gone}, {8, "背景.mdx"}, {13, "bad\x80\xFF.tga"}}, "removing the file removes its record");
+    auto refused = ImportTable::Parse(original);
+    Require(!refused.value->Upsert("nul.txt", members).Succeeded() && !refused.value->IsModified() && refused.value->Serialize().value == original,
+        "a refused change changes nothing");
+}
+
 } // namespace
 
 void TestEditorManagedMemberPaths() {
@@ -270,6 +300,7 @@ int main() {
         TestMalformedAndUnknownVersion();
         TestUnrecognizedAndArchiveDisambiguation();
         TestUnrelatedAmbiguousRecordsPreserveBytesAndRelatedRefusals();
+        TestNamesTheWorldEditorWrote();
         std::cout << "ImportTable: 6 scenario groups passed (with dangling and unrelated-ambiguity cases)\n";
         return 0;
     } catch (const std::exception& exception) {

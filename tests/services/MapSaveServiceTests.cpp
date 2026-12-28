@@ -12,6 +12,8 @@
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/MapData/TerrainPathingResources.h"
 #include "War3MapCore/MapData/TerrainSavePlan.h"
+#include "War3MapCore/Resources/ImportTable.h"
+#include "War3MapCore/Services/ImportListSave.h"
 #include "War3MapCore/Services/MapSaveService.h"
 #include "War3MapCore/Services/MapCreateService.h"
 #include "War3MapCore/Services/MapEditSaveService.h"
@@ -24,6 +26,7 @@
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
 #include "../MapDataFixtures.h"
+#include "../support/PlacedArchive.h"
 
 #include <Windows.h>
 
@@ -529,6 +532,49 @@ void TestFrozenSourceAndVerifiedCandidate() {
         "original harmless AI member remains opaque and unchanged through normal save");
     const auto sourceAfter = Sha256File(source);
     Require(sourceAfter.Succeeded() && *sourceAfter.value == *originalHash.value, "source archive unchanged");
+}
+
+// 真的原版编辑器存的图：中文名算错了，清单里还是 GBK。存一次以后文件和清单是同一个名字，它再打开就找得到。
+void TestImportListFollowsTheFiles() {
+    TempDirectory directory;
+    const std::string gbk = "war3mapImported\\\xB1\xB3\xBE\xB0.tga", name = "war3mapImported\\背景.tga";
+    const auto list = [](const std::vector<std::string>& paths) {
+        auto bytes = Bytes(std::string_view("\x01\0\0\0\0\0\0\0", 8));
+        bytes[4] = static_cast<std::byte>(paths.size());
+        for (const auto& path : paths) { const auto record = Bytes("\r" + path); bytes.insert(bytes.end(), record.begin(), record.end()); bytes.push_back(std::byte{0}); }
+        return bytes;
+    };
+    constexpr auto plain = Mpq::kFileExists | Mpq::kFileSingleUnit;
+    const auto source = PlacedArchive::PlaceArchive(directory.Path() / "editor.w3x", {{"war3map.imp", list({"known.bin", gbk})}, {"known.bin", Bytes("known")},
+        {gbk, Bytes("background"), plain, true}, {"(listfile)", Bytes("war3map.imp\r\nknown.bin\r\n" + gbk + "\r\n")}, {"#hash"}, {"#blocks"}});
+    auto opened = MapArchiveSession::Open(source);
+    Require(opened.Succeeded() && opened.value->HasMember(name), "open what the World Editor saved");
+    for (const std::string_view edit : {"nothing", "another file", "the file is gone"}) {
+        MapSaveTask task;
+        Require(task.FreezeArchive(*opened.value).Succeeded(), "freeze source archive");
+        task.target = directory.Path() / (std::string(edit) + ".w3x");
+        if (edit == "another file") task.replacements = {{"known.bin", Bytes("changed")}};
+        if (edit == "the file is gone") task.removals = {name};
+        AdoptImportNames(task);
+        MapSaveService::Run(task);
+        Require(task.succeeded && task.nextSession, "save");
+        const auto saved = task.nextSession->ReadMember("war3map.imp");
+        Require(saved.Succeeded() && *saved.value == list({"known.bin", edit == "the file is gone" ? gbk : name}), "the record has the name of the file, if there is one");
+        Require(task.nextSession->HasMember(name) == (edit != "the file is gone"), "the file itself");
+        MapSaveTask again;
+        Require(again.FreezeArchive(*task.nextSession).Succeeded(), "freeze the saved map");
+        AdoptImportNames(again);
+        Require(again.replacements.empty(), "once is enough");
+    }
+    // 读不懂的清单原样留着，也不拦着保存。
+    const auto broken = directory.Path() / "broken.w3x";
+    const std::vector<MapArchiveMember> members{{"war3map.imp", Bytes("not a list")}, {"known.bin", Bytes("known")}};
+    Require(WriteVerifiedArchive(broken, members).Succeeded(), "write a map whose list cannot be read");
+    auto session = MapArchiveSession::Open(broken);
+    MapSaveTask task;
+    Require(session.Succeeded() && task.FreezeArchive(*session.value).Succeeded(), "freeze the map");
+    AdoptImportNames(task);
+    Require(task.replacements.empty(), "it is left alone");
 }
 
 void TestIncompleteScriptInputDoesNotWriteCandidate() {
@@ -2956,6 +3002,7 @@ int main() {
         TestOptionalRealLuaTutorialCreate();
         TestOptionalRealScriptPreservation();
         TestOptionalRealScriptPreservation(true);
+        TestImportListFollowsTheFiles();
         TestIncompleteScriptInputDoesNotWriteCandidate();
         TestIndependentUiPreparationGate();
         TestSharedPerFileEncodingDeclarations();

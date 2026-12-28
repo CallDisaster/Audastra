@@ -393,6 +393,15 @@ Result<CampaignSaveReceipt> CampaignSession::Save(CampaignRevision expected,
         if (key != "WAR3CAMPAIGN.W3F") replacements.push_back({member.name, *member.bytes});
     }
     std::vector<std::string> removals(state_.removals.begin(), state_.removals.end());
+    if (Exists(state_, "war3campaign.imp")) { // 原版编辑器用 GBK 写的名字，跟着文件改成 UTF-8（见 ImportListSave.h）
+        const auto list = Read(state_, "war3campaign.imp");
+        auto adopted = !list.value ? std::nullopt : Resources::AdoptMemberNames(*list.value,
+            [&](std::string_view path) { return Exists(state_, path); }, Resources::ImportScope::Campaign);
+        if (adopted) {
+            std::erase_if(replacements, [](const auto& item) { return Key(item.name) == "WAR3CAMPAIGN.IMP"; });
+            replacements.push_back({"war3campaign.imp", std::move(*adopted)});
+        }
+    }
     // 在触碰输出前，冻结历史中会受新基线影响的原成员。保存后撤销仍可恢复删掉的章节或旧资源。
     // 同一原成员只捕获一次，各历史状态共享该载荷；未触及的大章节不读取。
     auto nextHistory = history_;

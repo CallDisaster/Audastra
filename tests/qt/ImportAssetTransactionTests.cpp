@@ -29,12 +29,19 @@ struct Fixture {
     AuxiliarySaveFixtures::OriginalInputs inputs;
     std::unique_ptr<EditorProject> project;
     std::string sourceSha;
-    explicit Fixture(std::vector<MapArchiveMember> extra = {}) {
+    explicit Fixture(std::vector<MapArchiveMember> extra = {}, const std::vector<std::string>& editorRecords = {}) {
         using namespace AuxiliarySaveFixtures;
         Require(temporary.isValid(), "owned temporary fixture");
         inputs = CreateOriginalInputs(std::filesystem::path(temporary.path().toStdWString()));
         auto table = Resources::ImportTable::CreateEmpty(); Require(table.Upsert("unchanged.bin").Succeeded(), "original import record");
-        auto members = inputs.members; members.push_back({"war3map.imp", Take(table.Serialize())});
+        auto list = Take(table.Serialize());
+        for (const auto& path : editorRecords) { // 原版编辑器写的那种，编码不是 UTF-8
+            list[4] = static_cast<std::byte>(std::to_integer<unsigned>(list[4]) + 1);
+            list.push_back(std::byte{13});
+            for (const char c : path) list.push_back(static_cast<std::byte>(c));
+            list.push_back(std::byte{0});
+        }
+        auto members = inputs.members; members.push_back({"war3map.imp", std::move(list)});
         members.insert(members.end(), extra.begin(), extra.end());
         inputs.source = inputs.root / "import-source.w3x"; sourceSha = Take(WriteVerifiedArchive(inputs.source, members)).sha256;
         project = std::make_unique<EditorProject>();
@@ -134,6 +141,18 @@ private slots:
             QVERIFY(receipt.open(QIODevice::WriteOnly | QIODevice::NewOnly));
             const auto json = QJsonDocument(proof).toJson(); QCOMPARE(receipt.write(json), static_cast<qint64>(json.size()));
         }
+    }
+    void ImportListFollowsFilesTheWorldEditorNamed() {
+        using namespace AuxiliarySaveFixtures;
+        const std::string name = "war3mapImported\\背景.tga", gbk = "war3mapImported\\\xB1\xB3\xBE\xB0.tga", gone = "war3mapImported\\\xD6\xD0.tga";
+        Fixture fixture({{name, TextBytes("picture")}}, {gbk, gone}); auto& project = *fixture.project;
+        const auto target = fixture.inputs.root / "import-names.w3x";
+        auto job = project.PrepareMapSave(target, false); QVERIFY(job);
+        EditorProject::RunMapSave(*job); QVERIFY2(job->succeeded, Problems(job->diagnostics).c_str());
+        auto reopened = Take(MapArchiveSession::Open(target));
+        const auto entries = Take(Resources::ImportTable::Parse(Take(reopened.ReadMember("war3map.imp")))).Entries();
+        QVERIFY((entries == std::vector<Resources::ImportRecord>{{13, "unchanged.bin"}, {13, name}, {13, gone}}));
+        QCOMPARE(Take(reopened.ReadMember(name)), TextBytes("picture"));
     }
     void GeosetOverGameLimitWarnsWithoutBlockingSave() {
         using namespace AuxiliarySaveFixtures;

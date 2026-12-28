@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -31,6 +32,7 @@ enum class ImportScope { Map, Campaign };
 
 // 5/8 为标准路径，10/13 为完整路径。旧工具写出的歧义记录可由真实归档消歧。
 // 未知 flags 不猜测语义；有唯一的实际成员证据时允许解析，但不改写原 flags。
+// 原版编辑器把自己导入的中文名写成 GBK：按 UTF-8 的同一个名字解析。
 [[nodiscard]] Result<std::string> ResolveArchivePath(
     const ImportRecord& record,
     const ImportMemberExists& exists = {}, ImportScope scope = ImportScope::Map);
@@ -57,6 +59,9 @@ public:
     [[nodiscard]] Status Remove(
         std::string_view archivePath,
         const ImportMemberExists& exists = {});
+    // 用 GBK 写的记录，归档里已经有 UTF-8 同名的文件时改成那个名字，别的记录不动；返回改了几条。
+    // Upsert 和 Remove 成功时已经做过。
+    std::size_t AdoptMemberNames(const ImportMemberExists& exists);
     [[nodiscard]] Result<std::vector<std::byte>> Serialize() const;
 
 private:
@@ -67,5 +72,9 @@ private:
     bool modified_ = false;
     ImportScope scope_ = ImportScope::Map;
 };
+
+// 同上，用于整份清单：没有要改的，或者清单读不懂时，没有值。
+[[nodiscard]] std::optional<std::vector<std::byte>> AdoptMemberNames(std::span<const std::byte> list,
+    const ImportMemberExists& exists, ImportScope scope = ImportScope::Map);
 
 } // namespace War3Map::Resources

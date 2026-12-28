@@ -1,6 +1,7 @@
 #include "War3MapCore/Resources/ImportTable.h"
 
 #include "War3MapCore/Mpq/MemberName.h"
+#include "War3MapCore/Text/SourceEncoding.h"
 
 #include <algorithm>
 #include <limits>
@@ -46,6 +47,9 @@ Result<std::string> AmbiguousPath(const ImportRecord& record) {
         "导入记录的标准路径与完整路径无法唯一确定：" + record.path);
 }
 
+// 读不懂的字节成了问号，后面就认作用不了的路径。
+ImportRecord Readable(const ImportRecord& record) { return {record.flags, Text::ReadableUtf8(record.path)}; }
+
 template <typename T>
 Status FailureStatus(const Result<T>& result) {
     Status status;
@@ -71,6 +75,7 @@ Result<std::string> CanonicalImportPath(std::string_view path) {
 }
 
 Result<std::string> ResolveArchivePath(const ImportRecord& record, const ImportMemberExists& exists, ImportScope scope) {
+    if (!Text::IsUtf8(record.path)) return ResolveArchivePath(Readable(record), exists, scope);
     const auto directCanonical = CanonicalImportPath(record.path);
     if (!directCanonical.Succeeded()) return directCanonical;
     const auto direct = NormalizeSeparators(record.path);
@@ -97,12 +102,13 @@ Result<std::string> ResolveArchivePath(const ImportRecord& record, const ImportM
 // 有归档证据的未知标志或双路径歧义记录：只有两种安全候选均非本次目标时才能原样保留。
 // 不选择其中一个路径，不改写该记录；缺少证据、任一候选相关或其它错误仍拒绝。
 Result<bool> MatchesRecord(const ImportRecord& record, const std::string& wanted, const ImportMemberExists& exists, ImportScope scope) {
+    if (!Text::IsUtf8(record.path)) return MatchesRecord(Readable(record), wanted, exists, scope);
     const auto fail = [](std::vector<Diagnostic> diagnostics) {
         Result<bool> output;
         output.diagnostics = std::move(diagnostics);
         return output;
     };
-    // 路径本身就用不了的记录（空的一段、别的编码……）不会指着一个写得规矩的名字：原样留着，不拦别的文件。
+    // 路径本身就用不了的记录（空的一段、读不懂的编码……）不会指着一个写得规矩的名字：原样留着，不拦别的文件。
     if (!CanonicalImportPath(record.path).Succeeded()) return Result<bool>::Success(false);
     const auto resolved = ResolveArchivePath(record, exists, scope);
     if (resolved.Succeeded()) {
@@ -176,21 +182,24 @@ Status ImportTable::Upsert(std::string_view archivePath, const ImportMemberExist
     // 本次导入的成员保存后必然存在。未知标志记录若仅因缺少成员证据而可能指向它，
     // 就把它计入证据重新解析：唯一指向本次路径时沿用原记录（不改写 flags），另一路径也存在仍是歧义。
     // 只对“缺证据”的记录补证据，标准/完整路径记录的解析不受影响；没有归档证据的调用方保持拒绝。
-    const ImportMemberExists afterImport = exists ? ImportMemberExists([&](std::string_view path) {
+    const ImportMemberExists afterImport = [&](std::string_view path) {
         const auto canonical = CanonicalImportPath(path);
-        return (canonical.Succeeded() && *canonical.value == *wanted.value) || exists(path);
-    }) : ImportMemberExists{};
+        return (canonical.Succeeded() && *canonical.value == *wanted.value) || (exists && exists(path));
+    };
     bool found = false;
     for (const auto& entry : entries_) {
         auto matches = MatchesRecord(entry, *wanted.value, exists, scope_);
-        if (!matches.Succeeded() && afterImport && !matches.diagnostics.empty()
+        if (!matches.Succeeded() && exists && !matches.diagnostics.empty()
             && matches.diagnostics.front().code == "IMPORT_FLAGS_UNSUPPORTED") {
             matches = MatchesRecord(entry, *wanted.value, afterImport, scope_);
         }
         if (!matches.Succeeded()) return FailureStatus(matches);
         found = found || *matches.value;
     }
-    if (found) return Status::Ok();
+    if (found) {
+        AdoptMemberNames(afterImport);
+        return Status::Ok();
+    }
     if (entries_.size() >= (std::numeric_limits<std::uint32_t>::max)()) {
         return Status::Failure("ImportTable", "IMPORT_COUNT_INVALID", "导入记录数量超出格式上限");
     }
@@ -203,6 +212,7 @@ Status ImportTable::Upsert(std::string_view archivePath, const ImportMemberExist
     // 格式边界参考 War3Net ImportedFiles binary reader；实现为独立 C++ 编写。
     entries_.push_back({13, NormalizeSeparators(archivePath)});
     modified_ = true;
+    AdoptMemberNames(afterImport);
     return Status::Ok();
 }
 
@@ -216,6 +226,7 @@ Status ImportTable::Remove(std::string_view archivePath, const ImportMemberExist
         if (!match.Succeeded()) return FailureStatus(match);
         matches[index] = *match.value;
     }
+    AdoptMemberNames(exists);
     // 无匹配时不能先移走 entries_ 再丢弃 kept；保留原记录供后续操作使用。
     if (std::none_of(matches.begin(), matches.end(), [](bool matched) { return matched; })) return Status::Ok();
     std::vector<ImportRecord> kept;
@@ -228,6 +239,25 @@ Status ImportTable::Remove(std::string_view archivePath, const ImportMemberExist
         modified_ = true;
     }
     return Status::Ok();
+}
+
+std::size_t ImportTable::AdoptMemberNames(const ImportMemberExists& exists) {
+    std::size_t adopted = 0;
+    for (auto& record : entries_) {
+        if (!exists || Text::IsUtf8(record.path)) continue;
+        const auto path = ResolveArchivePath(record, exists, scope_);
+        if (!path.Succeeded() || !exists(*path.value)) continue;
+        record = Readable(record);
+        ++adopted;
+    }
+    modified_ = modified_ || adopted != 0;
+    return adopted;
+}
+
+std::optional<std::vector<std::byte>> AdoptMemberNames(std::span<const std::byte> list, const ImportMemberExists& exists, ImportScope scope) {
+    auto table = ImportTable::Parse(list, scope);
+    if (!table.Succeeded() || table.value->AdoptMemberNames(exists) == 0) return std::nullopt;
+    return table.value->Serialize().value;
 }
 
 Result<std::vector<std::byte>> ImportTable::Serialize() const {
