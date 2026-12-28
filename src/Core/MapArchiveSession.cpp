@@ -14,6 +14,7 @@
 
 #include <Windows.h>
 #include <winioctl.h>
+#include <miniz.h>
 
 #include <algorithm>
 #include <atomic>
@@ -1042,6 +1043,44 @@ Result<ArchiveSaveResult> WriteArchiveWithGuard(
     }
 }
 
+// (attributes) 给每个文件记着 CRC。游戏读完一个文件就比一次，对不上就报 “The file data is corrupt” 退出；记的是 0 就不比。
+// 换掉的文件，和以前存图时换过却没有跟着改的，记录都清成 0，别的照旧；没有要清的就返回空。
+// 大小和块数对不上的那种，游戏不看，也不动它。
+std::optional<std::vector<std::byte>> WithoutStaleChecksums(const Mpq::MpqArchive& source,
+    std::span<const MapArchiveMember> members, const std::set<std::string>& replaced) {
+    auto table = source.ReadFile("(attributes)");
+    const auto inventory = source.ListFilesPreservingOpaque();
+    if (!table.Succeeded() || !inventory.Succeeded() || table.value->size() < 8) return std::nullopt;
+    auto& bytes = *table.value;
+    const auto word = [&](std::size_t at) {
+        std::uint32_t value = 0;
+        std::memcpy(&value, bytes.data() + at, sizeof(value));
+        return value;
+    };
+    const auto kinds = word(4); // 1 是 CRC，2 是时间，4 是 MD5；有的话各是一整排，每个块一格
+    const auto blocks = source.BlockTableEntries().size();
+    const std::size_t crcs = 8, md5s = crcs + (kinds & 1 ? 4 * blocks : 0) + (kinds & 2 ? 8 * blocks : 0);
+    if (bytes.size() != md5s + (kinds & 4 ? 16 * blocks : 0)) return std::nullopt;
+    std::map<std::string, const MapArchiveMember*> contents;
+    for (const auto& member : members) contents.emplace(Canonical(member.name), &member);
+    bool changed = false;
+    const auto clear = [&](std::size_t at, std::size_t size) {
+        for (auto& byte : std::span(bytes).subspan(at, size)) { changed = changed || byte != std::byte{0}; byte = std::byte{0}; }
+    };
+    for (const auto& file : *inventory.value) {
+        const auto key = Canonical(file.name);
+        bool stale = replaced.contains(key);
+        if (const auto recorded = kinds & 1 ? word(crcs + 4 * file.blockIndex) : 0u; recorded && !stale)
+            if (const auto found = contents.find(key); found != contents.end()) {
+                const auto& data = found->second->data;
+                stale = mz_crc32(MZ_CRC32_INIT, reinterpret_cast<const unsigned char*>(data.data()), data.size()) != recorded;
+            }
+        if (stale && kinds & 1) clear(crcs + 4 * file.blockIndex, 4);
+        if (stale && kinds & 4) clear(md5s + 16 * file.blockIndex, 16);
+    }
+    return changed ? std::optional(std::move(bytes)) : std::nullopt;
+}
+
 Result<std::vector<Mpq::MpqBuildFile>> BuildFiles(std::span<const MapArchiveMember> members,
     const ProjectSaveControl* control) {
     std::vector<Mpq::MpqBuildFile> files;
@@ -1254,6 +1293,8 @@ Result<ArchiveSaveResult> MapArchiveSession::WriteCandidate(
             std::vector<Mpq::MpqBuildFile> edits;
             edits.reserve(replacements.size());
             for (const auto& replacement : replacements) edits.push_back({replacement.name, replacement.data, true, std::nullopt});
+            if (auto checksums = WithoutStaleChecksums(*opened.value, NamedMembers(), replacementNames))
+                edits.push_back({"(attributes)", std::move(*checksums), true, std::nullopt});
             return WriteArchiveWithGuard(targetPath, edits, {}, guard, &*opened.value,
                 Mpq::kMpqWriterSectorShift, preflight);
         }

@@ -3,7 +3,8 @@
 候选可以把新内容接在最后，也可以从末尾重写一段（上次接上去的文件、换掉的文件和块表）。
 重写的那一段里原来有来历不明的字节、认不出名字的文件，或者密钥跟着位置走的文件，都算没通过。
 没有改的成员只比较原始 slice；改过的成员按扇区解压后与冻结见证比较。
-不调用产品 MPQ/verify/CLI，不解密、不导出任何成员正文。
+(attributes) 里记着每个文件的校验值，游戏读完就比：换掉的文件必须清成 0，别的只能不动或者清成 0。
+不调用产品 MPQ/verify/CLI；除了 (attributes)，不解密、不导出任何成员正文。
 只读输入；显式 receipt 不覆盖既有文件；不证明编译/native-save/游戏运行。
 """
 from __future__ import annotations
@@ -103,16 +104,21 @@ def hash_name(value, kind):
     return first
 
 
-def _decrypt_index(ciphertext, key):
-    check(len(ciphertext) % 16 == 0, "INDEX_LENGTH", "索引长度不是完整 entry")
-    output, second = bytearray(len(ciphertext)), 0xEEEEEEEE
-    for offset in range(0, len(ciphertext), 4):
+def _decrypt(ciphertext, key):
+    """按四个字节一组解；最后不满一组的本来就是原文。"""
+    output, second = bytearray(ciphertext), 0xEEEEEEEE
+    for offset in range(0, len(ciphertext) // 4 * 4, 4):
         second = (second + _CRYPT[0x400 + (key & 0xFF)]) & U32
         value = struct.unpack_from("<I", ciphertext, offset)[0] ^ ((key + second) & U32)
         struct.pack_into("<I", output, offset, value)
         key = ((((~key & U32) << 21) + 0x11111111) | (key >> 11)) & U32
         second = (value + second + (second << 5) + 3) & U32
     return bytes(output)
+
+
+def _decrypt_index(ciphertext, key):
+    check(len(ciphertext) % 16 == 0, "INDEX_LENGTH", "索引长度不是完整 entry")
+    return _decrypt(ciphertext, key)
 
 
 def canonical_digest(value):
@@ -429,22 +435,29 @@ def _compare_source_region(source, candidate, limit):
         "excluded_header_windows": [{"offset": start, "bytes": end - start} for start, end in windows]}
 
 
-def _stored_bytes(archive, index):
-    """改过的成员：原样存的直接读；压缩的按扇区表逐个还原，每个扇区要么是原文，要么是 0x02 加 zlib。"""
+def _stored_bytes(archive, index, name=None):
+    """改过的成员：原样存的直接读；压缩的按扇区表逐个还原，每个扇区要么是原文，要么是 0x02 加 zlib。给了名字的才解密。"""
     offset, compressed, size, flags = archive.blocks[index]
     raw = archive.read(archive.base + offset, compressed)
-    if not flags & COMPRESS:
-        return raw
     sector = 512 << archive.header["sector_shift"]
     count = (size + sector - 1) // sector
+    key = None
+    if flags & ENCRYPTED:
+        check(name is not None and not flags & SINGLE, "REPLACEMENT_FLAGS_SIZE", "加密的成员只解有名字、分扇区的", block_index=index)
+        key = hash_name(name, 3)
+        if flags & FIX_KEY:
+            key = ((key + offset) ^ size) & U32
+    if not flags & COMPRESS:
+        return raw if key is None else b"".join(_decrypt(raw[at * sector:(at + 1) * sector], (key + at) & U32) for at in range(count))
     check(compressed >= 4 * (count + 1), "REPLACEMENT_SECTORS", "扇区偏移表越界", block_index=index)
-    table = struct.unpack_from("<%dI" % (count + 1), raw)
+    head = raw[:4 * (count + 1)]
+    table = struct.unpack("<%dI" % (count + 1), head if key is None else _decrypt(head, (key - 1) & U32))
     check(table[0] == 4 * (count + 1) and table[-1] == compressed, "REPLACEMENT_SECTORS", "扇区没有占满整个成员", block_index=index)
     output = bytearray()
-    for start, end in zip(table, table[1:]):
+    for at, (start, end) in enumerate(zip(table, table[1:])):
         expected = min(sector, size - len(output))
         check(0 < end - start <= expected, "REPLACEMENT_SECTORS", "扇区顺序或长度不对", block_index=index)
-        data = raw[start:end]
+        data = raw[start:end] if key is None else _decrypt(raw[start:end], (key + at) & U32)
         if len(data) < expected:
             reader = zlib.decompressobj()
             try:
@@ -467,6 +480,32 @@ def _check_tail(source, changed, start):
         if end > cursor and begin <= cursor:
             cursor = end
     check(cursor == source.archive_size, "UNKNOWN_BYTES_DROPPED", "重写时盖掉了不该动的字节", offset=cursor)
+
+
+def _check_checksums(source, candidate, table, rewritten):
+    """(attributes) 每个块一格 CRC、时间、MD5。返回清成 0 的块；大小和块数对不上的，游戏不看，返回 None。"""
+    for archive in (source, candidate):
+        flags = archive.blocks[table][3]
+        check(not flags & IMPLODE and not (flags & SINGLE and flags & COMPRESS), "CHECKSUM_TABLE", "校验值表的存法不支持", block_index=table)
+    before = _stored_bytes(source, table, "(attributes)")
+    after = _stored_bytes(candidate, table, "(attributes)") if table in rewritten else before
+    check(len(before) == len(after) and before[:8] == after[:8], "CHECKSUM_TABLE", "校验值表的大小或种类变了", block_index=table)
+    kinds, count = struct.unpack_from("<I", before, 4)[0] if len(before) >= 8 else 0, len(source.blocks)
+    digests = 8 + (4 * count if kinds & 1 else 0) + (8 * count if kinds & 2 else 0)
+    if len(before) != digests + (16 * count if kinds & 4 else 0):
+        check(before == after, "CHECKSUM_TABLE", "游戏不看的校验值表被改了", block_index=table)
+        return None
+    cells = [(8 + 4 * block, 4, block) for block in range(count)] if kinds & 1 else []
+    cells += [(digests + 16 * block, 16, block) for block in range(count)] if kinds & 4 else []
+    cleared, expected = set(), bytearray(before)
+    for offset, size, block in cells:
+        zero = after[offset:offset + size] == bytes(size)
+        check(zero or block == table or block not in rewritten, "CHECKSUM_STALE", "换掉的文件还留着旧的校验值，游戏会当成坏文件", block_index=block)
+        if zero and any(before[offset:offset + size]):
+            expected[offset:offset + size] = bytes(size)
+            cleared.add(block)
+    check(bytes(expected) == after, "CHECKSUM_TABLE", "校验值表里动了别的内容", block_index=table)
+    return sorted(cleared)
 
 
 def prove_append(source_path, candidate_path, plan):
@@ -513,7 +552,8 @@ def prove_append(source_path, candidate_path, plan):
             and not source.blocks[index][3] & FIX_KEY
             and source.sha_range(source.base + source.blocks[index][0], source.blocks[index][1])
                 == candidate.sha_range(candidate.base + candidate.blocks[index][0], candidate.blocks[index][1])}
-        unauthorized, rewritten = changed - set(bindings) - moved, changed - moved
+        table = source.named.get("(ATTRIBUTES)")
+        unauthorized, rewritten = changed - set(bindings) - moved - {table}, changed - moved
         check(not unauthorized and required <= rewritten, "REPLACEMENT_SET", "存在未授权重写或遗漏必需 replacement",
               unauthorized_blocks=sorted(unauthorized), missing_required_blocks=sorted(required - rewritten))
         replacements, protected = [], []
@@ -527,7 +567,7 @@ def prove_append(source_path, candidate_path, plan):
                 "block_entry": [offset, compressed, size, flags], "anonymous": index in source.anonymous,
                 "physical_offset": source.base + offset, "raw_bytes": compressed,
                 "source_raw_sha256": before_sha, "candidate_raw_sha256": after_sha})
-        for index in sorted(rewritten):
+        for index in sorted(rewritten - {table}):
             name, row = bindings[index]
             offset, compressed, size, flags = candidate.blocks[index]
             if not row["required"]:
@@ -551,6 +591,7 @@ def prove_append(source_path, candidate_path, plan):
         check(candidate.block_pos == cursor and cursor + candidate.block_size <= U32
               and candidate.archive_size == cursor + candidate.block_size,
               "NEW_BLOCK_TABLE_EOF", "最后 replacement/新块表/声明EOF未精确连接")
+        cleared = None if table is None else _check_checksums(source, candidate, table, rewritten)
         region = _compare_source_region(source, candidate, source.base + start)
         source.unchanged()
         candidate.unchanged()
@@ -562,9 +603,10 @@ def prove_append(source_path, candidate_path, plan):
                 "raw_bytes": source.blocks[index][1]} for index in sorted(moved)],
             "unchanged_nonexistent_block_count": len(source.blocks) - len(source.existing),
             "actual_replacements": replacements, "allowed_physical_names": sorted(payloads),
+            "checksum_table_block": table, "cleared_checksum_blocks": cleared,
             "business_change_names": sorted([DOO, script]), "new_block_table_eof_exact": True,
-            "index_metadata_decrypted": True, "member_decrypted": False,
-            "member_decompressed": any(candidate.blocks[index][3] & COMPRESS for index in rewritten),
+            "index_metadata_decrypted": True, "member_decrypted": table is not None and bool(source.blocks[table][3] & ENCRYPTED),
+            "member_decompressed": any(candidate.blocks[index][3] & COMPRESS for index in rewritten | ({table} - {None})),
             "tiara_content_parsed": False, "inputs_unchanged": True,
             "source_equal_witness_boundary": "source decoded size/SHA supplied by product read chain; original members not decoded by oracle",
             "jass_witness_boundary": "product compiled/candidate identity bound to appended bytes; script semantics not independently verified",

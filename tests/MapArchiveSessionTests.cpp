@@ -539,6 +539,51 @@ void TestRepeatedOpaqueSavesDoNotGrow() {
     RequireNoTemporary(directory.Path());
 }
 
+// 图里记着每个文件的 CRC，游戏读完一个文件就比：换掉的文件和以前换过没有跟着改的，记录清成 0，别的照旧。
+void TestStaleChecksumsAreCleared() {
+    const auto crc = [](const std::vector<std::byte>& data) { // 一位一位地算，不用产品里的那一份
+        std::uint32_t value = 0xFFFFFFFF;
+        for (const auto byte : data) {
+            value ^= std::to_integer<std::uint32_t>(byte);
+            for (int bit = 0; bit < 8; ++bit) value = value >> 1 ^ (value & 1 ? 0xEDB88320u : 0u);
+        }
+        return ~value;
+    };
+    const auto first = Bytes("first"), hidden = Bytes("hidden"), second = Bytes("second"), third = Bytes("third"), listed = Bytes("a.txt\r\nb.txt\r\nc.txt\r\n");
+    // 每个块一格，先后就是下面摆放的先后；时间和 MD5 随便填一个数，只看有没有被动过。
+    const auto records = [&](std::uint32_t kinds, bool saved) {
+        const std::array<std::uint32_t, 6> sums{saved ? 0 : crc(first), 0x11111111, crc(second), saved ? 0 : crc(third) ^ 1, crc(listed), 0};
+        std::vector<std::byte> bytes(8 + (kinds & 1 ? 24 : 0));
+        PutU32(bytes, 0, 100); PutU32(bytes, 4, kinds);
+        if (kinds & 1) for (std::size_t i = 0; i < sums.size(); ++i) PutU32(bytes, 8 + i * 4, sums[i]);
+        if (kinds & 2) bytes.insert(bytes.end(), 48, std::byte{0x5A});
+        if (kinds & 4) for (std::size_t i = 0; i < 6; ++i)
+            bytes.insert(bytes.end(), 16, saved && (i == 0 || (i == 3 && kinds & 1)) ? std::byte{0} : std::byte{0x33});
+        return bytes;
+    };
+    const auto save = [&](const std::vector<std::byte>& attributes) {
+        TempDirectory directory;
+        const auto source = PlaceArchive(directory.Path() / "source.w3x", {{"a.txt", first}, {"hidden.bin", hidden}, {"b.txt", second}, {"c.txt", third},
+            {"(listfile)", listed}, {"(attributes)", attributes}, {"#hash"}, {"#blocks"}});
+        auto session = MapArchiveSession::Open(source);
+        RequireSuccess(session, "open a map with checksums and a nameless file");
+        Require(session.value->OpaqueMemberCount() == 1, "one file has no name");
+        const auto target = directory.Path() / "saved.w3x";
+        const std::vector<MemberReplacement> edits{{"a.txt", Bytes("another first")}};
+        RequireSuccess(session.value->SaveCandidate(target, edits), "save the map");
+        auto saved = Mpq::MpqArchive::OpenReadOnly(target);
+        RequireSuccess(saved, "open the saved map");
+        Require(saved.value->ReadFile("a.txt").value == std::optional(Bytes("another first")) && saved.value->ReadFile("c.txt").value == std::optional(third),
+            "the files are right");
+        return *saved.value->ReadFile("(attributes)").value;
+    };
+    for (const std::uint32_t kinds : {1u, 3u, 4u, 7u})
+        Require(save(records(kinds, false)) == records(kinds, true), "only the records that no longer fit are cleared, kinds " + std::to_string(kinds));
+    auto odd = records(3, false);
+    odd.push_back(std::byte{0});
+    Require(save(odd) == odd, "a table of the wrong size, which the game does not read, stays as it is");
+}
+
 // 清单里的中文名、不规矩的名字当成没有名字：图照样能保存，那些文件和清单原样留着。
 void TestUnusableListedNamesAreKeptAsTheyAre() {
     for (const std::string name : {"资源\\背景.bin", "\xB1\xB3\xBE\xB0.bin", "bad?.bin", "tail .\\x.bin", "dot..\\x.bin"}) {
@@ -1784,6 +1829,7 @@ int main() {
         TestOpaqueMemberPreservedByAppendOnlyPatch();
         TestRepeatedOpaqueSavesDoNotGrow();
         TestUnusableListedNamesAreKeptAsTheyAre();
+        TestStaleChecksumsAreCleared();
         TestExactMemberCaptureDistinguishesOpaqueMissingAndEmpty();
         TestExactCaptureLeaseIsOwnedAndKeepsRealReadback();
         TestPinnedAtomicReplaceKeepsIdentityAndVerifiedBackup();

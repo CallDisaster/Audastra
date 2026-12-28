@@ -139,6 +139,26 @@ def rewritten(source, base, blocks, start, moved, edits):
     return bytes(result + tail) + index_cipher(blocks, "<IIII", 0xEC83B3A3)
 
 
+def with_checksums(table, flags=0x80000200):
+    """多一个 (attributes)，排在块表后面；返回夹具和源归档。"""
+    fixture, start = Fixture(), 193 + 16 * 5
+    stored = packed(table) if flags & 0x200 else table
+    if flags & 0x10000:
+        key = reference_hash("(attributes)", 3)
+        if flags & 0x20000:
+            key = ((key + start) % (1 << 32)) ^ len(table)
+        whole = lambda data, key: reference_encrypt(data[:len(data) // 4 * 4], key) + data[len(data) // 4 * 4:]
+        stored = whole(stored[:8], (key - 1) % (1 << 32)) + whole(stored[8:], key) if flags & 0x200 else whole(stored, key)
+    fixture.blocks.append((start, len(stored), len(table), flags))
+    slot = reference_hash("(attributes)", 0) % 8
+    while fixture.hashes[slot][4] < MASK - 1:
+        slot = (slot + 1) % 8
+    fixture.hashes[slot] = (reference_hash("(attributes)", 1), reference_hash("(attributes)", 2), 0, 0, 4)
+    source = bytearray(fixture.source() + stored)
+    struct.pack_into("<I", source, fixture.base + 8, start + len(stored))
+    return fixture, bytes(source)
+
+
 def header(archive_size, block_pos, block_count=4, hash_count=8, version=0, shift=3, size=32, hash_pos=65):
     return struct.pack("<4sIIHHIIII", b"MPQ\x1a", size, archive_size, version, shift, hash_pos, block_pos, hash_count, block_count)
 
@@ -342,6 +362,36 @@ class AppendOracleTests(unittest.TestCase):
         candidate[fixture.base + 257] ^= 1
         plan["candidate_sha256"] = plan["jass_witness"]["candidate_sha256"] = sha(candidate)
         self.assertEqual(self.rejected("REPLACEMENT_SET", fixture, source, bytes(candidate), plan).location["unauthorized_blocks"], [2])
+
+    def test_checksums_of_replaced_members_are_cleared(self):
+        # 五个块：places、script、object、没有名字的、(attributes) 自己。时间和 MD5 随便填一个数，只看有没有被动过。
+        def checksums(kinds, sums, times=b"\x5a" * 40, digests=(0x33,) * 5):
+            return struct.pack("<II", 100, kinds) + (struct.pack("<5I", *sums) if kinds & 1 else b"") + (times if kinds & 2 else b"") \
+                + (b"".join(bytes([value]) * 16 for value in digests) if kinds & 4 else b"")
+        def attempt(before, after, flags=0x80000200):
+            fixture, source = with_checksums(before, flags)
+            edits = [(0, packed(DOO_NEW), len(DOO_NEW)), (1, packed(JASS_NEW), len(JASS_NEW))]
+            if after is not None:
+                edits.append((4, packed(after), len(after)))
+            candidate = rewritten(source, fixture.base, fixture.blocks, 193, [] if after is not None else [4], edits)
+            return fixture, source, candidate, fixture.plan(source, candidate, optional=False)
+        old, new = (11, 12, 13, 14, 0), (0, 0, 13, 14, 0)
+        for kinds, flags in ((1, 0x80000200), (3, 0x80000200), (3, 0x80030200), (3, 0x80000000), (3, 0x80010000), (4, 0x80000200), (7, 0x80030200)):
+            with self.subTest(kinds=kinds, flags=hex(flags)):
+                result = self.proof(*attempt(checksums(kinds, old), checksums(kinds, new, digests=(0, 0, 0x33, 0x33, 0x33)), flags))
+                self.assertEqual((result["checksum_table_block"], result["cleared_checksum_blocks"]), (4, [0, 1]))
+                self.assertEqual(result["member_decrypted"], bool(flags & 0x10000))
+        # 以前存图留下来的旧记录一起清掉可以；换掉的没清、改成别的数、动了时间都不行。
+        result = self.proof(*attempt(checksums(3, old), checksums(3, (0, 0, 0, 14, 0))))
+        self.assertEqual(result["cleared_checksum_blocks"], [0, 1, 2])
+        for code, after in (("CHECKSUM_STALE", checksums(3, (0, 12, 13, 14, 0))), ("CHECKSUM_STALE", None), ("CHECKSUM_TABLE", checksums(3, (0, 0, 13, 15, 0))),
+                ("CHECKSUM_TABLE", checksums(3, new, times=b"\x5b" * 40)), ("CHECKSUM_TABLE", checksums(3, new) + b"\0")):
+            with self.subTest(code=code, after=after):
+                self.rejected(code, *attempt(checksums(3, old), after))
+        # 大小和块数对不上的表，游戏不看：原样留着算通过，动了就不算。
+        odd = checksums(3, old) + b"\0"
+        self.assertIsNone(self.proof(*attempt(odd, None))["cleared_checksum_blocks"])
+        self.rejected("CHECKSUM_TABLE", *attempt(odd, checksums(3, new) + b"\0"))
 
     def test_member_keyed_by_its_place_is_not_moved(self):
         fixture = Fixture()
@@ -723,7 +773,9 @@ class AppendOracleTests(unittest.TestCase):
                     if not isinstance(function, ast.FunctionDef):
                         continue
                     if any(isinstance(name, ast.Name) and name.id == "zlib" for name in ast.walk(function)):
-                        self.assertEqual(function.name, "_stored_bytes")  # 只解改过的成员
+                        self.assertEqual(function.name, "_stored_bytes")  # 只解改过的成员和 (attributes)
+                    if any(isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "_decrypt" for call in ast.walk(function)):
+                        self.assertIn(function.name, ("_decrypt_index", "_stored_bytes"))
                     decrypt_calls = [call for call in ast.walk(function) if isinstance(call, ast.Call)
                         and isinstance(call.func, ast.Name) and call.func.id == "_decrypt_index"]
                     if decrypt_calls:
