@@ -13,6 +13,7 @@ namespace {
 PlacedWindowOptions settings;
 std::atomic<bool> installed{false};
 std::atomic<HWND> mainWindow{nullptr};
+std::atomic<bool> settled{false}; // 进了这一局：窗口以后怎么摆听游戏和作者的
 
 auto originalCreate = CreateWindowExA;
 auto originalShow = ShowWindow;
@@ -65,6 +66,12 @@ BOOL WINAPI Show(HWND window, int command) {
     return result;
 }
 BOOL WINAPI Position(HWND window, HWND after, int x, int y, int width, int height, UINT flags) {
+    // 1.27b 建好窗口、定下画面大小以后，各自把窗口居中一次。位置和大小还用我们的，其余照它说的做。
+    constexpr UINT keep = SWP_NOMOVE | SWP_NOSIZE;
+    if (window && window == mainWindow && !settled && (flags & keep) != keep && !IsRectEmpty(&settings.place)) {
+        Place(window);
+        flags |= keep;
+    }
     return originalPosition(window, after, x, y, width, height, Held(window) ? flags | SWP_NOACTIVATE : flags);
 }
 HWND WINAPI Focus(HWND window) { return Held(window) ? GetFocus() : originalFocus(window); }
@@ -109,7 +116,8 @@ bool StandBehindFront(HWND front) noexcept {
     return originalPosition(window, front, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) != FALSE;
 }
 
-void LetWindowActivate() noexcept {
+void WindowSettled() noexcept {
+    settled = true;
     const HWND window = mainWindow;
     if (settings.quiet && window) SetWindowLongW(window, GWL_EXSTYLE, GetWindowLongW(window, GWL_EXSTYLE) & ~WS_EX_NOACTIVATE);
 }

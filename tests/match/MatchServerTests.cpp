@@ -212,9 +212,12 @@ void TestDoorFilter() { // 主机那边送来不该有的包：断开，不交�
     (*door.value)->FromHost(Wrap(0x01, Number(5)) + Wrap(0x0B).substr(0, 2)); // 半个包先留着
     (*door.value)->FromHost(Wrap(0x0B).substr(2));
     Require(Wait({&line}, [&] { return line.game.started && line.game.Saw(0x01); }), "whole packets");
-    (*door.value)->FromHost(Wrap(0x0A) + Wrap(0x43, std::string(100, 'x')) + Wrap(0x0A));
+    (*door.value)->FromHost(Wrap(0x0A));
+    Require(Wait({&line}, [&] { return line.game.Saw(0x0A); }), "a packet that may pass");
+    const auto before = line.game.kinds.size();
+    (*door.value)->FromHost(Wrap(0x43, std::string(100, 'x')) + Wrap(0x0A));
     Require(Wait({&line}, [&] { return !line.open; }), "still open");
-    Require(line.game.Saw(0x0A) && !line.game.Saw(0x43), "a packet that must not pass");
+    Require(line.game.kinds.size() == before, "a packet that must not pass");
     // 断开以后还能再来一次。
     Line again;
     again.game.name = "one";

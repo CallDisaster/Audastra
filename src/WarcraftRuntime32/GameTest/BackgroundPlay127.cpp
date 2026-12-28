@@ -31,23 +31,22 @@ void __fastcall KeepRunning(void* ui, void* edx, BOOL pause,
 
 DWORD __cdecl NoIdleSleep() { return 0; }
 
-} // namespace
-
-volatile DWORD* IdleSleepValue127(const OwnLua::GameImage127& image) {
+bool ReadsIdleSleep(const OwnLua::GameImage127& image) {
     // mov eax, [Game+0xBDAC04]; ret —— 操作数按实际装载基址重定位后再比较。
     const auto address = image.Base() + kIdleSleepRva;
-    if (!image.Executable(address, 6)) return nullptr;
+    if (!image.Executable(address, 6)) return false;
     const auto* code = reinterpret_cast<const unsigned char*>(address);
     std::uint32_t operand = 0;
     std::memcpy(&operand, code + 1, sizeof(operand));
-    const auto value = image.Base() + kIdleSleepValueRva;
-    return code[0] == 0xA1 && code[5] == 0xC3 && operand == static_cast<std::uint32_t>(value) ? reinterpret_cast<volatile DWORD*>(value) : nullptr;
+    return code[0] == 0xA1 && code[5] == 0xC3 && operand == static_cast<std::uint32_t>(image.Base() + kIdleSleepValueRva);
 }
+
+} // namespace
 
 bool InstallBackgroundPlay127(const OwnLua::GameImage127& image, std::string& error) {
     if (installed.load()) { error = "后台运行钩子已经安装。"; return false; }
     constexpr unsigned char pausePrologue[]{0x55, 0x8b, 0xec, 0x81, 0xec, 0x6c, 0x01, 0x00, 0x00};
-    if (!image.Matches(kGamePauseRva, pausePrologue) || !IdleSleepValue127(image)) {
+    if (!image.Matches(kGamePauseRva, pausePrologue) || !ReadsIdleSleep(image)) {
         error = "Game.dll 的暂停或后台等待入口与 1.27a 不符，拒绝安装后台运行钩子。";
         return false;
     }

@@ -7,10 +7,10 @@
 #include "GameUi/GameUiModule.h"
 #include "GameTest/BackgroundPlay127.h"
 #include "GameTest/CloakedWindow.h"
-#include "GameTest/LanJoin127.h"
+#include "GameTest/LanJoin.h"
 #include "GameTest/MutedSound.h"
 #include "GameTest/PlacedWindow.h"
-#include "GameTest/SeparateGame127.h"
+#include "GameTest/SeparateGame.h"
 #include "GameTest/WindowMode.h"
 #include "War3MapCore/Runtime/LuaTestMailboxValidation.h"
 #include <detours.h>
@@ -121,13 +121,16 @@ void InstallCloakedWindow() {
     InterlockedExchange(&evidence->cloakWindowInstalled, 1);
 }
 // 多开测试的一个窗口：少装一样都可能动到作者的设置、录像，或者停在主菜单，装不上就结束这个窗口。
+// 不认版本：要接的几处现找，找得全才装（GameLayout.h）。
 void InstallMatchWindow(HMODULE game) {
-    auto image = OwnLua::GameImage127::Open(game);
-    if (!image.image) Fail("match-window-game-identity", ERROR_BAD_EXE_FORMAT);
+    const auto base = reinterpret_cast<std::uintptr_t>(game);
+    const auto* header = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    const auto found = War3Map::Runtime::FindGameLayout({reinterpret_cast<const std::byte*>(base), header->OptionalHeader.SizeOfImage}, static_cast<std::uint32_t>(base));
+    if (!found.layout) Fail("match-window-game-identity", ERROR_BAD_EXE_FORMAT);
     std::string error;
-    if (!GameTest::InstallSeparateGame127(game, *image.image, {evidence->matchSilent != 0, evidence->matchSystemGraphics != 0}, error)) Fail("match-window-separate", ERROR_INVALID_DATA);
+    if (!GameTest::InstallSeparateGame(game, *found.layout, {evidence->matchName, evidence->matchSilent != 0, evidence->matchSystemGraphics != 0}, error)) Fail("match-window-separate", ERROR_INVALID_DATA);
     if (!GameTest::InstallPlacedWindow({evidence->matchPlace, evidence->matchQuiet != 0, evidence->matchTitle}, error)) Fail("match-window-place", ERROR_INVALID_DATA);
-    if (!GameTest::InstallLanJoin127(*image.image, {evidence->matchName, {evidence->matchAnnouncement, evidence->matchAnnouncementBytes}, &evidence->matchStage}, error))
+    if (!GameTest::InstallLanJoin(game, *found.layout, {{evidence->matchAnnouncement, evidence->matchAnnouncementBytes}, &evidence->matchStage}, error))
         Fail("match-window-join", ERROR_INVALID_DATA);
     InterlockedExchange(&evidence->matchWindowInstalled, 1);
 }

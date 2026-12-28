@@ -1,6 +1,7 @@
 #include "War3MapCore/Match/MatchPlan.h"
 
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/IO/FileVersion.h"
 #include "War3MapCore/Text/TextUtil.h"
 
 #include <windows.h>
@@ -249,6 +250,7 @@ Result<LocalMatch> OpenLocalMatch(const LocalMatchRequest& request) {
         match.colours.push_back(table.seats[i].colour);
     }
     std::random_device random;
+    if (const auto version = IO::ReadFileVersion(request.gameRoot / L"Game.dll")) setup.game.version = version->second;
     setup.game.mapPath = request.gamePath;
     setup.game.check = map.value->check;
     setup.game.table = std::move(table);

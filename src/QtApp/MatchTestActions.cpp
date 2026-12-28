@@ -7,6 +7,7 @@
 #include "ObjectNames.h"
 #include "RoomController.h"
 #include "War3MapCore/MapDocument.h"
+#include "War3MapCore/Services/MapTestService.h"
 
 #include <QApplication>
 #include <QMessageBox>
@@ -72,13 +73,15 @@ War3Map::Result<MatchTestSeats> MainWindow::MatchSeats() {
 
 void MainWindow::TestMatch() {
     if (const auto running = RunningMapTest(true); !running.isEmpty()) return ShowStatusMessage(running);
+    const auto refuse = [this](const QString& why) { QMessageBox::information(this, tr("多开测试"), why); };
     const auto seats = MatchSeats();
-    if (!seats.Succeeded()) {
-        QMessageBox::information(this, tr("多开测试"), QString::fromStdString(seats.diagnostics.front().message));
-        return;
-    }
+    if (!seats.Succeeded()) return refuse(QString::fromStdString(seats.diagnostics.front().message));
     const auto& [table, names] = *seats.value;
     const auto gameRoot = std::filesystem::path(QSettings{}.value(QStringLiteral("war3/gameRoot")).toString().toStdWString());
+    // 先看游戏行不行，不让作者白排一遍位子；启动前还会核对整个文件。
+    if (gameRoot.empty()) return refuse(tr("请在应用设置中选择 Warcraft III 安装目录。"));
+    if (const auto usable = War3Map::Services::CheckMatchGame(gameRoot / L"Game.dll"); !usable.Succeeded())
+        return refuse(QString::fromStdString(usable.diagnostics.front().message));
     std::error_code unreadable;
     const auto mapBytes = std::filesystem::file_size(project_->sourceArchivePath_, unreadable);
     std::vector<War3Map::QtApp::MatchTestDialog::Person> people;

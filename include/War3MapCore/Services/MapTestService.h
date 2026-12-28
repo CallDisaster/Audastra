@@ -117,7 +117,7 @@ struct MapTestArtifact {
     // 自动要求后台运行能力（1.27a）；身份不符则拒绝，不能静默切换到不可见桌面。
     bool cloakedWindow = false;
     MapTestDisplay display;
-    // 有值时不直接载入地图：游戏自己走进编辑器开的那一局。只在 1.27a 上提供，一律窗口化，没有热重载和运行库证据会话。
+    // 有值时不直接载入地图：游戏自己走进编辑器开的那一局。游戏要过得了 CheckMatchGame；一律窗口化，没有热重载和运行库证据会话。
     MapTestMatchOpener openMatch;
     // 副本放在游戏目录的 Maps\Audastra 下哪个文件夹，16 位十六进制；空着时按本次测试自己取。
     // 房间里几台电脑打一局时，主机要告诉每个游戏它的地图在哪里，文件夹是大家先说好的。
@@ -192,6 +192,9 @@ struct MapTestLaunchPlan {
     // 见 MapTestArtifact::gameEnvironment，启动时并入子进程环境。
     std::vector<std::pair<std::wstring, std::wstring>> gameEnvironment;
 };
+
+// 这份 Game.dll 能不能开几个窗口打一局：1.22 到 1.27，并且要接上的几处都找得到（Runtime/GameLayout.h）。
+[[nodiscard]] Status CheckMatchGame(const std::filesystem::path& gameModule);
 
 // 核验所选游戏和本轮短路径复制目标；不启动进程、不写安装配置或注册表。
 [[nodiscard]] Result<MapTestLaunchPlan> BuildMapTestLaunchPlan(const MapTestArtifact& artifact);

@@ -104,6 +104,7 @@ std::string MatchGamePath(const RoomMatch& match, std::uint32_t member) { return
 std::string MatchAnnouncement(const RoomMatch& match, std::uint32_t member, std::uint32_t key, std::uint16_t port) {
     Match::GameHost::Setup setup;
     setup.mapPath = MatchGamePath(match, member);
+    setup.version = Match::LanVersion(match.game.version);
     setup.check = match.check;
     setup.table = match.table;
     setup.key = key;

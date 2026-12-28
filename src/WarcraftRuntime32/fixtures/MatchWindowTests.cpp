@@ -105,6 +105,7 @@ void WindowIsPlaced() {
     SetActiveWindow(window);
     BringWindowToTop(window);
     SetWindowPos(window, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    SetWindowPos(window, nullptr, 448, 156, 1024, 768, 0); // 1.27b 自己居中
     SetWindowTextA(window, "Warcraft III");
     GetWindowRect(window, &rect);
     Require(EqualRect(&rect, &options.place), "窗口没放在指定的位置：" + std::to_string(rect.left) + ',' + std::to_string(rect.top) + ' ' + std::to_string(rect.right) + ',' + std::to_string(rect.bottom));
@@ -132,8 +133,11 @@ void WindowIsPlaced() {
     Require(GameTest::StandBehindFront(window), "自己到了前台就不用再排");
     DestroyWindow(front);
     DestroyWindow(cover);
-    GameTest::LetWindowActivate();
+    GameTest::WindowSettled();
     Require(!(GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_NOACTIVATE) && (GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_APPWINDOW), "进局以后应当能激活");
+    SetWindowPos(window, nullptr, 30, 20, 800, 600, SWP_NOACTIVATE);
+    GetWindowRect(window, &rect);
+    Require(rect.left == 30 && rect.top == 20 && rect.right == 830 && rect.bottom == 620, "进局以后窗口可以挪");
     DestroyWindow(window);
     DestroyWindow(other);
 }

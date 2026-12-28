@@ -145,9 +145,6 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     mapTestScenario_.reset();
     auto request = War3Map::QtApp::ReadMapTestSettings();
     if (request.gameRoot.empty()) return fail(tr("地图测试"), tr("请在应用设置中选择 Warcraft III 安装目录。"), false);
-    if (match) // 存副本要一阵子，先看看游戏对不对；启动前还会核对整个文件
-        if (const auto version = QtFeedback::FileVersion(request.gameRoot / L"Game.dll"); !version.startsWith(QStringLiteral("1.27.")))
-            return fail(tr("多开测试"), tr("多开测试只支持经典 1.27a，设置里选的游戏是 %1。").arg(version.isEmpty() ? tr("不认识的版本") : version), false);
     request.useOwnedLuaRuntime = ownedLua;
     SweepLeftoverMapTestCopies();
     auto opened = War3Map::QtApp::OpenMapTestFolder(request);

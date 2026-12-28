@@ -3,6 +3,7 @@
 #include "AudastraVersion.generated.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/IO/FileVersion.h"
 #include "War3MapCore/Plugins/PluginReliability.h"
 
 #include <QCoreApplication>
@@ -310,16 +311,8 @@ std::vector<Feedback::ErrorReportSection> CollectErrorReportEnvironment(const QS
 }
 
 QString FileVersion(const fs::path& path) {
-    DWORD ignored = 0;
-    const auto size = GetFileVersionInfoSizeW(path.c_str(), &ignored);
-    if (!size) return {};
-    std::vector<std::byte> data(size);
-    if (!GetFileVersionInfoW(path.c_str(), 0, size, data.data())) return {};
-    VS_FIXEDFILEINFO* info = nullptr;
-    UINT length = 0;
-    if (!VerQueryValueW(data.data(), L"\\", reinterpret_cast<void**>(&info), &length) || !info || length < sizeof(VS_FIXEDFILEINFO)) return {};
-    return QStringLiteral("%1.%2.%3.%4").arg(HIWORD(info->dwFileVersionMS)).arg(LOWORD(info->dwFileVersionMS))
-        .arg(HIWORD(info->dwFileVersionLS)).arg(LOWORD(info->dwFileVersionLS));
+    const auto version = IO::ReadFileVersion(path);
+    return version ? QString::fromStdString(IO::VersionText(*version)) : QString();
 }
 
 std::vector<fs::path> RecentCrashDumps(const fs::path& directory, std::size_t count) {

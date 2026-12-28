@@ -2,6 +2,9 @@
 #include "War3MapCore/Services/MapTestService.h"
 
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/IO/FileVersion.h"
+#include "War3MapCore/Runtime/GameLayout.h"
 #include "War3MapCore/VerifiedFile.h"
 
 #include <algorithm>
@@ -223,6 +226,29 @@ Result<MapTestArtifact> PrepareMapTest(const MapTestRequest& request,
     return prepared;
 }
 
+namespace {
+// 给作者看的一句：设置里选的魔兽是什么版本。
+std::string ChosenGame(const std::filesystem::path& gameModule) {
+    const auto version = IO::ReadFileVersion(gameModule);
+    if (!version) return "设置里选的这个看不出是什么版本。";
+    return "设置里选的是 " + IO::VersionText(*version) + "。";
+}
+} // namespace
+
+Status CheckMatchGame(const std::filesystem::path& gameModule) {
+    const auto refuse = [](std::string message) { return Status::Failure("Map.Test", "MAP_TEST_MATCH_GAME", std::move(message)); };
+    const auto version = IO::ReadFileVersion(gameModule);
+    if (!version || *version < IO::FileVersion{1, 22} || *version >= IO::FileVersion{1, 28})
+        return refuse("多开测试支持 1.22 到 1.27 的魔兽；" + ChosenGame(gameModule));
+    const auto file = IO::ReadFileBytes(gameModule, 256ull * 1024 * 1024);
+    if (!file.Succeeded()) return {file.diagnostics};
+    const auto image = Runtime::LayOutImage(*file.value);
+    const auto found = image ? Runtime::FindGameLayout(image->bytes, image->base) : Runtime::GameLayoutSearch{{}, "它不是 32 位的程序文件"};
+    if (!found.layout)
+        return refuse("设置里选的魔兽（" + IO::VersionText(*version) + "）的 Game.dll 和原版不一样，多开测试接不上：" + found.missing + "。请换成原版的再试。");
+    return Status::Ok();
+}
+
 Result<MapTestLaunchPlan> BuildMapTestLaunchPlan(const MapTestArtifact& artifact) {
     if (artifact.enableLuaHotReload && !artifact.useOwnedLuaRuntime)
         return Fail<MapTestLaunchPlan>("MAP_TEST_LUA_RELOAD_RUNTIME", "Lua 热重载不能附加到普通 JASS 或外部扩展运行时。");
@@ -290,8 +316,8 @@ Result<MapTestLaunchPlan> BuildMapTestLaunchPlan(const MapTestArtifact& artifact
     plan.cloakedWindow = artifact.cloakedWindow && plan.backgroundPlay;
     if (plan.cloakedWindow) plan.hiddenDesktop = false;
     plan.match = static_cast<bool>(artifact.openMatch);
-    if (plan.match && plan.gameModuleSha256 != kMapTestGame127ModuleSha256)
-        return Fail<MapTestLaunchPlan>("MAP_TEST_MATCH_GAME", "多开测试只支持经典 1.27a；所选游戏不是已核验的 1.27a。");
+    if (plan.match)
+        if (auto usable = CheckMatchGame(game / L"Game.dll"); !usable.Succeeded()) return {std::nullopt, std::move(usable.diagnostics)};
     if (plan.match && (artifact.hiddenDesktop || artifact.backgroundPlay || artifact.cloakedWindow || artifact.enableLuaHotReload))
         return Fail<MapTestLaunchPlan>("MAP_TEST_MATCH_OPTIONS", "多开测试不能和后台测试、热重载一起用。");
     const bool silent = artifact.hiddenDesktop || plan.cloakedWindow;

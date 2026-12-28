@@ -206,6 +206,19 @@ private slots:
         window.Hear({News::Kind::WrongMap, 1, 0, 0, {}});
         QVERIFY(sync->text().startsWith(QStringLiteral("谁也没能进来")));
     }
+    void saysThatEverybodyLeftBeforeTheStart() {
+        const std::vector<MatchTestWindow::Player> players{{QStringLiteral("玩家 1（红）"), {}}, {QStringLiteral("玩家 2（蓝）"), {}}};
+        for (const bool started : {false, true}) {
+            MatchTestWindow window(QStringLiteral("多开测试"), players, true);
+            const auto* sync = window.findChild<QLabel*>(QStringLiteral("matchSync"));
+            for (std::size_t player = 0; player < 2; ++player) window.Hear({News::Kind::Arrived, player, 0, 0, {}});
+            if (started) window.Hear({News::Kind::Started, Match::GameHost::kNobody, 0, 0, {}});
+            window.Hear({News::Kind::Left, 0, 7, 0, {}});
+            QVERIFY(sync->text().isEmpty()); // 还有人在里面
+            window.Hear({News::Kind::Left, 1, 7, 0, {}});
+            QCOMPARE(sync->text().contains(QStringLiteral("又都退出去了")), !started); // 开局以后离开是玩完了
+        }
+    }
     void showsItselfWithoutTakingTheFocus() {
         MatchTestWindow window(QStringLiteral("多开测试"), {{QStringLiteral("玩家 1（红）"), {}}}, true);
         QVERIFY(window.testAttribute(Qt::WA_ShowWithoutActivating) && window.windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus));

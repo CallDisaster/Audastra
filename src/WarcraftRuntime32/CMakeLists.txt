@@ -40,9 +40,10 @@ add_library(audastra-warcraft-bootstrap SHARED Bootstrap.cpp Bootstrap.def Runti
     RuntimeNativeProviders.cpp
     GameTest/BackgroundPlay127.cpp
     GameTest/CloakedWindow.cpp
-    GameTest/LanJoin127.cpp
+    ../Core/Runtime/GameLayout.cpp
+    GameTest/LanJoin.cpp
     GameTest/PlacedWindow.cpp
-    GameTest/SeparateGame127.cpp
+    GameTest/SeparateGame.cpp
     GameTest/WindowInput.cpp
     GameTest/WindowMode.cpp
     GameTest/MutedSound.cpp)

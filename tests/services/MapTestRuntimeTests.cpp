@@ -10,6 +10,7 @@
 #include "War3MapCore/Runtime/LuaModuleNames.h"
 #include "War3MapCore/ScriptLimits.h"
 #include "../MapDataFixtures.h"
+#include "VersionedGameFile.h"
 #include "../../src/Core/Mpq/MpqCrypt.h"
 
 #include <windows.h>
@@ -679,6 +680,42 @@ void ExplicitAndUnknownInterfacesNeedRuntime() {
         Require(result.diagnostics.front().message.find("无需启动 YDWE") != std::string::npos, "runtime message explains independent process launch and local library configuration");
         fixture.Unchanged(map);
     }
+}
+// 1.24 以前的魔兽没有哈希表那一批函数：写明是游戏太老，不让作者去配扩展。
+void OldGamesNameWhatTheyLack() {
+    Fixture fixture;
+    const auto hashes = Script("    call InitHashtable()\n    call SaveInteger()"), extension = Script("    call EXNative()", "native EXNative takes nothing returns nothing\n");
+    const auto plan = [&](std::uint16_t second, const std::string& script) {
+        std::filesystem::remove(fixture.game / "Game.dll");
+        Write(fixture.game / "Game.dll", Bytes(VersionedGameFile(second, 0, 6328)));
+        return Script::BuildIndependentMapTestLaunchPlan(fixture.Artifact(script));
+    };
+    const auto old = plan(22, hashes);
+    Require(Code(old, "MAP_TEST_GAME_TOO_OLD") && old.diagnostics.front().message.find("InitHashtable 等 2 个函数") != std::string::npos
+        && old.diagnostics.front().message.find("1.22.0.6328") != std::string::npos, "an old game says what it lacks and which version it is");
+    Require(Code(plan(23, extension), "MAP_TEST_RUNTIME_REQUIRED"), "a function the map declares itself still asks for the extension");
+    Success(plan(22, Script("    call DebugMessage(\"x\")")), "an old game runs a map that needs nothing newer");
+    const auto behind = plan(24, Script("    call DebugMessage(\"x\")"));
+    Require(Code(behind, "MAP_TEST_GAME_MIXED") && behind.diagnostics.front().message.find("1.24.0.6328") != std::string::npos
+        && behind.diagnostics.front().message.find("1.24 以前的") != std::string::npos, "with scripts older than the game no map starts");
+}
+// 只换了 Game.dll、没有换补丁包：脚本库和游戏不是一个版本，什么图都开不了局。图里自己带着脚本库的不归它管。
+void OldGamesNeedTheirOwnScripts() {
+    Fixture fixture(std::string(kCommon) + "native InitHashtable takes nothing returns nothing\n");
+    const auto script = Script("    call DebugMessage(\"x\")");
+    const auto plan = [&](std::uint16_t second, const Services::MapTestArtifact& map) {
+        std::filesystem::remove(fixture.game / "Game.dll");
+        Write(fixture.game / "Game.dll", Bytes(VersionedGameFile(second, 0, 6328)));
+        return Script::BuildIndependentMapTestLaunchPlan(map);
+    };
+    const auto mixed = plan(22, fixture.Artifact(script));
+    Require(Code(mixed, "MAP_TEST_GAME_MIXED") && mixed.diagnostics.front().message.find("1.22.0.6328") != std::string::npos
+        && mixed.diagnostics.front().message.find("1.24 以后的，多半是 war3patch.mpq") != std::string::npos, "says which files do not belong together");
+    Require(Code(plan(23, fixture.Artifact(script)), "MAP_TEST_GAME_MIXED"), "1.23 has no hashtables either");
+    Success(plan(24, fixture.Artifact(script)), "from 1.24 on these functions belong to the game");
+    Require(Code(plan(24, fixture.Artifact(Script("    call SaveInteger()"))), "MAP_TEST_RUNTIME_REQUIRED"), "from 1.24 on an unknown function is a missing extension");
+    Success(plan(22, fixture.Artifact(std::vector<MapArchiveMember>{{"war3map.j", Bytes(script)}, {"scripts\\common.j", Bytes(kCommon)},
+        {"war3map.w3i", MapDataFixtures::FullMapSettingsV25().bytes}})), "a map may bring its own");
 }
 void RuntimeFilesAndProfileAreCheckedWithoutExecution() {
     Fixture fixture;
@@ -1566,7 +1603,7 @@ int wmain(int argc, wchar_t** argv) {
         ExternalDependencyCatalog(); CliAndHLuaDependencyPreferences();
         OwnedLuaSourcesAndComponents(); NativeMapsNeedNoToolsOrRuntime(); LexicalTextAndLocalPrefixesAreNotExtensions();
         CompiledJassOpaqueBytesPreserveRuntimeClassification(); CompiledJassByteRawcodesAndMalformedBoundaries();
-        ExplicitAndUnknownInterfacesNeedRuntime(); RuntimeFilesAndProfileAreCheckedWithoutExecution();
+        ExplicitAndUnknownInterfacesNeedRuntime(); OldGamesNameWhatTheyLack(); OldGamesNeedTheirOwnScripts(); RuntimeFilesAndProfileAreCheckedWithoutExecution();
         YdweTreeFallbackIsReadonlyAndOnlyNeededForExtensions();
         PluginConfigRuntimeFollowsConfigAndImports();
         MixedRuntimeVersionsAreRejectedBeforeLaunch();

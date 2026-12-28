@@ -69,7 +69,7 @@ QString RoomMatchCard::Map(const RoomSession& room) {
 }
 QString RoomMatchCard::Caution(const RoomSession& room) {
     const auto& programs = room.Matches().Current().programs;
-    return (programs.empty() ? QString() : tr("图里带着程序文件：%1。").arg(Text(War3Map::Text::ListNames(programs)))) + tr("1.27a 的地图脚本有办法跑到游戏外面去，只和信得过的人一起测。");
+    return (programs.empty() ? QString() : tr("图里带着程序文件：%1。").arg(Text(War3Map::Text::ListNames(programs)))) + tr("地图脚本有办法跑到游戏外面去，只和信得过的人一起测。");
 }
 
 RoomMatchCard::RoomMatchCard(RoomSession& room, QWidget* parent) : QFrame(parent), room_(room) {

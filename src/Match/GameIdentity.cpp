@@ -2,13 +2,13 @@
 
 #include "GameFiles.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/IO/FileVersion.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/Text/SlkCells.h"
 #include "War3MapCore/Text/TextUtil.h"
 
-#include <windows.h>
-
 #include <algorithm>
+#include <charconv>
 #include <map>
 #include <utility>
 
@@ -96,17 +96,17 @@ Result<std::uint64_t> GameTableDigest(std::string_view name, std::string_view te
     return Result<std::uint64_t>::Success(std::stoull(hash.value->substr(0, 16), nullptr, 16) | 1); // 0 留给没有这个文件
 }
 
+std::uint32_t LanVersion(std::string_view version) {
+    const auto dot = version.find('.');
+    std::uint32_t second = 0;
+    if (dot != version.npos) std::from_chars(version.data() + dot + 1, version.data() + version.size(), second);
+    return second ? second : 27;
+}
+
 Result<GameIdentity> ReadGameIdentity(const std::filesystem::path& gameRoot, const std::filesystem::path& map, bool localFiles) {
     GameIdentity game;
     const auto library = gameRoot / L"Game.dll";
-    DWORD ignored = 0;
-    const auto bytes = GetFileVersionInfoSizeW(library.c_str(), &ignored);
-    std::vector<std::byte> info(bytes);
-    VS_FIXEDFILEINFO* fixed = nullptr;
-    UINT length = 0;
-    if (bytes && GetFileVersionInfoW(library.c_str(), 0, bytes, info.data()) && VerQueryValueW(info.data(), L"\\", reinterpret_cast<void**>(&fixed), &length) && length >= sizeof(*fixed))
-        game.version = std::to_string(HIWORD(fixed->dwFileVersionMS)) + "." + std::to_string(LOWORD(fixed->dwFileVersionMS)) + "."
-            + std::to_string(HIWORD(fixed->dwFileVersionLS)) + "." + std::to_string(LOWORD(fixed->dwFileVersionLS));
+    if (const auto version = IO::ReadFileVersion(library)) game.version = IO::VersionText(*version);
     for (const auto& [file, to] : {std::pair{library, &game.library}, {gameRoot / L"war3patch.mpq", &game.patch}}) {
         const auto hash = Sha256File(file);
         if (!hash.Succeeded()) return {std::nullopt, hash.diagnostics};

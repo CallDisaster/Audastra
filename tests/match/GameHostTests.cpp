@@ -557,13 +557,27 @@ void TestAnnouncement() {
     Require(plain == Number(0x64802) + '\0' + Number(64, 2) + Number(96, 2) + Number(0x11223344) + setup.mapPath + '\0' + "Audastra" + '\0' + '\0' + sha, "map in the announcement");
     Require(bytes.substr(at + 1) == Number(12) + Number(1) + Number(1) + Number(12) + Number(1) + Number(0x1234, 2), "tail");
 }
+void TestVersions() {
+    for (const std::uint32_t version : {20u, 22u, 23u, 26u}) {
+        auto setup = SetupOf(1);
+        const auto plain = Announcement(setup, 0, 0x1234);
+        setup.version = version;
+        const auto bytes = Announcement(setup, 0, 0x1234);
+        Require(Read(bytes, 8) == version, "the version in the announcement");
+        Require(version < 23 ? bytes.size() < plain.size() : bytes.size() == plain.size(), "the hash in the announcement");
+        Table table(setup, 1);
+        table.Connect(0);
+        table.Run(100);
+        Require(table.games[0].size == 12345 && table.games[0].hash == 0x11223344 && table.games[0].sha1.size() == (version < 23 ? 0u : 20u), "the hash in the map check");
+    }
+}
 } // namespace
 
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"a whole game", [] { TestGame(false); }}, {"a whole game in crumbs", [] { TestGame(true); }}, {"who may come in", TestDoor},
         {"start without the missing", TestStartWithout}, {"leaving while loading", TestLeaveWhileLoading}, {"those who will not come", TestAbsent}, {"the wrong map for everybody", TestWrongMapForAll}, {"no endless waiting", TestLimitsOfWaiting}, {"slow players", TestSlow},
-        {"out of step", TestOutOfStep}, {"many actions", TestManyActions}, {"chat", TestChat}, {"limits", TestLimits}, {"garbage", TestGarbage}, {"announcement", TestAnnouncement}};
+        {"out of step", TestOutOfStep}, {"many actions", TestManyActions}, {"chat", TestChat}, {"limits", TestLimits}, {"garbage", TestGarbage}, {"announcement", TestAnnouncement}, {"versions", TestVersions}};
     int failed = 0;
     for (const auto& [name, run] : tests) {
         try { run(); std::cout << "ok " << name << '\n'; }

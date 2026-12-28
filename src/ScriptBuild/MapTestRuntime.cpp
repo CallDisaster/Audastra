@@ -7,6 +7,7 @@
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Jass/JassChecker.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/IO/FileVersion.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/MapData/MapSettings.h"
 #include "War3MapCore/Services/ClassicLuaMapSources.h"
@@ -497,9 +498,25 @@ Result<RuntimeRequirement> InspectMapRuntime(const Services::MapTestArtifact& ar
         signature += ")" + RegistrationType(native.returns);
         requirement.signatures.emplace(native.name, std::move(signature));
     }
+    std::vector<std::string> undeclared; // 图里没有声明、这个游戏的脚本库里也没有的
     for (const auto& name : mapSymbols.calls)
-        if (!mapSymbols.declared.contains(name) && !base.declared.contains(name) && !original.declared.contains(name))
+        if (!mapSymbols.declared.contains(name) && !base.declared.contains(name) && !original.declared.contains(name)) {
             requirement.missing.emplace(name);
+            undeclared.emplace_back(name);
+        }
+    const auto version = IO::ReadFileVersion(artifact.gameRoot / L"Game.dll");
+    const bool withoutHashtables = version && *version < IO::FileVersion{1, 24}; // 哈希表这一批函数从 1.24 才有
+    // 只换了 Game.dll、没有换补丁包的，什么图都退回主菜单，游戏也不说原因：脚本库比游戏新，声明着游戏没有的函数；
+    // 比游戏旧，过不了 1.24 起的返回类型检查。图里自己带着脚本库的不归它管。
+    const bool withHashtables = base.natives.contains("InitHashtable");
+    if (version && withHashtables == withoutHashtables && !map.value->HasFile("scripts\\common.j"))
+        return Failure<RuntimeRequirement>("MAP_TEST_GAME_MIXED", "Game.dll 是 " + IO::VersionText(*version) + "，脚本库 common.j 却是 1.24 以"
+            + (withHashtables ? "后" : "前") + "的，多半是 war3patch.mpq 没有一起换。这样什么图都开不了局，请把这个游戏目录里的文件整套换成同一个版本。");
+    // 更老的游戏跑不了用到它们的图，装扩展也没有用，进图时也不会说原因。
+    if (!undeclared.empty() && withoutHashtables)
+        return Failure<RuntimeRequirement>("MAP_TEST_GAME_TOO_OLD", "图里的脚本用到 " + undeclared.front()
+            + (undeclared.size() > 1 ? " 等 " + std::to_string(undeclared.size()) + " 个函数" : std::string())
+            + "，设置里选的魔兽是 " + IO::VersionText(*version) + "，里面没有。哈希表这类函数从 1.24 才有，请换成 1.24 到 1.27 的魔兽。");
     // 生成模式（经典 T→Lua）的模块已由 InspectOwnedLuaSources 核对；这里只处理作者手写的 exec-lua 入口。
     if (!artifact.useOwnedLuaRuntime) {
         const auto entries = FindLuaEntries(mapFile.value->tokens, names[index], requirement);

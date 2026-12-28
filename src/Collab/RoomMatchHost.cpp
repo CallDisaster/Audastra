@@ -286,6 +286,7 @@ void RoomMatchHost::Open(const std::vector<std::size_t>& in) {
     names = Match::MemberNames(names);
     opening_ = Opening{match_.id, {}, {}};
     auto& game = opening_->game;
+    game.version = Match::LanVersion(match_.game.version);
     game.check = match_.check;
     game.table = match_.table;
     game.key = Random<std::uint32_t>();

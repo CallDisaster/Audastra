@@ -25,6 +25,9 @@ struct GameIdentity {
 // 一份资料里参加计算的部分，名字、说明、图标和声音不算；读不懂时失败。
 [[nodiscard]] Result<std::uint64_t> GameTableDigest(std::string_view name, std::string_view text);
 
+// 1.24.4.6387 是 24，见 GameHost::Setup::version；认不出时当 27。
+[[nodiscard]] std::uint32_t LanVersion(std::string_view version);
+
 // 要读完几十 MB，放在后台做。
 [[nodiscard]] Result<GameIdentity> ReadGameIdentity(const std::filesystem::path& gameRoot, const std::filesystem::path& map, bool localFiles = ReadsLocalFiles());
 // 头一份对不上的资料，例如 Units\UnitBalance.slk；都对得上时为空。

@@ -61,6 +61,11 @@ std::string Pack(Packet kind, std::string_view body = {}) {
     return std::move(out.bytes);
 }
 // 公告里的地图信息不能有 0：每 7 个字节前面加一个字节，记下哪些加过一。
+// 1.23 起才核对 SHA-1，更早的版本没有这一段。
+std::string_view Sha1Bytes(const GameHost::Setup& setup) {
+    const auto& sha1 = setup.check.sha1;
+    return {reinterpret_cast<const char*>(sha1.data()), setup.version < 23 ? 0 : sha1.size()};
+}
 std::string WithoutZeros(std::string_view bytes) {
     std::string out;
     for (std::size_t at = 0; at < bytes.size(); at += 7) {
@@ -180,8 +185,7 @@ struct GameHost::State {
         peer.out += Pack(Packet::Seated, Writer{}.U16(static_cast<std::uint32_t>(seats.size())).Raw(seats).U8(player.Id(index)).Address().bytes);
         for (std::size_t other = 0; other < players.size(); ++other) if (other != index && players[other].link) peer.out += About(other);
         const auto& check = setup.check;
-        peer.out += Pack(Packet::CheckMap, Writer{}.U32(1).Text(setup.PathOf(index)).U32(check.size).U32(check.crc).U32(check.hash)
-            .Raw({reinterpret_cast<const char*>(check.sha1.data()), check.sha1.size()}).bytes);
+        peer.out += Pack(Packet::CheckMap, Writer{}.U32(1).Text(setup.PathOf(index)).U32(check.size).U32(check.crc).U32(check.hash).Raw(Sha1Bytes(setup)).bytes);
         ToAll(About(index), index);
         SendSeats();
         return true;
@@ -387,10 +391,10 @@ std::string Announcement(const GameHost::Setup& setup, std::size_t player, std::
     // 速度快、默认视野、同队的人挨着、队伍固定
     constexpr std::uint32_t options = 0x2 | 0x800 | 0x4000 | 0x60000;
     const auto map = Writer{}.U32(options).U8(0).U16(setup.table.width).U16(setup.table.height).U32(setup.check.hash).Text(setup.PathOf(player)).Text("Audastra").U8(0)
-        .Raw({reinterpret_cast<const char*>(setup.check.sha1.data()), setup.check.sha1.size()}).bytes;
+        .Raw(Sha1Bytes(setup)).bytes;
     const auto seats = static_cast<std::uint32_t>(kMaximumSeats);
-    // 冰封王座、1.27 的版本号、这一局的编号、暗号、名字、空口令、地图、总共几格、普通的一局、空着几格、开了多久、端口
-    return Pack(Packet::Announce, Writer{}.Raw("PX3W").U32(27).U32(1).U32(setup.key + static_cast<std::uint32_t>(player)).Text("Audastra").Text({})
+    // 冰封王座、版本、这一局的编号、暗号、名字、空口令、地图、总共几格、普通的一局、空着几格、开了多久、端口
+    return Pack(Packet::Announce, Writer{}.Raw("PX3W").U32(setup.version).U32(1).U32(setup.key + static_cast<std::uint32_t>(player)).Text("Audastra").Text({})
         .Text(WithoutZeros(map)).U32(seats).U32(1).U32(1).U32(seats).U32(1).U16(port).bytes);
 }
 

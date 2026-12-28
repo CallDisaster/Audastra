@@ -173,9 +173,11 @@ void MatchTestWindow::Refresh() {
     start_->setText(started_ ? tr("不等没读完图的，先开始") : tr("不等没来的，先开始"));
     stop_->setText(ended_ ? tr("关闭") : leads_ ? tr("结束测试") : tr("退出这一局"));
     // 一个也进不来就永远开不了局，别让人干等。
-    if (!steps_.empty() && !ended_ && trouble_.isEmpty()
-        && std::ranges::all_of(steps_, [](Step step) { return step == Step::Refused || step == Step::WrongMap; }))
-        sync_->setText(tr("谁也没能进来，这一局开不了。魔兽窗口里写着原因。"));
+    if (!steps_.empty() && !started_ && !ended_ && trouble_.isEmpty()
+        && std::ranges::all_of(steps_, [](Step step) { return step == Step::Refused || step == Step::WrongMap || step == Step::Left; }))
+        // 游戏进来以后会先跑一遍地图脚本，跑不了就一声不响地退出去。
+        sync_->setText(count(Step::Left) ? tr("进来以后又都退出去了，这一局开不了。多半是这个魔兽跑不了地图的脚本。")
+            : tr("谁也没能进来，这一局开不了。魔兽窗口里写着原因。"));
     if (!split_.isEmpty()) sync_->setText(split_ + tr("。真实对局到这里会掉线。"));
 }
 

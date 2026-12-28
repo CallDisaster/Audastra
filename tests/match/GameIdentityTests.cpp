@@ -20,6 +20,11 @@ using namespace War3Map::Match;
 
 void Require(bool condition, const std::string& what) { if (!condition) throw std::runtime_error(what); }
 
+void VersionsInTheLan() {
+    Require(LanVersion("1.24.4.6387") == 24 && LanVersion("1.20.4.6074") == 20 && LanVersion("1.27.0.52240") == 27, "the second number");
+    Require(LanVersion("") == 27 && LanVersion("x") == 27 && LanVersion("1.") == 27, "unknown versions");
+}
+
 struct Folder {
     std::filesystem::path path = std::filesystem::temp_directory_path() / ("Audastra-identity-" + std::to_string(GetCurrentProcessId()));
     Folder() { std::filesystem::create_directories(path); }
@@ -183,6 +188,7 @@ int main(int argc, char** argv) try {
     OnlyWhatCountsInProfiles();
     ReadsWhatTheGameReads();
     WhatIsLoadedBesides();
+    VersionsInTheLan();
     std::cout << "ok\n";
     return 0;
 } catch (const std::exception& error) {

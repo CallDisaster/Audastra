@@ -157,7 +157,7 @@ void DisplaySettingsShapeLaunch() {
         && MapTestRendererName(MapTestRenderer::Direct3D) == "direct3d" && !ParseMapTestWindowMode("Borderless") && !ParseMapTestRenderer(""),
         "stable names round trip and reject unknown spellings");
 }
-// 几个窗口打一局：只认核对过的 1.27a；开了局，每个窗口的参数进命令行；开不了就不启动。
+// 几个窗口打一局：游戏要认得出来；开了局，每个窗口的参数进命令行；开不了就不启动。
 void MatchWindowsJoinThePlan() {
     Fixture f;
     const auto artifact = PrepareMapTest(f.Request("match"));
@@ -166,7 +166,16 @@ void MatchWindowsJoinThePlan() {
     window.name = "甲"; window.announcement = std::string("\xF7\x30\x10\x00", 4) + std::string(12, 'x');
     auto match = *artifact.value;
     match.openMatch = [&window](const MapTestLaunchPlan&) { return Result<std::vector<Runtime::MatchWindow>>::Success({window, window}); };
-    Require(Code(BuildMapTestLaunchPlan(match), "MAP_TEST_MATCH_GAME"), "a match needs the verified 1.27a game");
+    const auto unknown = BuildMapTestLaunchPlan(match);
+    Require(Code(unknown, "MAP_TEST_MATCH_GAME") && unknown.diagnostics.back().message.find("看不出是什么版本") != std::string::npos, "a match needs a game whose version is known");
+#ifdef _WIN32
+    wchar_t system[MAX_PATH]{};
+    Require(GetSystemDirectoryW(system, MAX_PATH) != 0, "the system folder");
+    std::filesystem::copy_file(std::filesystem::path(system) / L"version.dll", f.game / "Game.dll", std::filesystem::copy_options::overwrite_existing);
+    const auto other = CheckMatchGame(f.game / "Game.dll");
+    Require(Code(other, "MAP_TEST_MATCH_GAME") && other.diagnostics.back().message.find("1.22 到 1.27") != std::string::npos
+        && other.diagnostics.back().message.find("设置里选的是 ") != std::string::npos, "another version is named in the message");
+#endif
     MapTestLaunchPlan plan;
     plan.arguments = {L"--runtime-mode", L"bare"};
     Require(AddMapTestMatchWindows(match, plan).Succeeded() && plan.arguments.size() == 2, "an ordinary plan stays as it is");

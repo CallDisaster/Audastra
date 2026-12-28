@@ -30,6 +30,7 @@ public:
         Table table;
         std::vector<std::size_t> seats; // 等几个人，各坐 table 的哪一格
         std::vector<std::string> names; // 各人叫什么已经说好时：以它为准，不听他的游戏自己报的
+        std::uint32_t version = 27;     // 魔兽是 1 点几；只看得见和自己一样的版本开的局
         std::uint32_t key = 0;          // 这一局的暗号，随机：第 n 个人的是 key + n，别处的游戏连过来时认得出
         std::uint32_t seed = 0;         // 游戏里的随机数从它开始
         Time interval = 50;             // 每隔多久发一次操作
