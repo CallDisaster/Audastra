@@ -1,5 +1,6 @@
 #include "War3MapCore/Script/SlkDataset.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/MapData/GameDataFolder.h"
 #include "War3MapCore/MapData/MapSettings.h"
 #include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/VerifiedFile.h"
@@ -354,11 +355,9 @@ Result<SlkTypedDataset> ReadSlkTypedDataset(const SlkDatasetRequest& request, co
         origin = {"war3map.w3i", 0, request.finalW3i.size(), output.w3iSha256};
         const auto w3i = MapData::MapSettings::Parse(request.finalW3i);
         if (!w3i.Succeeded() || !w3i.diagnostics.empty()) Reject("SLK_DATASET_W3I_UNSUPPORTED", "需要可可靠读取数据集字段的 classic v25 W3I。", origin);
-        if (w3i.value->gameDataSet == 1) output.family = SlkDatasetFamily::Custom;
-        else if (w3i.value->gameDataSet == 2) output.family = SlkDatasetFamily::Melee;
-        else if (w3i.value->gameDataSet == 0 || w3i.value->gameDataSet == -1)
-            output.family = w3i.value->flags & 4 ? SlkDatasetFamily::Melee : SlkDatasetFamily::Custom;
-        else Reject("SLK_DATASET_W3I_UNSUPPORTED", "未知 W3I 数据集选择，不能猜测版本。", origin);
+        if (w3i.value->gameDataSet < -1 || w3i.value->gameDataSet > 2)
+            Reject("SLK_DATASET_W3I_UNSUPPORTED", "未知 W3I 数据集选择，不能猜测版本。", origin);
+        output.family = MapData::UsesCustomGameData(*w3i.value) ? SlkDatasetFamily::Custom : SlkDatasetFamily::Melee;
         output.layout = request.layout;
         const bool legacy = request.layout == SlkDatasetLayout::ScriptPrebuiltDefault;
         if (!legacy && request.layout != SlkDatasetLayout::DataSetPrebuilt) Reject("SLK_DATASET_SELECTION_UNSUPPORTED", "未知 w3x2lni 布局。", origin);

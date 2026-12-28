@@ -3,6 +3,7 @@
 
 #include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/MapArchiveSession.h"
+#include "War3MapCore/MapData/GameDataFolder.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
 #include "War3MapCore/Script/MapScriptBuild.h"
@@ -48,9 +49,11 @@ std::optional<ObjectData::StandardObjectCatalog> LoadStandard(const std::optiona
     return std::nullopt;
 }
 
-std::optional<Game::GameDataSource> MountGame(const std::filesystem::path& gameRoot) {
-    if (auto game = Game::GameDataSource::Mount(gameRoot); game.Succeeded()) return std::move(*game.value);
-    return std::nullopt;
+std::optional<Game::GameDataSource> MountGame(const std::filesystem::path& gameRoot, const MapArchiveSession& map) {
+    auto game = Game::GameDataSource::Mount(gameRoot);
+    if (!game.Succeeded()) return std::nullopt;
+    game.value->UseDataFolder(MapData::GameDataFolder(map));
+    return std::move(*game.value);
 }
 
 } // namespace
@@ -87,7 +90,7 @@ int RunScriptBuild(const std::filesystem::path& toolRoot, const std::filesystem:
         Print(triggers.diagnostics);
         return 1;
     }
-    const auto game = MountGame(gameRoot);
+    const auto game = MountGame(gameRoot, session);
     const auto standard = LoadStandard(game);
 
     Script::MapScriptBuildRequest request;
@@ -146,7 +149,7 @@ int RunScriptTemplate(const std::filesystem::path& toolRoot, const std::filesyst
         Print(archive.diagnostics);
         return 1;
     }
-    const auto standard = LoadStandard(MountGame(gameRoot));
+    const auto standard = LoadStandard(MountGame(gameRoot, *archive.value));
     const auto templates = Script::BuildTemplateContext(toolRoot, standard ? &*standard : nullptr,
         CustomObjects(*archive.value, ObjectData::ObjectType::Ability));
     std::ifstream input(inputPath, std::ios::binary);

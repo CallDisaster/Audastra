@@ -7,6 +7,7 @@
 #include "War3MapCore/ObjectData/SlkOptimizer.h"
 #include "War3MapCore/Resources/ImportTable.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/MapData/GameDataFolder.h"
 #include "War3MapCore/Lua/LuaModuleScan.h"
 #include "War3MapCore/Services/LuaRuntimeCatalog.h"
 #include "War3MapCore/Jass/JassDeclarationIndex.h"
@@ -127,6 +128,7 @@ static Output BuildProjectImpl(const BuildRequest& input, const Services::MapSav
         if (!base.Succeeded()) return {std::nullopt, std::move(base.diagnostics)};
         auto game = Game::GameDataSource::MountStrict(request.gameRoot);
         if (!game.Succeeded()) return {std::nullopt, std::move(game.diagnostics)};
+        game.value->UseDataFolder(MapData::GameDataFolder(base.value->archive));
         auto schema = ObjectFieldSchema::Load(*game.value);
         if (!schema.Succeeded()) return {std::nullopt, std::move(schema.diagnostics)};
         Services::ObjectCatalogSources catalogSources; catalogSources.archive = &base.value->archive; catalogSources.gameRoot = request.gameRoot;

@@ -78,6 +78,10 @@ public:
     [[nodiscard]] static Result<GameDataSource> MountStrict(
         const std::filesystem::path& war3Root, std::uint8_t mainTileset);
 
+    // 分两套的原版数值用哪一套（见 MapData::GameDataFolder）：以后按名字读，先找这个文件夹里的，没有再找不带文件夹的。
+    // 没有说过、或者给空的，就只看不带文件夹的。列名单的两个函数不受影响。
+    void UseDataFolder(std::string folder) { dataFolder_ = std::move(folder); }
+
     // 是否存在指定归档内文件（不区分大小写，'/' 与 '\\' 等价）。
     [[nodiscard]] bool HasFile(const std::string& name) const;
 
@@ -106,7 +110,10 @@ public:
 private:
     [[nodiscard]] static Result<GameDataSource> MountImpl(
         const std::filesystem::path& war3Root, bool strict);
+    [[nodiscard]] bool Holds(const std::string& path) const;
+    [[nodiscard]] std::string Chosen(const std::string& name) const;
     std::filesystem::path root_;
+    std::string dataFolder_;
     // 按查找优先级从高到低排列（front 优先）。
     std::vector<std::unique_ptr<Mpq::MpqArchive>> archives_;
     std::vector<std::string> archiveNames_; // 与 archives_ 同下标、同优先级顺序。

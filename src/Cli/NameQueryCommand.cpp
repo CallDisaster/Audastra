@@ -4,6 +4,7 @@
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/ScriptLimits.h"
 #include "War3MapCore/Game/GameDataSource.h"
+#include "War3MapCore/MapData/GameDataFolder.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
@@ -79,6 +80,7 @@ int RunNameQueryCommand(int argc, wchar_t** argv) {
     if (std::wstring_view(argv[5]) != L"-") {
         auto game = Game::GameDataSource::MountStrict(argv[5]);
         if (game.Succeeded()) {
+            if (map.value->Settings()) game.value->UseDataFolder(MapData::GameDataFolder(*map.value->Settings()));
             auto loaded = ObjectData::StandardObjectCatalog::Load(*game.value);
             if (loaded.Succeeded()) standard = std::move(*loaded.value);
         }

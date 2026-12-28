@@ -55,6 +55,12 @@ SourceResult ReadDirectoryMember(const DirectoryWorkspace& workspace, std::strin
     return SourceResult::Success(std::move(result));
 }
 
+// 这里只问有哪些单位、哪些物品，两套里都一样。只拿着游戏目录复核时不知道地图用的是哪一套，所以都看不分套的那一份。
+Result<ObjectCatalogSourceSnapshot> ClassificationTables(ObjectCatalogSources sources) {
+    sources.gameDataFolder.emplace();
+    return CaptureObjectCatalogSources(sources, kClassificationNames);
+}
+
 MapObjectReferenceCapture::Reader ClassificationReader(const ObjectCatalogSourceSnapshot& snapshot,
     const ObjectCatalogSources& sources) {
     const auto missingPrefix = sources.gameRoot.empty() ? std::string("unconfigured:")
@@ -97,7 +103,7 @@ SnapshotResult CaptureDirectoryMapObjectReferences(const std::filesystem::path& 
     sources.directory = &*workspace.value;
     sources.gameRoot = gameRoot;
     if (classificationSources) sources = *classificationSources;
-    auto standard = CaptureObjectCatalogSources(sources, kClassificationNames);
+    auto standard = ClassificationTables(sources);
     if (!standard.Succeeded() || !standard.value) return {{}, std::move(standard.diagnostics)};
     auto captured = MapObjectReferenceCapture::Capture(*map.value,
         [&](auto member) { return ReadDirectoryMember(*workspace.value, member); }, ClassificationReader(*standard.value, sources));
@@ -162,7 +168,7 @@ SnapshotResult CaptureArchiveMapObjectReferences(const MapArchiveSession& archiv
     sources.removals = removals;
     sources.overlayIdentity = archive.SourceSha256();
     if (classificationSources) sources = *classificationSources;
-    auto standard = CaptureObjectCatalogSources(sources, kClassificationNames);
+    auto standard = ClassificationTables(sources);
     if (!standard.Succeeded() || !standard.value) return {{}, std::move(standard.diagnostics)};
     auto result = MapObjectReferenceCapture::Capture(map, reader, ClassificationReader(*standard.value, sources));
     if (!result.Succeeded()) return result;
@@ -198,7 +204,7 @@ Status VerifyMapObjectReferenceStandardSources(const Trigger::MapObjectReference
 
 Status VerifyMapObjectReferenceClassificationSources(const Trigger::MapObjectReferenceSnapshot& expected,
     const ObjectCatalogSources& sources) {
-    auto snapshot = CaptureObjectCatalogSources(sources, kClassificationNames);
+    auto snapshot = ClassificationTables(sources);
     if (!snapshot.Succeeded() || !snapshot.value) return {snapshot.diagnostics};
     const auto reader = ClassificationReader(*snapshot.value, sources);
     for (const auto& input : expected.Inputs()) {

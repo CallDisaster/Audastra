@@ -4,6 +4,7 @@
 #include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Jass/VJass.h"
+#include "War3MapCore/MapData/GameDataFolder.h"
 #include "War3MapCore/ObjectData/ObjectImport.h"
 #include "War3MapCore/Script/LuaTemplateSandbox.h"
 #include "War3MapCore/Script/ReadOnlyScriptSource.h"
@@ -309,6 +310,7 @@ struct CodeCheckProjectCache::Impl {
             auto mounted = Game::GameDataSource::MountStrict(next->gameRoot);
             if (!mounted.Succeeded() || !mounted.value) { fail(Reason(mounted.diagnostics, "游戏基础数据无法捕获。")); return; }
             game.emplace(std::move(*mounted.value));
+            game->UseDataFolder(MapData::GameDataFolder(*map->Settings()));
             auto loaded = ObjectData::StandardObjectCatalog::Load(*game);
             if (!loaded.Succeeded() || !loaded.value) { fail(Reason(loaded.diagnostics, "原版物编目录无法捕获。")); return; }
             standard.emplace(std::move(*loaded.value));

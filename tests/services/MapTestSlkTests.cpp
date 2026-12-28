@@ -1,9 +1,12 @@
 #include "War3MapCore/Services/MapTestService.h"
 #include "War3MapCore/Services/MapTestWorkspace.h"
+#include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/Script/MapTestToolchain.h"
 #include "War3MapCore/MapArchiveSession.h"
+#include "War3MapCore/MapData/MapSettings.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Text/SlkCells.h"
 #include "../MapDataFixtures.h"
 
 #include <windows.h>
@@ -19,7 +22,7 @@ namespace {
 using namespace War3Map;
 void Require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
 std::vector<std::byte> Bytes(std::string_view text) { return {reinterpret_cast<const std::byte*>(text.data()), reinterpret_cast<const std::byte*>(text.data() + text.size())}; }
-std::string Text(const std::vector<std::byte>& bytes) { return {reinterpret_cast<const char*>(bytes.data()), bytes.size()}; }
+std::string AsText(const std::vector<std::byte>& bytes) { return {reinterpret_cast<const char*>(bytes.data()), bytes.size()}; }
 template<class T> bool HasCode(const T& result, std::string_view code) {
     return std::any_of(result.diagnostics.begin(), result.diagnostics.end(), [&](const auto& diagnostic) { return diagnostic.code == code; });
 }
@@ -42,6 +45,17 @@ std::optional<std::string> ProfileValue(std::string_view text, std::string_view 
 }
 bool SlkHasRow(std::string_view text, std::string_view id) {
     return text.find(";K\"" + std::string(id) + "\"") != std::string_view::npos;
+}
+// 表里某一行某一列的值；没有这一行这一列返回空。
+std::string SlkCell(std::string_view text, std::string_view id, std::string_view column) {
+    const auto cells = Text::ParseSlkCells(text, Text::SlkCellMode::CatalogStrict);
+    Require(cells.Succeeded() && cells.value->contains(1), "the table is readable");
+    const auto head = std::ranges::find(cells.value->at(1), column, &std::pair<const int, std::string>::second);
+    if (head == cells.value->at(1).end()) return {};
+    for (const auto& [number, row] : *cells.value)
+        if (const auto name = row.find(1); name != row.end() && name->second == id)
+            if (const auto cell = row.find(head->first); cell != row.end()) return cell->second;
+    return {};
 }
 struct Temp {
     std::filesystem::path root = std::filesystem::temp_directory_path() / ("forge-test-slk-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64()));
@@ -115,19 +129,19 @@ int main(int argc, char** argv) {
 
         const auto final = MapArchiveSession::Open(optimized.value->testMap); Success(final, "open optimized test archive");
         const auto unitData = final.value->ReadMember("Units\\UnitData.slk"); Success(unitData, "read generated unit table");
-        Require(SlkHasRow(Text(*unitData.value), "H001") && SlkHasRow(Text(*unitData.value), "E001"), "custom units become table rows");
+        Require(SlkHasRow(AsText(*unitData.value), "H001") && SlkHasRow(AsText(*unitData.value), "E001"), "custom units become table rows");
         const auto unitBalance = final.value->ReadMember("Units\\UnitBalance.slk"); Success(unitBalance, "read generated balance table");
-        Require(Text(*unitBalance.value).find("K1234") != std::string::npos, "custom hit points written into the balance row");
+        Require(AsText(*unitBalance.value).find("K1234") != std::string::npos, "custom hit points written into the balance row");
         const auto unitProfile = final.value->ReadMember("Units\\CampaignUnitStrings.txt"); Success(unitProfile, "read generated unit profile");
-        const auto profile = Text(*unitProfile.value);
+        const auto profile = AsText(*unitProfile.value);
         Require(ProfileValue(profile, "H001", "Name") == std::optional<std::string>("Fixture Footman"), "TRIGSTR name resolved into profile");
         Require(ProfileValue(profile, "H001", "Ubertip") == std::optional<std::string>("\"Strong, fast\""), "comma text quoted as one item");
         Require(ProfileValue(profile, "E001", "Ubertip") == std::optional<std::string>(""), "explicit empty author tooltip kept");
         Require(final.value->HasMember("Units\\DestructableData.slk"), "destructable table generated");
         const auto destructableData = final.value->ReadMember("Units\\DestructableData.slk"); Success(destructableData, "read destructable table");
-        Require(SlkHasRow(Text(*destructableData.value), "D001"), "custom destructable becomes a table row");
+        Require(SlkHasRow(AsText(*destructableData.value), "D001"), "custom destructable becomes a table row");
         const auto abilityData = final.value->ReadMember("Units\\AbilityData.slk"); Success(abilityData, "read ability table");
-        Require(SlkHasRow(Text(*abilityData.value), "A000"), "custom ability becomes a table row");
+        Require(SlkHasRow(AsText(*abilityData.value), "A000"), "custom ability becomes a table row");
 
         // 精简后的单位物编只剩作者对原版物体的修改。
         const auto residualBytes = final.value->ReadMember("war3map.w3u"); Success(residualBytes, "read residual unit object data");
@@ -145,6 +159,31 @@ int main(int argc, char** argv) {
             Require(*bytes.value == member.data, "JASS, WTS, WTG, imports and opaque runtime bytes preserved");
         }
         Require(*Sha256File(source.value->path).value == source.value->sha256, "source map byte identity retained");
+
+        // 原版的数值分两套，对战的地图和自定义地图各用各的：写进测试副本的表也要是这张图用的那一套。
+        auto mounted = Game::GameDataSource::MountStrict(game); Success(mounted, "mount the game");
+        const auto stock = [&](const char* path) {
+            const auto bytes = mounted.value->ReadFile(path); Success(bytes, "read a table of the game");
+            return SlkCell(AsText(*bytes.value), "hkni", "HP");
+        };
+        const std::string balance = "Units\\UnitBalance.slk", customBalance = "Custom_V1\\Units\\UnitBalance.slk";
+        Require(!stock(balance.c_str()).empty() && !stock(customBalance.c_str()).empty() && stock(balance.c_str()) != stock(customBalance.c_str()),
+            "the game keeps two sets of values");
+        for (const std::int32_t set : {1, 2}) {
+            Temp setTemp;
+            auto chosen = MapData::MapSettings::Parse(settings.bytes); Success(chosen, "read the settings fixture");
+            chosen.value->gameDataSet = set;
+            const auto w3i = chosen.value->Serialize(); Success(w3i, "write the settings of the map");
+            auto setMembers = members; setMembers.front().data = *w3i.value;
+            const auto map = WriteVerifiedArchive(setTemp.root / "source.w3x", setMembers); Success(map, "write the map");
+            Services::MapTestSlkRequest written{map.value->path, map.value->path.parent_path() / "tables.w3x", game,
+                map.value->path.parent_path(), map.value->sha256};
+            Success(Script::OptimizeMapTestSlk(written), "write the tables");
+            const auto result = MapArchiveSession::Open(written.outputMap); Success(result, "open the result");
+            const auto table = result.value->ReadMember(balance); Success(table, "read the written table");
+            Require(SlkCell(AsText(*table.value), "hkni", "HP") == stock(set == 1 ? customBalance.c_str() : balance.c_str()),
+                "the written tables hold the values this map uses");
+        }
 
         // 拒绝路径：缺游戏目录、地图含 LNI 物编。均不写出地图。
         const auto workspace = source.value->path.parent_path();

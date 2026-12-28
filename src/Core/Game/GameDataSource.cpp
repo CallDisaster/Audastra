@@ -228,18 +228,25 @@ Result<GameDataSource> GameDataSource::MountImpl(const std::filesystem::path& wa
     return Result<GameDataSource>::Success(std::move(source));
 }
 
-bool GameDataSource::HasFile(const std::string& name) const {
-    for (const auto& archive : archives_) {
-        if (archive->HasFile(name)) return true;
-    }
-    return false;
+bool GameDataSource::Holds(const std::string& path) const {
+    return std::any_of(archives_.begin(), archives_.end(), [&](const auto& archive) { return archive->HasFile(path); });
 }
+
+std::string GameDataSource::Chosen(const std::string& name) const {
+    if (dataFolder_.empty()) return name;
+    // 和游戏一样：哪一个归档里有这个文件夹的都算，全都没有才看不带文件夹的。
+    auto path = dataFolder_ + '\\' + name;
+    return Holds(path) ? path : name;
+}
+
+bool GameDataSource::HasFile(const std::string& name) const { return Holds(Chosen(name)); }
 
 Result<std::vector<std::byte>> GameDataSource::ReadFile(const std::string& name) const {
     // 按优先级顺序（archives_ 已是 patch 优先）查找第一个含该文件的归档。
+    const auto path = Chosen(name);
     for (const auto& archive : archives_) {
-        if (archive->HasFile(name)) {
-            return archive->ReadFile(name);
+        if (archive->HasFile(path)) {
+            return archive->ReadFile(path);
         }
     }
     return Result<std::vector<std::byte>>::Failure(
@@ -248,9 +255,10 @@ Result<std::vector<std::byte>> GameDataSource::ReadFile(const std::string& name)
 }
 
 Result<std::vector<std::byte>> GameDataSource::ReadFileHead(const std::string& name, std::size_t maxBytes) const {
+    const auto path = Chosen(name);
     for (const auto& archive : archives_) {
-        if (archive->HasFile(name)) {
-            return archive->ReadFileHead(name, maxBytes);
+        if (archive->HasFile(path)) {
+            return archive->ReadFileHead(path, maxBytes);
         }
     }
     return Result<std::vector<std::byte>>::Failure(
@@ -270,9 +278,10 @@ Result<std::vector<std::byte>> GameDataSource::ReadFileBounded(
 Result<GameFileContents> GameDataSource::ReadFileBoundedWithSource(
     const std::string& name, std::size_t maxBytes) const {
     DiagnosticTrace::Scope timing("core-game-member-read");
+    const auto path = Chosen(name);
     for (std::size_t index = 0; index < archives_.size(); ++index) {
-        if (archives_[index]->HasFile(name)) {
-            auto read = archives_[index]->ReadFileBounded(name, maxBytes);
+        if (archives_[index]->HasFile(path)) {
+            auto read = archives_[index]->ReadFileBounded(path, maxBytes);
             Result<GameFileContents> result;
             result.diagnostics = std::move(read.diagnostics);
             if (read.value) {

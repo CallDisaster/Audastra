@@ -1,3 +1,4 @@
+#include "Commands/MapDataCommands.h"
 #include "EditorProject.h"
 #include "ObjectContextProvider.h"
 #include "ObjectNames.h"
@@ -17,6 +18,7 @@
 #include <QSettings>
 #include <QStandardItemModel>
 #include <QTemporaryDir>
+#include <QUndoStack>
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
@@ -52,8 +54,8 @@ struct Fixture {
     std::filesystem::path source, game;
     std::unique_ptr<QtProject::EditorProject> project;
     std::string originalSha;
-    // modern：新版编辑器保存的地图，物编是第 3 版，名称另存在 war3mapSkin.w3u。
-    explicit Fixture(bool modern = false) {
+    // modern：新版编辑器保存的地图，物编是第 3 版，名称另存在 war3mapSkin.w3u。twoSets：游戏给自定义地图另备了一套数值。
+    explicit Fixture(bool modern = false, bool twoSets = false) {
         Require(temporary.isValid(), "create unique original fixture");
         const auto root = std::filesystem::path(temporary.path().toStdWString());
         source = root / "source.w3x"; game = root / "game";
@@ -61,7 +63,9 @@ struct Fixture {
         const auto data = Tests::ObjectTable({
             {{"ID", "u001"}, {"Name", "Game base"}, {"HP", "100"}},
             {{"ID", "u002"}, {"Name", "Other game base"}, {"HP", "150"}}});
-        const std::vector<Mpq::MpqBuildFile> gameFiles{{"Units/UnitData.slk", Tests::ObjectBytes(data), false}};
+        std::vector<Mpq::MpqBuildFile> gameFiles{{"Units/UnitData.slk", Tests::ObjectBytes(data), false}};
+        if (twoSets) gameFiles.push_back({"Custom_V1/Units/UnitData.slk", Tests::ObjectBytes(Tests::ObjectTable({
+            {{"ID", "u001"}, {"Name", "Custom base"}, {"HP", "90"}}, {{"ID", "u002"}, {"Name", "Other custom base"}, {"HP", "140"}}})), false});
         Require(Mpq::WriteMpqArchive(game / "war3.mpq", gameFiles).Succeeded(), "write synthetic game table");
         auto native = Result<NativeObjectDocument>::Success(EmptyNative(modern ? 3 : 2));
         Require(native.Succeeded() && native.value->AddOriginalObject("u001").Succeeded(), "create owned native baseline");
@@ -475,6 +479,64 @@ void UnrelatedImportsKeepObjectCatalog() {
     Require(rebuilt == 1 && QtProject::ProjectEffectiveObjectCatalog(*fixture.project) != before,
         "object table import still rebuilds the object catalog");
 }
+
+// 地图设置里换了“游戏数据集”，物编里的原版数值当场跟着换，撤销也跟着回去。
+void StockValuesFollowTheMapSettings() {
+    using namespace QtProject;
+    Fixture fixture(false, true);
+    auto& project = *fixture.project;
+    const auto shown = [&] {
+        const auto* entry = project.standardCatalog_ ? project.standardCatalog_->Find(ObjectType::Unit, "u001") : nullptr;
+        return entry ? entry->displayName : std::string();
+    };
+    int rebuilt = 0;
+    QObject::connect(&project, &EditorProject::ObjectCatalogChanged, [&] { ++rebuilt; });
+    const auto change = [&](auto&& edit) {
+        auto settings = *project.mapEdits_->SharedSnapshot()->Settings();
+        edit(settings);
+        Require(project.mapEdits_->EditSettings(settings).Succeeded(), "edit the map settings");
+        PushMapDataEdit(project, MapData::MapDataEditLane::Settings, "settings", "edit the map settings");
+    };
+    Require(shown() == "Custom base", "this map asks for the values of custom maps");
+    change([](auto& settings) { settings.gameDataSet = 2; });
+    Require(shown() == "Game base" && rebuilt == 1, "the values of melee maps");
+    change([](auto& settings) { settings.author = "Another author"; });
+    project.mapSettingsUndoStack_->undo();
+    Require(shown() == "Game base" && rebuilt == 1, "other settings do not read the tables again");
+    project.mapSettingsUndoStack_->undo();
+    Require(shown() == "Custom base" && rebuilt == 2, "undo brings the first set back");
+    project.mapSettingsUndoStack_->redo();
+    Require(shown() == "Game base" && rebuilt == 3, "and redo the other one");
+    // 后台按文件准备的那一份用的是文件里的设置，设置改过以后不能拿来用。
+    auto next = std::make_unique<MapArchiveSession>(*project.archiveSession_);
+    auto prepared = PrepareProjectObjectCatalog(*next, fixture.game, project.CurrentWorldEditStrings());
+    project.archiveSession_ = std::move(next);
+    StagePreparedProjectObjectCatalog(project, std::move(prepared));
+    Require(EnsureProjectObjectCatalog(project).Succeeded() && shown() == "Game base", "a catalog prepared from the file is not used");
+}
+
+// 换图时会清空撤销记录。那时手里还是上一张图的设置，不能拿它去读一遍新图的表，也不能把后台准备好的那一份用掉。
+void AnotherMapIsReadOnce() {
+    using namespace QtProject;
+    Fixture fixture(false, true);
+    auto& project = *fixture.project;
+    auto settings = *project.mapEdits_->SharedSnapshot()->Settings();
+    settings.gameDataSet = 2;
+    Require(project.mapEdits_->EditSettings(settings).Succeeded(), "edit the map settings");
+    PushMapDataEdit(project, MapData::MapDataEditLane::Settings, "settings", "edit the map settings");
+    Require(project.standardCatalog_->Find(ObjectType::Unit, "u001")->displayName == "Game base", "the values of melee maps");
+    auto next = std::make_unique<MapArchiveSession>(*project.archiveSession_);
+    auto prepared = PrepareProjectObjectCatalog(*next, fixture.game, project.CurrentWorldEditStrings());
+    std::vector<std::string> shown;
+    QObject::connect(&project, &EditorProject::ObjectCatalogChanged, [&] {
+        const auto* entry = project.standardCatalog_ ? project.standardCatalog_->Find(ObjectType::Unit, "u001") : nullptr;
+        shown.push_back(entry ? entry->displayName : std::string());
+    });
+    project.archiveSession_ = std::move(next);
+    StagePreparedProjectObjectCatalog(project, std::move(prepared));
+    project.LoadMapDocument();
+    Require(shown == std::vector<std::string>{"Custom base"}, "the next map is read once, with its own settings");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -499,6 +561,8 @@ int main(int argc, char** argv) {
         PreparedCatalogIsBoundToArchiveAndOverlay();
         RejectedCommitReleasesPreparedInputs();
         UnrelatedImportsKeepObjectCatalog();
+        StockValuesFollowTheMapSettings();
+        AnotherMapIsReadOnce();
         std::cout << "object save catalog gates passed\n";
         return 0;
     } catch (const std::exception& error) {

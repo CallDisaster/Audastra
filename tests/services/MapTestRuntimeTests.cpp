@@ -4,11 +4,13 @@
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/MapArchiveSession.h"
+#include "War3MapCore/MapData/MapSettings.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/VerifiedFile.h"
 #include "War3MapCore/Services/ClassicLuaMapSources.h"
 #include "War3MapCore/Services/LuaObjectSnapshot.h"
 #include "War3MapCore/Runtime/LuaModuleNames.h"
+#include "War3MapCore/Runtime/LuaObjectSnapshot.h"
 #include "War3MapCore/ScriptLimits.h"
 #include "../MapDataFixtures.h"
 #include "VersionedGameFile.h"
@@ -1050,6 +1052,40 @@ void TestCopyTranslatesYdweRawcodes() {
     Require(original.Succeeded() && *original.value == source.value->sha256, "author map bytes are unchanged");
 }
 
+// jass.slk 读到的原版数值：游戏给自定义地图另备了一套，这张图用哪一套，测试副本里带的就是哪一套。
+void LuaSeesTheStockValuesOfThisMap() {
+    Fixture fixture(std::string(kCommon) + "native Cheat takes string cheatStr returns nothing\n");
+    const auto units = [](const std::string& name) {
+        return Bytes("ID;PWXL\nC;X1;Y1;K\"ID\"\nC;X2;Y1;K\"Name\"\nC;X1;Y2;K\"u001\"\nC;X2;Y2;K\"" + name + "\"\nE\n");
+    };
+    const auto fields = Bytes("ID;PWXL\nC;X1;Y1;K\"ID\"\nC;X2;Y1;K\"field\"\nC;X3;Y1;K\"slk\"\nC;X4;Y1;K\"type\"\n"
+        "C;X1;Y2;K\"unam\"\nC;X2;Y2;K\"Name\"\nC;X3;Y2;K\"UnitData\"\nC;X4;Y2;K\"string\"\nE\n");
+    const std::vector<MapArchiveMember> tables{{"Units\\UnitMetaData.slk", fields},
+        {"Units\\UnitData.slk", units("melee unit")}, {"Units\\MiscData.txt", Bytes("[Misc]\nProbe=melee rule\n")},
+        {"Custom_V1\\Units\\UnitData.slk", units("custom unit")}, {"Custom_V1\\Units\\MiscData.txt", Bytes("[Misc]\nProbe=custom rule\n")}};
+    Success(WriteVerifiedArchive(fixture.game / "war3x.mpq", tables), "write both sets of stock values");
+    for (const bool custom : {true, false}) {
+        auto settings = MapData::MapSettings::Parse(MapDataFixtures::FullMapSettingsV25().bytes); Success(settings, "read own map settings");
+        settings.value->gameDataSet = custom ? 1 : 2;
+        const auto encoded = settings.value->Serialize(); Success(encoded, "write own map settings");
+        const std::vector<MapArchiveMember> members{{"war3map.j", Bytes(Script("    call Cheat(\"exec-lua: \\\"main\\\"\")"))},
+            {"war3map.w3i", *encoded.value}, {"main.lua", Bytes("local slk = require 'jass.slk'\nreturn slk.unit.u001.Name\n")}};
+        const std::string name = custom ? "custom" : "melee";
+        const auto source = WriteVerifiedArchive(fixture.root / (name + ".w3x"), members); Success(source, "write a map whose Lua reads jass.slk");
+        Services::MapTestRequest request;
+        request.inputMap = request.sourceMap = source.value->path;
+        request.expectedInputSha256 = source.value->sha256; request.gameRoot = fixture.game;
+        request.workspace = fixture.root / ("prepared-" + name);
+        const auto prepared = Services::PrepareLuaAwareMapTest(request); Success(prepared, "prepare its test copy");
+        auto copy = MapArchiveSession::Open(prepared.value->testMap); Success(copy, "open the test copy");
+        const auto data = copy.value->ReadMember(std::string(Audastra::Runtime32::kLuaObjectSnapshotMember)); Success(data, "the copy carries the object data");
+        const std::string_view text(reinterpret_cast<const char*>(data.value->data()), data.value->size());
+        const std::string other = custom ? "melee" : "custom";
+        for (const auto* part : {" unit", " rule"})
+            Require(text.find(name + part) != std::string_view::npos && text.find(other + part) == std::string_view::npos, "Lua reads the stock values of this map");
+    }
+}
+
 void HandwrittenLuaEntriesSelectRuntime() {
     const auto common = std::string(kCommon) + "native Cheat takes string cheatStr returns nothing\n";
     Fixture fixture(common);
@@ -1634,7 +1670,7 @@ int wmain(int argc, wchar_t** argv) {
         PluginConfigRuntimeFollowsConfigAndImports();
         MixedRuntimeVersionsAreRejectedBeforeLaunch();
         UnusedUiPreferencesCannotBlockNativeMaps(); MatchesLoadOnlyWhatTheMapNeeds();
-        LuaMapsAreExplicitRuntimeInputs(); HandwrittenLuaEntriesSelectRuntime(); TestCopyTranslatesYdweRawcodes();
+        LuaMapsAreExplicitRuntimeInputs(); HandwrittenLuaEntriesSelectRuntime(); TestCopyTranslatesYdweRawcodes(); LuaSeesTheStockValuesOfThisMap();
         MissingMalformedAndOversizeScriptsStopPlanning();
         AnonymousScriptFlagsAreCheckedBeforeDecoding();
         std::cout << "Independent map runtime preflight fixtures passed; registry settings were process-isolated; no game or DLL executed\n";

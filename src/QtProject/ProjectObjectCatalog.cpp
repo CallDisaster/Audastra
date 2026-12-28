@@ -6,6 +6,8 @@
 #include "War3MapCore/Game/WorldEditStrings.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/MapData/GameDataFolder.h"
+#include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/Render/AnimationSourceGuard.h"
 #include "War3MapCore/Resources/ImportTable.h"
 #include "War3MapCore/Script/ReadOnlyScriptSource.h"
@@ -14,6 +16,7 @@
 
 #include <QPointer>
 #include <QThreadPool>
+#include <QUndoStack>
 #include <algorithm>
 #include <map>
 #include <set>
@@ -65,6 +68,22 @@ AssetState CatalogAssets(const EditorProject& project, const AssetState& assets)
             relevant.edits.push_back(edit);
     return relevant;
 }
+
+// 地图本身的来源，不含会话里导入、改名的表。
+Services::ObjectCatalogSources MapSources(const EditorProject& project) {
+    Services::ObjectCatalogSources sources;
+    sources.archive = project.archiveSession_.get();
+    sources.readOnlyArchive = sources.archive ? nullptr : project.readOnlyArchive_.get();
+    sources.directory = sources.archive || sources.readOnlyArchive ? nullptr : project.directorySnapshot_.get();
+    sources.campaign = project.campaignScope_.get();
+    sources.gameRoot = project.war3GameRoot_;
+    // 原版数值跟着正在编辑的“游戏数据集”走。地图还没有读完时 mapEdits_ 可能还是上一张图的，看文件里的设置。
+    if (project.mapDocument_ && project.mapEdits_) {
+        const auto map = project.mapEdits_->Snapshot(MapDataKind::Settings, kMaximum);
+        sources.gameDataFolder = map.value && map.value->Settings() ? MapData::GameDataFolder(*map.value->Settings()) : std::string();
+    } else sources.gameDataFolder = Services::GameDataFolder(sources);
+    return sources;
+}
 } // namespace
 
 Services::ObjectCatalogSources ProjectObjectCatalogSources::Sources() const {
@@ -81,11 +100,7 @@ Result<ProjectObjectCatalogSources> CaptureProjectObjectCatalogSources(const Edi
     if (!catalogDomain.Succeeded() || !catalogDomain.value) return {{}, catalogDomain.diagnostics};
     const auto& domain = *catalogDomain.value;
     ProjectObjectCatalogSources result;
-    result.base.archive = project.archiveSession_.get();
-    result.base.readOnlyArchive = result.base.archive ? nullptr : project.readOnlyArchive_.get();
-    result.base.directory = result.base.archive || result.base.readOnlyArchive ? nullptr : project.directorySnapshot_.get();
-    result.base.campaign = project.campaignScope_.get();
-    result.base.gameRoot = project.war3GameRoot_;
+    result.base = MapSources(project);
     const auto assets = project.CaptureAssets();
     std::set<std::string> affected, removed;
     for (const auto& edit : assets.edits) {
@@ -189,8 +204,15 @@ struct PreparedProjectObjectCatalog::State {
     std::string archiveSha;
     std::filesystem::path archivePath;
     std::filesystem::path gameRoot;
+    std::string dataFolder;                     // 用的是哪一套原版数值
     std::shared_ptr<const Game::WorldEditStrings> strings;
     Result<ObjectData::EffectiveObjectCatalog> loaded;
+    void Load(Services::ObjectCatalogSources source) {
+        source.gameRoot = gameRoot;
+        source.gameDataFolder = dataFolder = Services::GameDataFolder(source);
+        ObjectData::CatalogLoadOptions options; options.strings = strings.get();
+        loaded = Services::LoadEffectiveObjectCatalog(source, options);
+    }
 };
 
 PreparedProjectObjectCatalog PrepareProjectObjectCatalog(const MapArchiveSession& archive,
@@ -200,9 +222,8 @@ PreparedProjectObjectCatalog PrepareProjectObjectCatalog(const MapArchiveSession
     state->archive = &archive; state->archiveSha = archive.SourceSha256();
     state->archivePath = archive.SourcePath();
     state->gameRoot = gameRoot; state->strings = std::move(strings);
-    Services::ObjectCatalogSources source; source.archive = &archive; source.gameRoot = gameRoot;
-    ObjectData::CatalogLoadOptions options; options.strings = state->strings.get();
-    state->loaded = Services::LoadEffectiveObjectCatalog(source, options);
+    Services::ObjectCatalogSources source; source.archive = &archive;
+    state->Load(std::move(source));
     PreparedProjectObjectCatalog result; result.state_ = std::move(state);
     return result;
 }
@@ -215,9 +236,8 @@ PreparedProjectObjectCatalog PrepareProjectObjectCatalog(const MpqWorkspace& rea
     state->archivePath = readOnlyArchive.SourcePath();
     state->gameRoot = gameRoot; state->strings = std::move(strings);
     // 与 CaptureProjectObjectCatalogSources 在只读工作区上的选择一致：只读归档 + 游戏，不叠目录。
-    Services::ObjectCatalogSources source; source.readOnlyArchive = &readOnlyArchive; source.gameRoot = gameRoot;
-    ObjectData::CatalogLoadOptions options; options.strings = state->strings.get();
-    state->loaded = Services::LoadEffectiveObjectCatalog(source, options);
+    Services::ObjectCatalogSources source; source.readOnlyArchive = &readOnlyArchive;
+    state->Load(std::move(source));
     PreparedProjectObjectCatalog result; result.state_ = std::move(state);
     return result;
 }
@@ -229,9 +249,7 @@ PreparedProjectObjectCatalog PrepareGameObjectCatalog(const std::filesystem::pat
     state->gameOnly = true;
     state->gameRoot = gameRoot; state->strings = std::move(strings);
     // 与 CaptureProjectObjectCatalogSources 在没有任何地图来源时的选择一致：只有游戏目录。
-    Services::ObjectCatalogSources source; source.gameRoot = gameRoot;
-    ObjectData::CatalogLoadOptions options; options.strings = state->strings.get();
-    state->loaded = Services::LoadEffectiveObjectCatalog(source, options);
+    state->Load({});
     PreparedProjectObjectCatalog result; result.state_ = std::move(state);
     return result;
 }
@@ -244,6 +262,7 @@ public:
     const Services::CampaignSession* campaign = nullptr;
     Services::CampaignRevision campaignRevision;
     std::filesystem::path gameRoot;
+    std::string dataFolder;
     std::shared_ptr<const Game::WorldEditStrings> strings;
     AssetState assets;
     std::shared_ptr<const ObjectData::EffectiveObjectCatalog> catalog;
@@ -280,10 +299,11 @@ Status EnsureProjectObjectCatalog(EditorProject& project, bool force) {
     if (state.refreshing) return Status::Ok();
     const auto assets = CatalogAssets(project, project.CaptureAssets());
     const auto strings = project.CurrentWorldEditStrings();
+    const auto dataFolder = MapSources(project).gameDataFolder.value_or(std::string());
     const auto campaignRevision = project.campaignScope_ ? project.campaignScope_->Revision() : Services::CampaignRevision{};
     const bool same = state.archive == project.archiveSession_.get() && state.readOnly == project.readOnlyArchive_.get()
         && state.directory == project.directorySnapshot_.get() && state.campaign == project.campaignScope_.get()
-        && state.campaignRevision == campaignRevision && state.gameRoot == project.war3GameRoot_
+        && state.campaignRevision == campaignRevision && state.gameRoot == project.war3GameRoot_ && state.dataFolder == dataFolder
         && state.strings == strings && state.assets == assets;
     if (!force && same && state.catalog && !project.sourceChangeSuspected_ && !project.sourceChangeConfirmed_) {
         QtCommon::DiagnosticTimingScope verifyTiming("object-catalog-verify-current");
@@ -314,7 +334,7 @@ Status EnsureProjectObjectCatalog(EditorProject& project, bool force) {
     const bool preparedGameOnly = prepared.state_ && prepared.state_->gameOnly && !project.archiveSession_
         && !project.readOnlyArchive_ && !project.directorySnapshot_;
     const bool preparedMatches = !force && (preparedArchive || preparedReadOnly || preparedGameOnly)
-        && prepared.state_->gameRoot == project.war3GameRoot_ && prepared.state_->strings == strings
+        && prepared.state_->gameRoot == project.war3GameRoot_ && prepared.state_->dataFolder == dataFolder && prepared.state_->strings == strings
         && !project.campaignScope_ && assets.imports.empty() && assets.edits.empty()
         && !project.sourceChangeSuspected_ && !project.sourceChangeConfirmed_;
     using SharedCatalog = std::shared_ptr<const ObjectData::EffectiveObjectCatalog>;
@@ -340,7 +360,8 @@ Status EnsureProjectObjectCatalog(EditorProject& project, bool force) {
     if (!loaded.Succeeded()) return {loaded.diagnostics};
     state.archive = project.archiveSession_.get(); state.readOnly = project.readOnlyArchive_.get();
     state.directory = project.directorySnapshot_.get(); state.campaign = project.campaignScope_.get();
-    state.campaignRevision = campaignRevision; state.gameRoot = project.war3GameRoot_; state.assets = assets; state.strings = strings;
+    state.campaignRevision = campaignRevision; state.gameRoot = project.war3GameRoot_; state.dataFolder = dataFolder;
+    state.assets = assets; state.strings = strings;
     state.catalog = std::move(*loaded.value);
     project.standardCatalog_ = std::shared_ptr<const ObjectData::StandardObjectCatalog>(state.catalog, &state.catalog->Catalog());
     return {std::move(loaded.diagnostics)};
@@ -372,5 +393,11 @@ void InstallProjectObjectCatalogInvalidation(EditorProject& project) {
     QObject::connect(&project, &EditorProject::ImportsChanged, &project, refresh);
     QObject::connect(&project, &EditorProject::WorldEditStringsChanged, &project, refresh);
     QObject::connect(&project, &EditorProject::SourceStateChanged, &project, refresh);
+    // 地图设置页改了、撤销了不发上面的通知；换了“游戏数据集”，原版数值要跟着换。
+    // 换图时清空撤销记录也会走到这里，那时新图还没有读完，等 MapDocumentChanged。
+    QObject::connect(project.mapSettingsUndoStack_, &QUndoStack::indexChanged, &project, [guarded, refresh] {
+        const auto state = guarded && guarded->mapDocument_ ? guarded->objectCatalogState_ : nullptr;
+        if (state && state->catalog && state->dataFolder != MapSources(*guarded).gameDataFolder) refresh();
+    });
 }
 } // namespace War3Map::QtProject

@@ -3,6 +3,7 @@
 #include "War3MapCore/Trigger/UiCatalog.h"
 #include "War3MapCore/Script/LuaAuthorCode.h"
 #include "War3MapCore/MapData/MapSettings.h"
+#include "War3MapCore/Services/ObjectCatalogSources.h"
 #include "LuaMapSaveTarget.h"
 
 #include <algorithm>
@@ -450,6 +451,9 @@ Result<ScriptSavePreparationState> PrepareScriptSaveInputs(
             auto game = Game::GameDataSource::MountStrict(sources.gameRoot);
             if (!game.Succeeded() || !game.value) return Forward(std::move(game.diagnostics), "SCRIPT_GAME_DATA_MISSING");
             result.diagnostics.insert(result.diagnostics.end(), game.diagnostics.begin(), game.diagnostics.end());
+            ObjectCatalogSources saving;
+            saving.archive = task.archive.get(); saving.replacements = task.replacements; saving.removals = task.removals;
+            game.value->UseDataFolder(GameDataFolder(saving));
             auto standard = ObjectData::StandardObjectCatalog::Load(*game.value);
             if (!standard.Succeeded() || !standard.value) return Forward(std::move(standard.diagnostics), "SCRIPT_STANDARD_DATA_MISSING");
             result.diagnostics.insert(result.diagnostics.end(), standard.diagnostics.begin(), standard.diagnostics.end());

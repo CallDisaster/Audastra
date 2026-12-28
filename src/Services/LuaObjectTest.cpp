@@ -7,6 +7,7 @@
 #include "War3MapCore/Resources/ImportTable.h"
 #include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/Game/GameDataSource.h"
+#include "War3MapCore/MapData/GameDataFolder.h"
 #include "War3MapCore/Services/MapTestWorkspace.h"
 #include "War3MapCore/VerifiedFile.h"
 #include <Windows.h>
@@ -72,6 +73,7 @@ Result<MapTestArtifact> PrepareLuaAwareMapTest(const MapTestRequest& request,
     if (progress) progress("lua-object-snapshot");
     auto game = Game::GameDataSource::MountStrict(request.gameRoot);
     if (!game.Succeeded()) return {std::nullopt, std::move(game.diagnostics)};
+    game.value->UseDataFolder(MapData::GameDataFolder(*source.value));
     auto schema = ObjectData::ObjectFieldSchema::Load(*game.value);
     if (!schema.Succeeded()) return {std::nullopt, std::move(schema.diagnostics)};
     ObjectCatalogSources selection; selection.archive = &*source.value; selection.gameRoot = request.gameRoot;

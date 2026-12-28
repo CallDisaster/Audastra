@@ -1,7 +1,11 @@
 #include "War3MapCore/Services/ObjectCatalogSources.h"
 #include "War3MapCore/Services/CampaignService.h"
 #include "War3MapCore/Services/ObjectCommands.h"
+#include "War3MapCore/Game/GameDataSource.h"
+#include "War3MapCore/MapData/MapSettings.h"
 #include "War3MapCore/Workspace.h"
+#include "../LniMapSettingsFixtures.h"
+#include "../MapDataFixtures.h"
 #include "ObjectCommandsFixture.h"
 #include "../../src/Core/Mpq/MpqCrypt.h"
 
@@ -233,8 +237,89 @@ void BrokenAndDirectoryConflict() {
     auto conflicting = Good(DirectoryWorkspace::Open(mapRoot)); sources.directory = &conflicting;
     Require(!LoadEffectiveObjectCatalog(sources, Options()).Succeeded(), "root and map physical table conflict is explicit");
 }
+std::vector<std::byte> Settings(std::int32_t set, bool melee) {
+    auto settings = Good(MapData::MapSettings::Parse(MapDataFixtures::FullMapSettingsV25().bytes));
+    settings.gameDataSet = set;
+    settings.flags = melee ? settings.flags | 4U : settings.flags & ~4U;
+    return Good(settings.Serialize());
+}
+// 原版的表分两套，对战的地图用一套，自定义地图用另一套：地图设置说用哪一套，看到的就是哪一套。
+void TheMapChoosesItsStockValues() {
+    TemporaryDirectory temp;
+    const auto gameRoot = temp.path / "game";
+    const std::vector<MemberReplacement> gameFiles{{"Doodads/Doodads.slk", Table("D001", "Melee")},
+        {"Custom_V1/Doodads/Doodads.slk", Table("D001", "Custom")}, {"Custom_V1/Units/Only.txt", Tests::ObjectBytes("only there")}};
+    Archive(gameRoot / "war3x.mpq", gameFiles);
+    // 上面的归档里只有不分套的那一份：分套的照样先用。
+    const std::vector<MemberReplacement> patch{{"Doodads/Doodads.slk", Table("D001", "Melee")}};
+    Archive(gameRoot / "war3patch.mpq", patch);
+    const auto shown = [&](ObjectCatalogSources sources) {
+        sources.gameRoot = gameRoot;
+        return Good(LoadEffectiveObjectCatalog(sources, Options())).Catalog().Find(ObjectType::Doodad, "D001")->displayName;
+    };
+    struct Case { std::int32_t set; bool melee; const char* name; };
+    for (const auto& [set, melee, name] : {Case{0, true, "Melee"}, Case{0, false, "Custom"}, Case{1, true, "Custom"},
+             Case{2, false, "Melee"}, Case{-1, true, "Melee"}, Case{-1, false, "Custom"}}) {
+        const auto path = temp.path / (std::to_string(set) + (melee ? "-melee.w3x" : ".w3x"));
+        const std::vector<MemberReplacement> members{{"war3map.w3i", Settings(set, melee)}, {"(listfile)", Tests::ObjectBytes("war3map.w3i\r\n")}};
+        Archive(path, members);
+        auto map = Good(MapArchiveSession::Open(path));
+        auto readOnly = Good(MpqWorkspace::OpenReadOnly(path));
+        ObjectCatalogSources session, preview;
+        session.archive = &map; preview.readOnlyArchive = &readOnly;
+        Require(shown(session) == name && shown(preview) == name, "the settings of the map choose the set");
+    }
+    const auto custom = Settings(0, false);
+    const auto directory = [&](const char* name, const std::vector<MemberReplacement>& files) {
+        for (const auto& file : files) Write(temp.path / name / file.name, file.data);
+        auto opened = Good(DirectoryWorkspace::Open(temp.path / name));
+        ObjectCatalogSources sources; sources.directory = &opened;
+        return shown(sources);
+    };
+    auto text = LniMapSettingsFixtures::Complete(); // 写明用自定义的那一套
+    Require(directory("root", {{"war3map.w3i", custom}}) == "Custom" && directory("inner", {{"map/war3map.w3i", custom}}) == "Custom"
+        && directory("text", {{"table/w3i.ini", LniMapSettingsFixtures::Bytes(text)}}) == "Custom", "an expanded map chooses as well");
+    const std::string chosen = "game_data_setting = 1";
+    text.replace(text.find(chosen), chosen.size(), "game_data_setting = 2");
+    Require(directory("text-melee", {{"table/w3i.ini", LniMapSettingsFixtures::Bytes(text)}}) == "Melee", "settings kept as text");
+    Require(directory("two", {{"war3map.w3i", custom}, {"map/war3map.w3i", custom}}) == "Melee"
+        && directory("broken", {{"war3map.w3i", Tests::ObjectBytes("broken")}}) == "Melee"
+        && directory("none", {{"other.txt", custom}}) == "Melee" && shown({}) == "Melee", "without usable settings only the plain tables are used");
+
+    auto map = Good(MapArchiveSession::Open(temp.path / "0-melee.w3x"));
+    ObjectCatalogSources sources; sources.archive = &map; sources.gameRoot = gameRoot;
+    const auto before = Good(LoadEffectiveObjectCatalog(sources, Options()));
+    Require(VerifyEffectiveObjectCatalog(before, sources).Succeeded(), "the same set verifies");
+    const std::vector<MemberReplacement> edited{{"WAR3MAP.W3I", custom}};
+    sources.replacements = edited;
+    Require(shown(sources) == "Custom" && !VerifyEffectiveObjectCatalog(before, sources).Succeeded(), "settings changed in this session count");
+    sources.gameDataFolder = "";
+    Require(shown(sources) == "Melee", "whoever asks for the plain tables gets them");
+    sources.gameDataFolder.reset();
+    const std::vector<MemberReplacement> own{{"WAR3MAP.W3I", custom}, {"Doodads/Doodads.slk", Table("D001", "Map")}};
+    sources.replacements = own;
+    Require(shown(sources) == "Map", "a table of the map hides both sets");
+    auto customMap = Good(MapArchiveSession::Open(temp.path / "0.w3x"));
+    const std::vector<std::string> removed{"war3map.w3i"};
+    sources.archive = &customMap; sources.replacements = {}; sources.removals = removed;
+    Require(shown(sources) == "Melee", "a map whose settings are removed");
+
+    auto game = Good(Game::GameDataSource::MountStrict(gameRoot));
+    const std::string table = "Doodads\\Doodads.slk", only = "Units\\Only.txt";
+    const auto first = [](std::vector<std::byte> bytes) { bytes.resize(4); return bytes; };
+    Require(!game.HasFile(only) && Good(game.ReadFile(table)) == Table("D001", "Melee"), "a game without a chosen set");
+    game.UseDataFolder("Custom_V1");
+    const auto sourced = Good(game.ReadFileBoundedWithSource(table, 1U << 20));
+    Require(game.HasFile(only) && Good(game.ReadFileBounded(only, 64)) == Tests::ObjectBytes("only there")
+        && Good(game.ReadFileHead(only, 4)) == first(Tests::ObjectBytes("only there"))
+        && Good(game.ReadFile(table)) == Table("D001", "Custom") && sourced.bytes == Table("D001", "Custom")
+        && sourced.archiveName == "war3x.mpq", "every way of reading uses the chosen set");
+    game.UseDataFolder("Melee_V1");
+    Require(!game.HasFile(only) && Good(game.ReadFile(table)) == Table("D001", "Melee"), "a set the game has no files for");
+}
 } // namespace
 int main() {
-    try { CampaignCaptureRetainsItsPathHardCapWithSharedDefaults(); AnonymousAndLayering(); TrustedAndStaleSources(); BrokenAndDirectoryConflict(); return 0; }
+    try { CampaignCaptureRetainsItsPathHardCapWithSharedDefaults(); AnonymousAndLayering(); TrustedAndStaleSources(); BrokenAndDirectoryConflict();
+        TheMapChoosesItsStockValues(); return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

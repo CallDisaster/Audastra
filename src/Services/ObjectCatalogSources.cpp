@@ -3,6 +3,8 @@
 
 #include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/MapData/GameDataFolder.h"
+#include "War3MapCore/MapData/LniMapSettings.h"
 #include "War3MapCore/Render/AnimationSourceGuard.h"
 #include "War3MapCore/Resources/ImportTable.h"
 #include "War3MapCore/Services/CampaignService.h"
@@ -135,6 +137,36 @@ Result<std::vector<ArchiveExactMember>> DirectoryInputs(const DirectoryWorkspace
     return Output::Success(std::move(output));
 }
 } // namespace
+
+std::string GameDataFolder(const ObjectCatalogSources& sources) {
+    constexpr std::size_t maximum = 16U * 1024U * 1024U;
+    const auto settings = [](const std::string& name) {
+        const auto key = CanonicalImportPath(name);
+        return key.Succeeded() && *key.value == "WAR3MAP.W3I";
+    };
+    for (const auto& input : sources.replacements) if (settings(input.name)) return MapData::GameDataFolder(input.data);
+    if (std::ranges::any_of(sources.removals, settings)) return {};
+    if (sources.archive) return MapData::GameDataFolder(*sources.archive);
+    const auto folder = [](const Result<std::vector<std::byte>>& w3i) { return w3i.value ? MapData::GameDataFolder(*w3i.value) : std::string(); };
+    if (sources.readOnlyArchive) return folder(sources.readOnlyArchive->ReadMember("war3map.w3i", maximum));
+    if (!sources.directory) return {};
+    const WorkspaceFile* found = nullptr;
+    bool text = false;
+    for (const auto& file : sources.directory->Snapshot().files) {
+        const auto key = CanonicalImportPath(PathText(file.relativePath));
+        if (!key.Succeeded()) continue;
+        const bool lni = *key.value == "TABLE\\W3I.INI";
+        if (!lni && *key.value != "WAR3MAP.W3I" && *key.value != "MAP\\WAR3MAP.W3I") continue;
+        if (found) return {}; // 有两份设置，不知道算哪一份
+        found = &file;
+        text = lni;
+    }
+    if (!found) return {};
+    const auto bytes = ReadVerifiedFile(sources.directory->Snapshot().root / found->relativePath, found->sha256, maximum);
+    if (!text || !bytes.value) return folder(bytes);
+    const auto parsed = MapData::ParseLniMapSettings(*bytes.value);
+    return parsed.value ? MapData::GameDataFolder(parsed.value->settings) : std::string();
+}
 
 struct ObjectCatalogSourceSnapshot::State {
     std::map<std::string, std::optional<EffectiveCatalogFile>, std::less<>> files;
@@ -291,6 +323,7 @@ Result<ObjectCatalogSourceSnapshot> CaptureObjectCatalogSources(const ObjectCata
     }
     std::optional<Game::GameDataSource> game;
     std::map<std::string, std::string, std::less<>> gameArchives;
+    const auto dataFolder = request.gameDataFolder ? *request.gameDataFolder : GameDataFolder(request);
     if (!request.gameRoot.empty()) {
         ResourceSource source;
         source.id = "object-game"; source.layer = ResourceLayer::Game; source.priority = ResourcePriority::GameBase;
@@ -300,6 +333,7 @@ Result<ObjectCatalogSourceSnapshot> CaptureObjectCatalogSources(const ObjectCata
                 auto mounted = Game::GameDataSource::MountStrict(request.gameRoot);
                 if (!mounted.Succeeded()) return {{}, std::move(mounted.diagnostics)};
                 game = std::move(*mounted.value);
+                game->UseDataFolder(dataFolder);
             }
             return Result<ResourceProbe>::Success(game->HasFile(std::string(name))
                 ? ResourceProbe{ResourceProbeState::Found, std::string(name)} : ResourceProbe{});
@@ -332,6 +366,7 @@ Result<ObjectCatalogSourceSnapshot> CaptureObjectCatalogSources(const ObjectCata
         case ResourceLayer::Game:
             read.value->location.sourceId = gameArchives.at(name);
             identity = PathText(request.gameRoot) + '|' + read.value->location.sourceId;
+            if (!dataFolder.empty()) identity += '|' + dataFolder;
             break;
         default: return Output::Failure("Object.Catalog", "OBJECT_CATALOG_LAYER_INVALID", "物编表来自未注册层。");
         }

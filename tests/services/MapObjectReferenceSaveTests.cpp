@@ -114,6 +114,7 @@ void WriteGame(const std::filesystem::path& gameRoot, std::string_view archive =
     if (classificationTables) {
         files.push_back({"Units/UnitData.slk", Slk("hfoo", unitName), false});
         files.push_back({"Units/ItemData.slk", Slk("ratf"), false});
+        files.push_back({"Custom_V1/Units/ItemData.slk", Slk("ratf", "Values of custom maps"), false});
     } else files.push_back({"unrelated.dat", Bytes("original unrelated data"), false});
     Require(Mpq::WriteMpqArchive(gameRoot / std::filesystem::path(archive), files).Succeeded(), "write original private game MPQ");
 }
@@ -128,7 +129,7 @@ struct Fixture {
     std::vector<MapArchiveMember> members;
     std::unique_ptr<MapArchiveSession> archive;
 
-    explicit Fixture(bool withPlacements = true) {
+    explicit Fixture(bool withPlacements = true, std::vector<std::byte> settings = MapDataFixtures::FullMapSettingsV25().bytes) {
         const auto ui = directory.Path() / "ui";
         WriteText(ui / "config", "base\n");
         WriteText(ui / "base" / "define.txt", "[TriggerTypes]\ninteger=0,1,1,Integer,integer\n");
@@ -147,7 +148,7 @@ struct Fixture {
             {"war3map.j", Bytes("function main takes nothing returns nothing\nendfunction\n")},
             {"unmanaged.bin", Bytes("retained original payload")}};
         if (withPlacements) {
-            members.push_back({"war3map.w3i", MapDataFixtures::FullMapSettingsV25().bytes});
+            members.push_back({"war3map.w3i", std::move(settings)});
             members.push_back({"war3mapUnits.doo", Units()});
             members.push_back({"war3map.w3u", NativeUnit()});
             members.push_back({"war3map.w3t", EmptyNative()});
@@ -343,6 +344,26 @@ void OrdinaryWtgOnlyWorkspaceNeedsNoDooQualification() {
     Require(task.succeeded && task.nextSession && std::filesystem::exists(task.target), "empty external context does not block independent valid archive saves");
     fixture.RequireSourceUnchanged();
 }
+
+// 自定义地图另有一套物品数值。只拿着游戏目录复核时不知道地图用哪一套，所以分类都看不分套的那一份。
+void CustomMapsKeepTheirReferences() {
+    auto settings = MapData::MapSettings::Parse(MapDataFixtures::FullMapSettingsV25().bytes);
+    Require(settings.Succeeded(), "parse the settings fixture");
+    settings.value->gameDataSet = 1;
+    auto bytes = settings.value->Serialize();
+    Require(bytes.Succeeded(), "choose the values of custom maps");
+    Fixture fixture(true, std::move(*bytes.value));
+    const auto directory = Captured(CaptureDirectoryMapObjectReferences(fixture.expanded, fixture.game));
+    const auto archive = Captured(CaptureArchiveMapObjectReferences(*fixture.archive, fixture.game));
+    Require(directory->References().size() == 2 && VerifyMapObjectReferenceContents(*directory, *archive).Succeeded()
+        && VerifyMapObjectReferenceStandardSources(*directory, fixture.game).Succeeded()
+        && VerifyMapObjectReferenceStandardSources(*archive, fixture.game).Succeeded(), "a custom map verifies against the game folder alone");
+    MapSaveTask task;
+    fixture.Prepare(task, archive, "custom-map.w3x", fixture.game);
+    MapSaveService::Run(task);
+    if (!task.succeeded) Explain(task.diagnostics);
+    Require(task.succeeded, "and saves");
+}
 } // namespace
 
 int main() {
@@ -353,6 +374,7 @@ int main() {
         StandardBytesAndReadabilityAreBound();
         MissingStandardSourceStillHasAnIdentity();
         OrdinaryWtgOnlyWorkspaceNeedsNoDooQualification();
+        CustomMapsKeepTheirReferences();
         std::cout << "map-object-reference-save: all checks passed\n";
         return 0;
     } catch (const std::exception& error) {

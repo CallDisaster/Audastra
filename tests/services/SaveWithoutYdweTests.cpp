@@ -1,6 +1,7 @@
 #include "../support/OwnGameFolder.h"
 
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/MapData/MapSettings.h"
 #include "War3MapCore/MapDocument.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/Plugins/OwnedMembers.h"
@@ -720,6 +721,37 @@ void UnitTablesWithUnknownMarkersAreCarried(const Folder& folder) {
     const auto candidate = SaveMapEditCandidate(request);
     Require(candidate.Succeeded() && carried(request.targetCandidate), "the command line saves it too: " + Listed(candidate.diagnostics));
 }
+
+// 游戏给自定义地图另备了一套数值：生成脚本时看的原版物体，是这张图存下去以后用的那一套。
+void ScriptsSeeTheValuesOfThisMap(const Folder& folder) {
+    const auto game = WriteGame(folder.Path() / "two-sets");
+    const std::vector<Mpq::MpqBuildFile> second{{"Custom_V1\\Units\\UnitData.slk", AuxiliarySaveFixtures::Bytes(
+        "ID;PWXL\nC;X1;Y1;K\"ID\"\nC;X2;Y1;K\"Name\"\nC;X1;Y2;K\"u001\"\nC;X2;Y2;K\"Unit of custom maps\"\nE\n"), false}};
+    Require(Mpq::WriteMpqArchive(game / "war3patch.mpq", second).Succeeded(), "write the values of custom maps");
+    const auto catalog = Take(Trigger::UiCatalog::Load(game));
+    const auto triggers = Triggers(catalog);
+    const auto source = WriteMap(folder.Path() / "two-sets-source.w3x", triggers, catalog);
+    const auto opened = Take(MapArchiveSession::Open(source));
+    auto settings = Take(MapData::MapSettings::Parse(Take(opened.ReadMember("war3map.w3i"))));
+    settings.gameDataSet = 2; // 指明用对战地图的那一套
+    for (const bool edited : {false, true}) {
+        MapSaveTask task;
+        Require(task.FreezeArchive(opened).Succeeded(), "freeze own map");
+        task.target = folder.Path() / "two-sets-saved.w3x";
+        task.triggerChanges = true;
+        if (edited) task.replacements.push_back({"war3map.w3i", Take(settings.Serialize())});
+        ScriptSaveInputSources inputs;
+        inputs.layers = catalog.Layers();
+        inputs.toolRoot = inputs.gameRoot = game;
+        inputs.catalog = std::make_unique<Trigger::UiCatalog>(catalog);
+        inputs.triggers = std::make_unique<Trigger::TriggerDocument>(triggers);
+        inputs.scriptMember = "war3map.j";
+        const auto prepared = PrepareScriptSaveInputs(task, std::move(inputs));
+        Require(prepared.Succeeded() && task.script && task.script->standard, "prepare the script: " + Listed(prepared.diagnostics));
+        const auto* unit = task.script->standard->Find(ObjectData::ObjectType::Unit, "u001");
+        Require(unit && unit->displayName == (edited ? "Original S6 unit" : "Unit of custom maps"), "the script is built with the values of this map");
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -744,6 +776,7 @@ int main(int argc, char** argv) {
         ChangesAfterPreparationAreNoticed(folder);
         CodeIsCheckedAgainstTheGame(folder);
         UnitTablesWithUnknownMarkersAreCarried(folder);
+        ScriptsSeeTheValuesOfThisMap(folder);
         std::cout << "save without YDWE tests passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -2,6 +2,7 @@
 
 #include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/MapArchiveSession.h"
+#include "War3MapCore/MapData/GameDataFolder.h"
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
 #include "War3MapCore/ObjectData/SlkOptimizer.h"
 #include "War3MapCore/Services/MapTestWorkspace.h"
@@ -63,6 +64,7 @@ Status OptimizeMapTestSlk(const Services::MapTestSlkRequest& request) {
 
     auto source = MapArchiveSession::Open(request.inputMap);
     if (!source.Succeeded()) return Diagnostics(source);
+    game.value->UseDataFolder(MapData::GameDataFolder(*source.value));
     auto verified = ReadVerifiedFile(request.inputMap, request.expectedInputSha256, 1024ull * 1024 * 1024);
     if (!verified.Succeeded()) return Diagnostics(verified);
     verified.value.reset();

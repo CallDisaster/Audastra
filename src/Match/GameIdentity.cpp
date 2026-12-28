@@ -3,6 +3,7 @@
 #include "GameFiles.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/FileVersion.h"
+#include "War3MapCore/MapData/GameDataFolder.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/Text/SlkCells.h"
 #include "War3MapCore/Text/TextUtil.h"
@@ -62,13 +63,6 @@ std::string CountedKeys(std::string_view name, std::string_view text) {
     return kept;
 }
 
-// 盖在 Units 上面的是哪一套：对战的地图用 Melee_V1，别的用 Custom_V1。原版只有后一套里有东西。
-std::string_view DataSetOf(const MapData::MapSettings& settings) {
-    constexpr std::uint32_t melee = 0x4; // W3I 的地图选项
-    const bool custom = settings.gameDataSet == 1 || (settings.gameDataSet != 2 && !(settings.flags & melee));
-    return custom ? "Custom_V1" : "Melee_V1";
-}
-
 using Extras = Services::MapTestExtras;
 std::string EngineName(Extras::Engine engine) {
     switch (engine) {
@@ -118,9 +112,10 @@ Result<GameIdentity> ReadGameIdentity(const std::filesystem::path& gameRoot, con
     if (!settings.Succeeded()) return {std::nullopt, settings.diagnostics};
     const auto files = GameFiles::Open(gameRoot, localFiles);
     if (!files.Succeeded()) return {std::nullopt, files.diagnostics};
+    const auto folder = MapData::GameDataFolder(*settings.value);
     for (const auto name : kTables) {
         if (archive.value->HasFile(std::string(name))) { game.tables.push_back(0); continue; }
-        const auto text = files.value->Read(name, DataSetOf(*settings.value));
+        const auto text = files.value->Read(name, folder);
         if (!text.Succeeded()) return {std::nullopt, text.diagnostics};
         if (!*text.value) { game.tables.push_back(0); continue; }
         auto digest = GameTableDigest(name, **text.value);

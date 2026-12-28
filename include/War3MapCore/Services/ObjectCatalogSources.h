@@ -6,6 +6,8 @@
 #include <array>
 
 #include <memory>
+#include <optional>
+#include <string>
 
 namespace War3Map { class DirectoryWorkspace; class MpqWorkspace; }
 namespace War3Map::Services {
@@ -26,7 +28,12 @@ struct ObjectCatalogSources {
     std::span<const std::string> gameOnlyNames;
     // 可选的owned来源租约；必须自持有，不捕获可变Project/QObject裸指针。
     ObjectData::ObjectCatalogSourceVerifier overlayVerifier;
+    // 分两套的原版数值用哪一套（MapData::GameDataFolder）。不写就看地图自己的设置，写空的就只看不分套的那一份。
+    std::optional<std::string> gameDataFolder;
 };
+
+// 不写 gameDataFolder 时用的那一套：会话里改过的设置先算，再看归档或者目录里的；没有地图、读不出来时为空。
+[[nodiscard]] std::string GameDataFolder(const ObjectCatalogSources& sources);
 
 class ObjectCatalogSourceSnapshot {
 public:

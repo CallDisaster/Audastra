@@ -27,6 +27,7 @@ add_library(War3MapCore STATIC
     MapData/ClassicMapLayouts.cpp
     MapData/MapSettings.cpp
     MapData/MapSettingsWriter.cpp
+    MapData/GameDataFolder.cpp
     MapData/LniMapSettings.cpp
     MapData/MapPlacements.cpp
     MapData/MapPlacementsWriter.cpp
