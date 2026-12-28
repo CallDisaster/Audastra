@@ -21,11 +21,6 @@ struct DependencyInputs {
     }
 };
 
-bool RelevantKey(std::string_view key, ObjectType type) {
-    return key == "pathtex" || key == "fixedrot"
-        || (type == ObjectType::Destructable ? key == "walkable" : key == "category");
-}
-
 void UniqueRawRole(const Text::SlkCells& cells, const ObjectFieldSchema& schema,
     const ObjectFieldDefinition& field, ObjectType type, std::string_view key) {
     const auto& header = cells.at(1);
@@ -256,18 +251,10 @@ Result<NativeTerrainDependencyDescription> InspectNativeTerrainDependencies(
             ObjectFieldContext context;
             context.rawcode = standard->key.rawcode; context.baseCode = standard->Field("code");
             std::vector<std::byte> unknown;
-            if (parentRecord) for (const auto& modification : parentRecord->modifications) {
-                const auto* definition = schemas[index]->FindNative(type, modification.key.fieldId);
-                if (!definition) UnknownWire(*parentRecord, modification, *inputs.sources[index], unknown, inputs);
-                else {
-                    auto key = Text::LowerAscii(definition->sourceField);
-                    if (RelevantKey(key, type))
-                        Fail("TERRAIN_NATIVE_DEPENDENCY_INHERITANCE", "标准父包含尚未证明继承优先级的通行字段覆盖。");
-                    if (definition->data > 0 && definition->data <= 26) key += static_cast<char>('a' + definition->data - 1);
-                    if (RelevantKey(key, type))
-                        Fail("TERRAIN_NATIVE_DEPENDENCY_INHERITANCE", "标准父包含通行字段拼接覆盖。");
-                }
-            }
+            // 自定义物体从没改过的标准数据开始，地图对标准父的修改不继承（和 InspectNativeTerrainObjects 同一条规则）。
+            if (parentRecord) for (const auto& modification : parentRecord->modifications)
+                if (!schemas[index]->FindNative(type, modification.key.fieldId))
+                    UnknownWire(*parentRecord, modification, *inputs.sources[index], unknown, inputs);
             if (native) for (const auto& modification : native->modifications)
                 if (!schemas[index]->FindNative(type, modification.key.fieldId))
                     UnknownWire(*native, modification, *inputs.sources[index], unknown, inputs);

@@ -30,7 +30,7 @@ void SaveUnchangedDependencies(Fixture& f, std::vector<MemberReplacement> output
     Require(!Take(TerrainPathingSave::PrepareFinalForSave(*f.archive, f.edits.get(), f.gameRoot, {}, output)),
         "unrelated actual final members do not acquire a native reconstruction plan");
     const auto oldSourceSha = Take(Sha256File(f.archive->SourcePath()));
-    Services::MapSaveTask task; Check(task.FreezeArchive(*f.archive)); task.target = f.root / "unchanged-dependencies.w3x";
+    Services::MapSaveTask task; Check(task.FreezeArchive(*f.archive)); task.target = f.root / ("unchanged-" + std::to_string(f.sequence++) + ".w3x");
     task.replacements = output;
     task.beforePublish = [&] { return TerrainPathingSave::VerifyUnchangedFinalInputs(*f.archive,
         f.edits.get(), f.gameRoot, {}, task.replacements, task.removals); };
@@ -329,9 +329,9 @@ void LargePlacementListDoesNotBlockAnUnrelatedImport() {
     SaveUnchangedDependencies(f, output);
 }
 
-// 旧图常见：标准父被改过通行贴图、摆放的是它的自定义子类型，继承优先级尚无法证明。
-// 换一个名字在对象表里从未出现的导入（插件DLL）仍可保存；同主干的贴图则照旧走完整推导并拒绝。
-void UnprovenInheritanceDoesNotBlockAnUnmentionedImport() {
+// 旧图常见：原版装饰物改过通行贴图，摆着的是照它做的自定义装饰物。自定义的从没改过的原版数据开始，
+// 换别的文件、换原版那个改用的贴图、改别的物编都不影响它，照样存；改它自己的通行贴图才要重算。
+void ChangedParentsDoNotBlockTheirChildren() {
     Fixture f;
     auto document = Take(NativeObjectDocument::CreateEmpty(ObjectType::Doodad));
     Check(document.AddOriginalObject("Doo0"));
@@ -347,9 +347,15 @@ void UnprovenInheritanceDoesNotBlockAnUnmentionedImport() {
     SaveUnchangedDependencies(f, output);
 
     output = {{"PathTextures/owned-parent-override.blp", Texture(8, true)}};
-    const auto related = TerrainPathingSave::PrepareFinalForSave(*f.archive, f.edits.get(), f.gameRoot, {}, output);
-    Require(!related.Succeeded() && HasCode(related, "TERRAIN_NATIVE_DEPENDENCY_INHERITANCE"),
-        "an import sharing the parent override's file stem still needs the full inheritance proof");
+    SaveUnchangedDependencies(f, output);
+
+    Check(document.AddCustomObject("Doo2", "Doo0")); // 没有摆着的新物体
+    output = {{"war3map.w3d", Take(NativeObjectCodec(ObjectType::Doodad).Serialize(document))}};
+    SaveUnchangedDependencies(f, output);
+    Check(document.AddModification({ObjectType::Doodad, "Doo1"}, {"dpt0"}, NativeValueType::String, std::string("_")));
+    output = {{"war3map.w3d", Take(NativeObjectCodec(ObjectType::Doodad).Serialize(document))}};
+    const auto plan = Take(TerrainPathingSave::PrepareFinalForSave(*f.archive, f.edits.get(), f.gameRoot, {}, output));
+    Require(plan.has_value(), "its own pathing texture asks for new pathing");
 }
 
 void FinalDependencyCases() {
@@ -367,5 +373,5 @@ void FinalDependencyCases() {
     SequentialDependencyParserPeaksDoNotConsumeLaterStages();
     DirectoryFinalDependenciesUseTheSameFactory();
     LargePlacementListDoesNotBlockAnUnrelatedImport();
-    UnprovenInheritanceDoesNotBlockAnUnmentionedImport();
+    ChangedParentsDoNotBlockTheirChildren();
 }
