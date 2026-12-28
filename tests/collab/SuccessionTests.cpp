@@ -278,13 +278,48 @@ struct SplitRun {
             }
         }
         for (auto& seat : seats) seat.part = 0;
+        Settle();
+        Check();
+    }
+    void Settle() {
         std::size_t quiet = 0;
         for (std::size_t step = 0; quiet < 50; ++step) {
             Require(step < 400'000, "one room is left and it settles:" + State());
             Step(true);
             quiet = Settled() ? quiet + 1 : 0;
         }
+    }
+    // 第二个人断线时，第三个人加了任务和频道、说了话；他接回来，刚收到前面几条，房主的编辑器就没了，由他接着开。返回房主一共要给他几条。
+    std::size_t ComesBackHalfway(std::size_t received) {
+        Settle();
+        const auto room = seats[0].own;
+        const auto drop = [&](std::size_t index) { seats[index].link.reset(); seats[index].client->Disconnected(); };
+        const auto send = [&](std::size_t index) {
+            for (auto& message : seats[index].client->TakeOutgoing()) seats[index].link->up.push_back(std::make_shared<const std::string>(std::move(message)));
+            while (!seats[index].link->up.empty()) ToHost(index);
+        };
+        room->host.Disconnected(seats[1].link->id, now);
+        Distribute(*room);
+        drop(1);
+        tasks["a task"] = words["a line"] = 2;
+        seats[2].client->EditTask({EditTaskMessage::Action::Add, false, 0, "a task", {}});
+        seats[2].client->EditChannel({EditChannelMessage::Action::Add, {}, "a channel"});
+        seats[2].client->Say({false, "all", "a line", {}});
+        send(2);
+        Connect(1, room);
+        send(1);
+        const auto all = seats[1].link->down.size();
+        for (auto left = (std::min)(received, all); left; --left) ToSeat(1);
+        room->open = false;
+        seats[0].gone = true;
+        drop(1); drop(2);
+        Require(seats[1].client->MayTakeOver(), "he may take over");
+        TakeOver(1);
+        Connect(2, seats[1].own);
+        Settle();
         Check();
+        Require(std::ranges::count(seats[1].own->host.Channels(), "a channel", &RoomChannel::name) == 1, "one channel");
+        return all;
     }
     // 这句话在房间里出现在哪里，前后各是谁说的第几句。
     static std::string Story(const RoomHost& host, const RoomLineage& lineage, const std::string& text) {
@@ -367,6 +402,15 @@ void TestRewind() {
     Require(!state.Rewind(29) && state.Rewind(30) == 30, "no way back past a new beginning");
 }
 
+void TestComingBackHalfway(const Library& library) {
+    std::size_t all = 1;
+    for (std::size_t received = 0; received <= all; ++received) {
+        try { all = SplitRun(library, 60, 3, true).ComesBackHalfway(received); }
+        catch (const std::exception& error) { Require(false, "back halfway, " + std::to_string(received) + " received: " + error.what()); }
+    }
+    Require(all > 5, "the host tells him all at once");
+}
+
 // 能接手的人都有一份凭证。其中有人被请出去，或者不让他接手了，留下的人要知道，接手的人也接着知道。
 struct SmallRoom {
     struct Seat { RoomClient client; RoomHost::Connection connection; };
@@ -438,6 +482,7 @@ int main(int argc, char** argv) {
         TestLineage(); lap("lineage");
         TestRewind(); lap("rewind");
         TestLeak(); lap("leak");
+        TestComingBackHalfway(library); lap("back halfway");
         for (unsigned seed = 1; seed <= 10; ++seed) std::cout << "seed " << seed << std::endl, SplitRun(library, seed, 3 + seed % 3, true).Run(20'000);
         lap("nothing is lost");
         for (unsigned seed = 21; seed <= 26; ++seed) SplitRun(library, seed, 3 + seed % 3, true).Run(20'000, 1 + seed % 2);

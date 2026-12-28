@@ -251,6 +251,9 @@ void RoomHost::Admit(Connection connection, std::int64_t nowMs, RoomRights right
         for (const auto& change : *missed) Send(connection, ChangeMessage{*change});
     }
     SendMembers(connection);
+    // 任务和频道排在聊天前面：房主没了由他接着开时，按聊天算每个人说到了第几句，再往前的不会有人补给他（TakeOver 里的 heard）。
+    Send(connection, TasksMessage{tasks_});
+    Send(connection, ChannelsMessage{channels_});
     ChatMessage part;
     std::size_t bytes = 0;
     for (auto at = chat_.size() - (std::min)(chat_.size(), kChatHistory); at < chat_.size(); ++at) {
@@ -263,8 +266,6 @@ void RoomHost::Admit(Connection connection, std::int64_t nowMs, RoomRights right
         bytes += size;
     }
     if (!part.entries.empty()) Send(connection, part);
-    Send(connection, TasksMessage{tasks_});
-    Send(connection, ChannelsMessage{channels_});
     for (const auto& [other, info] : members_)
         for (const auto& [agent, presence] : info.presence) Send(connection, PresenceMessage{other, agent, presence});
     const bool expected = std::exchange(member.expected, false);
