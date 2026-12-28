@@ -399,11 +399,12 @@ void ExternalDependencyCatalog() {
     Success(legacyPlan, "explicit runtime takes precedence over the matching folder layout");
     Require(legacyPlan.value->runtimeRoot == fixture.runtime, "explicit runtime selected");
 
-    // Dz 接口由 KKWE Dz 插件认领；插件只在已核验的 1.27a 上装入，合成 Game.dll 因此被拒。
+    // Dz 接口由 KKWE Dz 插件认领；插件只在 1.27a 上装入，别的 Game.dll 因此被拒，并写明选的是什么。
     auto dzMap = fixture.Artifact(Script("call DzFixtureUi()", "native DzFixtureUi takes nothing returns nothing\n"));
     dzMap.externalDependenciesDirectory = directory;
-    FailureCode(Script::BuildIndependentMapTestLaunchPlan(dzMap), "EXTERNAL_DEPENDENCY_DZ_GAME",
-        "a map that only needs Dz interfaces selects the plugin and still requires the verified game");
+    const auto otherGame = Script::BuildIndependentMapTestLaunchPlan(dzMap);
+    FailureCode(otherGame, "EXTERNAL_DEPENDENCY_DZ_GAME", "a map that only needs Dz interfaces selects the plugin and still requires a 1.27a game");
+    Require(std::ranges::any_of(otherGame.diagnostics, [](const auto& item) { return item.message.find("看不出是什么版本") != std::string::npos; }), "the chosen game is named");
     auto mixed = fixture.Artifact(Script("call DzFixtureUi()\n    call EXFixtureTest()",
         "native DzFixtureUi takes nothing returns nothing\nnative EXFixtureTest takes nothing returns nothing\n"));
     mixed.externalDependenciesDirectory = directory;

@@ -1,5 +1,5 @@
 #include "GameScreenshot127.h"
-#include "War3MapCore/Hash.h"
+#include "War3MapCore/Runtime/GameBuild.h"
 
 #include <array>
 #include <algorithm>
@@ -58,10 +58,12 @@ Result<std::shared_ptr<void>> OpenScreenshotImage(const std::filesystem::path& e
     const auto handle = CreateFileW(expected.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     const auto lease = std::shared_ptr<void>(handle, [](void* h) { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); });
     BY_HANDLE_FILE_INFORMATION info{};
-    const auto hash = handle == INVALID_HANDLE_VALUE ? Result<std::string>{} : Sha256Handle(handle);
-    if (!hash.Succeeded() || *hash.value != "e04d1716603c075eb0c8e1e21cf1093a664adc5249efab396bfa08d7b09d0c3a"
+    std::array<std::byte, Runtime::kGameHeaderBytes> header{};
+    DWORD read = 0;
+    if (handle == INVALID_HANDLE_VALUE || !ReadFile(handle, header.data(), static_cast<DWORD>(header.size()), &read, nullptr)
+        || !Runtime::IsGame127a(std::span(header).first(read))
         || !GetFileInformationByHandle(handle, &info) || info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
-        return Fail<std::shared_ptr<void>>("MAP_TEST_SCREENSHOT_UNSUPPORTED", "截图只支持已核验完整身份的经典1.27a Game.dll。");
+        return Fail<std::shared_ptr<void>>("MAP_TEST_SCREENSHOT_UNSUPPORTED", "截图只支持经典 1.27a 的 Game.dll。");
     return Result<std::shared_ptr<void>>::Success(lease);
 }
 #endif

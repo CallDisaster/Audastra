@@ -4,10 +4,12 @@
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/IO/FileVersion.h"
+#include "War3MapCore/Runtime/GameBuild.h"
 #include "War3MapCore/Runtime/GameLayout.h"
 #include "War3MapCore/VerifiedFile.h"
 
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <span>
 #include <system_error>
@@ -227,10 +229,17 @@ Result<MapTestArtifact> PrepareMapTest(const MapTestRequest& request,
 }
 
 namespace {
+bool IsGame127aFile(const std::filesystem::path& gameModule) {
+    std::array<std::byte, Runtime::kGameHeaderBytes> header{};
+    std::ifstream input(gameModule, std::ios::binary);
+    input.read(reinterpret_cast<char*>(header.data()), static_cast<std::streamsize>(header.size()));
+    return Runtime::IsGame127a(std::span(header).first(static_cast<std::size_t>(input.gcount())));
+}
 // 给作者看的一句：设置里选的魔兽是什么版本。
 std::string ChosenGame(const std::filesystem::path& gameModule) {
     const auto version = IO::ReadFileVersion(gameModule);
     if (!version) return "设置里选的这个看不出是什么版本。";
+    if (*version == IO::FileVersion{1, 27, 0, 52240}) return "设置里选的版本号是对的，但 Game.dll 被大改过。";
     return "设置里选的是 " + IO::VersionText(*version) + "。";
 }
 } // namespace
@@ -309,9 +318,16 @@ Result<MapTestLaunchPlan> BuildMapTestLaunchPlan(const MapTestArtifact& artifact
         return Fail<MapTestLaunchPlan>("MAP_TEST_GAME_IDENTITY", "无法核对所选游戏启动文件的身份。");
     plan.gameExecutableSha256 = *gameSha.value;
     plan.gameModuleSha256 = *moduleSha.value;
-    if (artifact.cloakedWindow && plan.gameModuleSha256 != kMapTestGame127ModuleSha256)
-        return Fail<MapTestLaunchPlan>("MAP_TEST_CLOAK_UNSUPPORTED", "所选游戏无法确认隐身后台运行能力；不会改用不可见桌面或前台输入。");
-    plan.backgroundPlay = (artifact.backgroundPlay || artifact.cloakedWindow) && plan.gameModuleSha256 == kMapTestGame127ModuleSha256;
+    const bool classic = IsGame127aFile(game / L"Game.dll"); // 后台运行和几种插件要用 1.27a 内部的地址
+    const auto needsClassic = [&](std::string code, std::string what, std::string otherwise = {}) {
+        return Fail<MapTestLaunchPlan>(std::move(code), std::move(what) + "要用 1.27a 的魔兽；" + ChosenGame(game / L"Game.dll")
+            + "请在设置里换成 1.27a 的再试。" + otherwise);
+    };
+    if (artifact.cloakedWindow && !classic) return needsClassic("MAP_TEST_CLOAK_UNSUPPORTED", "助手在后台测试（不弹出窗口）", "也可以请作者自己按 F9 测。");
+    // 自带的 Lua 环境进了游戏还会再核对一次；版本不对的先说，不用等游戏开起来。
+    if (artifact.useOwnedLuaRuntime && !classic && IO::ReadFileVersion(game / L"Game.dll"))
+        return needsClassic("MAP_TEST_OWN_LUA_GAME", "图里有 Lua，自带的 Lua 环境");
+    plan.backgroundPlay = (artifact.backgroundPlay || artifact.cloakedWindow) && classic;
     // 隐身测试必须同时安装后台运行与输入接收器，不能静默切换桌面策略。
     plan.cloakedWindow = artifact.cloakedWindow && plan.backgroundPlay;
     if (plan.cloakedWindow) plan.hiddenDesktop = false;
@@ -325,21 +341,18 @@ Result<MapTestLaunchPlan> BuildMapTestLaunchPlan(const MapTestArtifact& artifact
     plan.display = silent ? MapTestDisplay{} : artifact.display;
     // 几个窗口要一起看：不铺满屏幕，也不把鼠标关在其中一个里。
     if (plan.match) { plan.display.windowMode = MapTestWindowMode::Windowed; plan.display.cursorLock = false; }
-    // 无边框窗口化与限制鼠标由启动组件在游戏进程里接管窗口，只在已核验的 1.27a 上提供。
+    // 无边框窗口化与限制鼠标由启动组件在游戏进程里接管窗口，只碰窗口，不挑游戏版本。
     const bool windowInProcess = plan.display.windowMode == MapTestWindowMode::Borderless || plan.display.cursorLock;
-    if (windowInProcess && plan.gameModuleSha256 != kMapTestGame127ModuleSha256)
-        return Fail<MapTestLaunchPlan>("MAP_TEST_WINDOW_MODE_GAME",
-            "无边框窗口化和限制鼠标只支持经典 1.27a；所选游戏不是已核验的 1.27a，请在设置的地图测试里改用窗口化或全屏、关闭限制鼠标后再测试。");
     plan.arguments.clear();
     if (plan.display.windowMode != MapTestWindowMode::Fullscreen) plan.arguments.push_back(L"-window");
     if (plan.display.renderer == MapTestRenderer::OpenGL) plan.arguments.push_back(L"-opengl");
     plan.arguments.insert(plan.arguments.end(), {L"-loadfile", relative.wstring()});
     const bool described = !artifact.externalDependencyFiles.empty();
-    if (described && (!artifact.runtimeRoot.empty() || plan.gameModuleSha256 != kMapTestGame127ModuleSha256))
-        return Fail<MapTestLaunchPlan>("EXTERNAL_DEPENDENCY_GAME", "已声明提供者需要已核验的 1.27a，不能与旧 YDWE 路径混装。");
+    if (described && !artifact.runtimeRoot.empty())
+        return Fail<MapTestLaunchPlan>("EXTERNAL_DEPENDENCY_GAME", "外部依赖目录里带说明文件（provider.json）的 DLL 不能和 YDWE、KKWE 的运行库一起装。");
+    if (described && !classic) return needsClassic("EXTERNAL_DEPENDENCY_GAME", "外部依赖目录里带说明文件（provider.json）的 DLL ");
     const bool legacyPlugins = !artifact.legacyPluginFiles.empty();
-    if (legacyPlugins && plan.gameModuleSha256 != kMapTestGame127ModuleSha256)
-        return Fail<MapTestLaunchPlan>("EXTERNAL_DEPENDENCY_DZ_GAME", "KKWE Dz 插件只在已核验的 1.27a 上装入。");
+    if (legacyPlugins && !classic) return needsClassic("EXTERNAL_DEPENDENCY_DZ_GAME", "地图用到了 Dz 接口，KKWE 的 Dz 插件");
     if (artifact.useOwnedLuaRuntime || !artifact.runtimeRoot.empty() || described || legacyPlugins || plan.backgroundPlay || windowInProcess || plan.match) {
         // 裸模式：地图不需要扩展运行库，只为后台运行、无边框、限制鼠标或多开经过启动器。
         const bool bare = !artifact.useOwnedLuaRuntime && artifact.runtimeRoot.empty();

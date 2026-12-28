@@ -1,6 +1,7 @@
 #include "GameImage127.h"
 #include "Pe32OriginalCode.h"
 #include "../RuntimeFiles.h"
+#include "War3MapCore/Runtime/GameBuild.h"
 
 #include <array>
 #include <algorithm>
@@ -11,7 +12,6 @@
 
 namespace Audastra::Runtime32::OwnLua {
 namespace {
-constexpr char kVerifiedGameSha[] = "e04d1716603c075eb0c8e1e21cf1093a664adc5249efab396bfa08d7b09d0c3a";
 struct Range { std::uint32_t begin = 0, bytes = 0; };
 struct ImageHeader { std::uint32_t bytes = 0, ranges = 0; std::array<Range, 96> code{}; };
 ImageHeader Header(std::uintptr_t base) noexcept {
@@ -61,8 +61,11 @@ GameImage127::OpenResult GameImage127::Open(HMODULE module) {
     const auto length = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
     if (!length || length >= path.size()) return {{}, "无法核对 Game.dll 的实际映像来源。"};
     Handle lease(OpenLockedFile(path.data()));
-    if (lease.value == INVALID_HANDLE_VALUE || Sha256(lease.value) != kVerifiedGameSha)
-        return {{}, "Game.dll 不是已核验的经典 1.27a 映像；拒绝调用内部 ABI。"};
+    std::array<std::byte, War3Map::Runtime::kGameHeaderBytes> start{};
+    DWORD read = 0;
+    if (lease.value == INVALID_HANDLE_VALUE || !ReadFile(lease.value, start.data(), static_cast<DWORD>(start.size()), &read, nullptr)
+        || !War3Map::Runtime::IsGame127a(std::span(start).first(read)))
+        return {{}, "Game.dll 不是经典 1.27a 的；拒绝调用内部 ABI。"};
     const auto base = reinterpret_cast<std::uintptr_t>(module);
     const auto header = Header(base);
     if (!header.bytes) return {{}, "Game.dll 的已映射 PE 结构无效。"};

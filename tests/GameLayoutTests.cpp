@@ -2,8 +2,11 @@
 // 命令行里给出真的 Game.dll 时，再看每一个都找得全。
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/IO/FileVersion.h"
+#include "War3MapCore/Runtime/GameBuild.h"
 #include "War3MapCore/Runtime/GameLayout.h"
+#include "services/Game127File.h"
 
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -154,6 +157,19 @@ void VersionsAreRead() {
     Require(version && version->first >= 6, "the version of a system file");
 #endif
 }
+void TheBuildIsRecognised() {
+    const auto recognised = [](const std::string& file) { return IsGame127a(std::as_bytes(std::span(file))); };
+    const auto file = Game127File();
+    Require(recognised(file), "the 1.27a build");
+    for (const std::size_t at : {0u, 0x3du, 0x100u, 0x108u, 0x100u + 28, 0x100u + 41}) {
+        auto other = file;
+        other[at] ^= 0x10;
+        Require(!recognised(other), "another build");
+    }
+    for (std::size_t size = 0; size < 0x100 + 44; ++size) Require(!recognised(file.substr(0, size)), "a cut header");
+    auto patched = file + std::string(4096, 'x'); // 后面改过什么都不管
+    Require(recognised(patched), "a patched file is still that build");
+}
 void RealGames(std::span<char*> files) {
     std::string missing; // 每一个都看完再说
     for (const std::filesystem::path path : files) {
@@ -167,7 +183,7 @@ void RealGames(std::span<char*> files) {
             std::cout << std::hex << " menu " << found.layout->mainMenu << " lan " << found.layout->lanScreen << " list " << found.layout->list << " replay "
                 << found.layout->replayDraft << ' ' << found.layout->replayFinal << " limits";
             for (const auto at : found.layout->sizeLimits) std::cout << ' ' << at;
-            std::cout << std::dec << '\n';
+            std::cout << std::dec << (IsGame127a(std::span(*file.value).first((std::min)(file.value->size(), kGameHeaderBytes))) ? " 1.27a" : "") << '\n';
         } else {
             std::cout << " missing " << found.missing << '\n';
             missing += '\n' + path.string() + ": " + found.missing;
@@ -179,7 +195,7 @@ void RealGames(std::span<char*> files) {
 
 int main(int argc, char** argv) {
     const std::pair<const char*, std::function<void()>> tests[] = {{"every place is found", EveryPlaceIsFound}, {"every change is noticed", EveryChangeIsNoticed},
-        {"broken files are refused", BrokenFilesAreRefused}, {"versions are read", VersionsAreRead}, {"real games", [&] { RealGames(std::span(argv, static_cast<std::size_t>(argc)).subspan(1)); }}};
+        {"broken files are refused", BrokenFilesAreRefused}, {"versions are read", VersionsAreRead}, {"the build is recognised", TheBuildIsRecognised}, {"real games", [&] { RealGames(std::span(argv, static_cast<std::size_t>(argc)).subspan(1)); }}};
     int failed = 0;
     for (const auto& [name, run] : tests) {
         try { run(); std::cout << "ok " << name << '\n'; }

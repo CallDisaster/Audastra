@@ -3,6 +3,8 @@
 #include "War3MapCore/IO/SharedFile.h"
 #include "War3MapCore/Services/MapTestWorkspace.h"
 #include "War3MapCore/VerifiedFile.h"
+#include "Game127File.h"
+#include "VersionedGameFile.h"
 
 #include <algorithm>
 #include <chrono>
@@ -100,6 +102,25 @@ void CopyAndPlanKeepSource() {
     const auto uncloaked = BuildMapTestLaunchPlan(hidden);
     Require(!uncloaked.Succeeded() && uncloaked.diagnostics.back().code == "MAP_TEST_CLOAK_UNSUPPORTED",
         "an unverified cloak request rejects before launch instead of silently changing desktop policy");
+    // 选了别的版本：后台测试和自带的 Lua 环境都用不了，写明选的是什么，不开游戏。
+    Write(f.game / "Game.dll", VersionedGameFile(24, 4, 6387));
+    const auto names = [](const auto& plan, std::string_view code) {
+        return !plan.Succeeded() && plan.diagnostics.back().code == code
+            && plan.diagnostics.back().message.find("1.24.4.6387") != std::string::npos && plan.diagnostics.back().message.find("1.27a") != std::string::npos;
+    };
+    auto lua = *artifact.value; lua.useOwnedLuaRuntime = true;
+    Require(names(BuildMapTestLaunchPlan(hidden), "MAP_TEST_CLOAK_UNSUPPORTED") && names(BuildMapTestLaunchPlan(lua), "MAP_TEST_OWN_LUA_GAME"),
+        "another game version is named before anything starts");
+    // 1.27a 的 Game.dll 改过几个字节也认：看的是哪一次编译的。
+    Write(f.game / "Game.dll", Game127File() + "patched");
+    hidden.runtimeBridge = f.root / "launcher.exe";
+    hidden.runtimeBootstrap = f.root / "bootstrap.dll";
+    Write(hidden.runtimeBridge); Write(hidden.runtimeBootstrap);
+    const auto cloaked = BuildMapTestLaunchPlan(hidden);
+    Require(cloaked.Succeeded() && cloaked.value->backgroundPlay && cloaked.value->cloakedWindow && !cloaked.value->hiddenDesktop
+        && std::ranges::count(cloaked.value->arguments, L"--window-cloak") == 1 && std::ranges::count(cloaked.value->arguments, L"--background-play") == 1,
+        "a patched 1.27a game runs unseen as well");
+    Write(f.game / "Game.dll");
     const auto secondArtifact = PrepareMapTest(f.Request("prepared-second")); Require(secondArtifact.Succeeded(), "prepare second independent task");
     const auto second = BuildMapTestLaunchPlan(*secondArtifact.value);
     Require(second.Succeeded() && second.value->gameMapCopy != plan.value->gameMapCopy, "separate frozen tasks have distinct short-copy directories");
@@ -125,7 +146,7 @@ void CopyAndPlanKeepSource() {
     Require(*Sha256File(plan.value->gameMapCopy).value == existingCopySha && *Sha256File(f.source).value == f.sha,
         "stale input rejection preserves prior short copy and author source");
 }
-// 作者看着的测试的显示设置：全屏去掉 -window、OpenGL 加 -opengl；无边框与限制鼠标只在 1.27a 上；看不见的测试退回默认。
+// 作者看着的测试的显示设置：全屏去掉 -window、OpenGL 加 -opengl；无边框与限制鼠标经过启动组件，不挑游戏版本；看不见的测试退回默认。
 void DisplaySettingsShapeLaunch() {
     Fixture f;
     const auto artifact = PrepareMapTest(f.Request("display"));
@@ -142,11 +163,21 @@ void DisplaySettingsShapeLaunch() {
     Require(windowedGl.Succeeded() && windowedGl.value->arguments.size() == 4 && windowedGl.value->arguments[0] == L"-window"
         && windowedGl.value->arguments[1] == L"-opengl" && windowedGl.value->arguments[2] == L"-loadfile",
         "windowed OpenGL keeps -window before -opengl");
+    shaped.runtimeBridge = f.root / "launcher.exe";
+    shaped.runtimeBootstrap = f.root / "bootstrap.dll";
+    Write(shaped.runtimeBridge); Write(shaped.runtimeBootstrap);
+    const auto has = [](const MapTestLaunchPlan& plan, const wchar_t* option, const wchar_t* value) {
+        const auto found = std::ranges::find(plan.arguments, option);
+        return found != plan.arguments.end() && found + 1 != plan.arguments.end() && found[1] == value;
+    };
     shaped.display.windowMode = MapTestWindowMode::Borderless;
-    Require(Code(BuildMapTestLaunchPlan(shaped), "MAP_TEST_WINDOW_MODE_GAME"), "borderless needs the verified 1.27a game");
+    const auto borderless = BuildMapTestLaunchPlan(shaped);
+    Require(borderless.Succeeded() && std::filesystem::equivalent(borderless.value->executable, shaped.runtimeBridge)
+        && has(*borderless.value, L"--game-window", L"borderless") && has(*borderless.value, L"--runtime-mode", L"bare"), "borderless works with any game version");
     shaped.display = {};
     shaped.display.cursorLock = true;
-    Require(Code(BuildMapTestLaunchPlan(shaped), "MAP_TEST_WINDOW_MODE_GAME"), "cursor lock needs the verified 1.27a game");
+    const auto locked = BuildMapTestLaunchPlan(shaped);
+    Require(locked.Succeeded() && has(*locked.value, L"--cursor-lock", L"enabled"), "the cursor lock works with any game version");
     shaped.hiddenDesktop = true;
     shaped.display.windowMode = MapTestWindowMode::Fullscreen;
     const auto hidden = BuildMapTestLaunchPlan(shaped);

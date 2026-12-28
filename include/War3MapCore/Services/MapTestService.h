@@ -57,9 +57,6 @@ struct MapTestRuntimeModule {
 // Owned：Audastra 自带 Lua，可热重载；地图还需要原版没有的扩展接口时改用 YDWE 引擎并提示。
 // Ydwe：始终使用本机 YDWE 的 Lua 引擎（不能热重载）。
 enum class MapTestLuaEngine { Owned, Ydwe };
-// 经典 1.27a 的 Game.dll；后台运行钩子只认这一版本。
-inline constexpr std::string_view kMapTestGame127ModuleSha256 = "e04d1716603c075eb0c8e1e21cf1093a664adc5249efab396bfa08d7b09d0c3a";
-
 // 既有 UI 设置可指向安装根、ui 或 share/mpq；仅归一这两个已知子目录，不搜索其他父目录。
 [[nodiscard]] std::filesystem::path MapTestYdweInstallRoot(const std::filesystem::path& configuredUiRoot);
 
@@ -187,7 +184,7 @@ struct MapTestLaunchPlan {
     bool match = false;
     std::size_t matchWindows = 0;
     MapTestExtras extras; // 装进游戏的那些；几台电脑打一局时各人要一样
-    // 实际采用的显示设置（看不见的测试已退回默认）。无边框与限制鼠标由启动组件在游戏进程里处理，只在 1.27a 上提供。
+    // 实际采用的显示设置（看不见的测试已退回默认）。无边框与限制鼠标由启动组件在游戏进程里处理。
     MapTestDisplay display;
     // 见 MapTestArtifact::gameEnvironment，启动时并入子进程环境。
     std::vector<std::pair<std::wstring, std::wstring>> gameEnvironment;
