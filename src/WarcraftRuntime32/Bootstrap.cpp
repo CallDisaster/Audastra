@@ -137,7 +137,8 @@ void InstallBesideOthers(HMODULE game) {
 // 窗口隐身要在游戏建窗口之前装好；装不上就结束这次测试，不让窗口露在用户桌面上。
 void InstallCloakedWindow() {
     std::string error;
-    if (!GameTest::InstallCloakedWindow(&evidence->cloakedWindows, error)) Fail("cloak-window-install", ERROR_INVALID_DATA);
+    if (!GameTest::InstallCloakedWindow(&evidence->cloakedWindows,
+        {&evidence->messageBoxes, evidence->messageBoxText, sizeof(evidence->messageBoxText)}, error)) Fail("cloak-window-install", ERROR_INVALID_DATA);
     InterlockedExchange(&evidence->cloakWindowInstalled, 1);
 }
 // 多开测试的一个窗口：少装一样都可能动到作者的设置、录像，或者停在主菜单，装不上就结束这个窗口。

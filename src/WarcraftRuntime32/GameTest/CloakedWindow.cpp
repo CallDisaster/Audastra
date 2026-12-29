@@ -6,6 +6,8 @@
 
 #include <array>
 #include <atomic>
+#include <cstring>
+#include <cwchar>
 
 namespace Audastra::Runtime32::GameTest {
 namespace {
@@ -25,6 +27,12 @@ using GetKeyboardStateFunction = BOOL(WINAPI*)(PBYTE);
 using GetMessageFunction = BOOL(WINAPI*)(LPMSG, HWND, UINT, UINT);
 using PeekMessageFunction = BOOL(WINAPI*)(LPMSG, HWND, UINT, UINT, UINT);
 using GetMessagePosFunction = DWORD(WINAPI*)();
+using MessageBoxAFunction = int(WINAPI*)(HWND, LPCSTR, LPCSTR, UINT);
+using MessageBoxWFunction = int(WINAPI*)(HWND, LPCWSTR, LPCWSTR, UINT);
+using MessageBoxExAFunction = int(WINAPI*)(HWND, LPCSTR, LPCSTR, UINT, WORD);
+using MessageBoxExWFunction = int(WINAPI*)(HWND, LPCWSTR, LPCWSTR, UINT, WORD);
+using MessageBoxIndirectAFunction = int(WINAPI*)(const MSGBOXPARAMSA*);
+using MessageBoxIndirectWFunction = int(WINAPI*)(const MSGBOXPARAMSW*);
 
 CreateWindowExAFunction originalCreateA = CreateWindowExA;
 CreateWindowExWFunction originalCreateW = CreateWindowExW;
@@ -44,6 +52,12 @@ GetKeyboardStateFunction originalKeyboard = GetKeyboardState;
 GetMessageFunction originalGetMessageA = GetMessageA, originalGetMessageW = GetMessageW;
 PeekMessageFunction originalPeekMessageA = PeekMessageA, originalPeekMessageW = PeekMessageW;
 GetMessagePosFunction originalMessagePos = GetMessagePos;
+MessageBoxAFunction originalMessageBoxA = MessageBoxA;
+MessageBoxWFunction originalMessageBoxW = MessageBoxW;
+MessageBoxExAFunction originalMessageBoxExA = MessageBoxExA;
+MessageBoxExWFunction originalMessageBoxExW = MessageBoxExW;
+MessageBoxIndirectAFunction originalMessageBoxIndirectA = MessageBoxIndirectA;
+MessageBoxIndirectWFunction originalMessageBoxIndirectW = MessageBoxIndirectW;
 
 volatile LONG* counter = nullptr;
 std::atomic<bool> installed{false};
@@ -210,11 +224,58 @@ DWORD WINAPI VirtualMessagePos() {
     return ReadCursor(&point) ? MAKELONG(static_cast<SHORT>(point.x), static_cast<SHORT>(point.y)) : 0;
 }
 
+// 游戏出错时也从这里走，进程里什么都可能坏了：记文字只用栈上的缓冲，不分配内存。
+QuietMessages quiet{};
+constexpr int kMessageCharacters = 600;
+using MessageText = std::array<wchar_t, kMessageCharacters + 1>;
+
+void Remember(LPCWSTR caption, LPCWSTR text) {
+    static SRWLOCK lock = SRWLOCK_INIT;
+    AcquireSRWLockExclusive(&lock);
+    if (quiet.count) InterlockedIncrement(quiet.count);
+    MessageText words{};
+    // 文字也可以是资源编号，那时没有地址可读。
+    _snwprintf_s(words.data(), words.size(), _TRUNCATE, L"%ls: %ls", !caption || IS_INTRESOURCE(caption) ? L"" : caption, !text || IS_INTRESOURCE(text) ? L"" : text);
+    std::array<char, kMessageCharacters * 3 + 1> line{};
+    const auto bytes = static_cast<std::size_t>(WideCharToMultiByte(CP_UTF8, 0, words.data(), -1, line.data(), static_cast<int>(line.size()), nullptr, nullptr));
+    if (const auto used = quiet.text ? strnlen(quiet.text, quiet.capacity) : 0; bytes && quiet.text && used + 1 + bytes <= quiet.capacity) {
+        // 先放好新的一条再接上去，读的一方任何时候看到的都是完整的几条。
+        std::memcpy(quiet.text + (used ? used + 1 : 0), line.data(), bytes);
+        if (used) quiet.text[used] = '\n';
+    }
+    ReleaseSRWLockExclusive(&lock);
+}
+
+MessageText Widen(LPCSTR text) {
+    MessageText wide{};
+    if (text && !IS_INTRESOURCE(text))
+        MultiByteToWideChar(CP_ACP, 0, text, static_cast<int>(strnlen(text, kMessageCharacters)), wide.data(), kMessageCharacters);
+    return wide;
+}
+
+// 只能确定的就确定，别的一律当作取消，不替作者答应什么。
+int Answer(UINT type) {
+    switch (type & MB_TYPEMASK) {
+    case MB_OK: return IDOK;
+    case MB_ABORTRETRYIGNORE: return IDABORT;
+    case MB_YESNO: return IDNO;
+    default: return IDCANCEL;
+    }
+}
+
+int WINAPI QuietBoxW(HWND, LPCWSTR text, LPCWSTR caption, UINT type) { Remember(caption, text); return Answer(type); }
+int WINAPI QuietBoxA(HWND, LPCSTR text, LPCSTR caption, UINT type) { Remember(Widen(caption).data(), Widen(text).data()); return Answer(type); }
+int WINAPI QuietBoxExW(HWND window, LPCWSTR text, LPCWSTR caption, UINT type, WORD) { return QuietBoxW(window, text, caption, type); }
+int WINAPI QuietBoxExA(HWND window, LPCSTR text, LPCSTR caption, UINT type, WORD) { return QuietBoxA(window, text, caption, type); }
+int WINAPI QuietBoxIndirectW(const MSGBOXPARAMSW* box) { return box ? QuietBoxW(box->hwndOwner, box->lpszText, box->lpszCaption, box->dwStyle) : 0; }
+int WINAPI QuietBoxIndirectA(const MSGBOXPARAMSA* box) { return box ? QuietBoxA(box->hwndOwner, box->lpszText, box->lpszCaption, box->dwStyle) : 0; }
+
 } // namespace
 
-bool InstallCloakedWindow(volatile LONG* cloaked, std::string& error) {
+bool InstallCloakedWindow(volatile LONG* cloaked, const QuietMessages& messages, std::string& error) {
     if (installed.load()) { error = "窗口隐身钩子已经安装。"; return false; }
     counter = cloaked;
+    quiet = messages;
     LONG code = DetourTransactionBegin();
     if (code == NO_ERROR) {
         code = DetourUpdateThread(GetCurrentThread());
@@ -241,6 +302,12 @@ bool InstallCloakedWindow(volatile LONG* cloaked, std::string& error) {
         attach(originalPeekMessageA, PeekVirtualA);
         attach(originalPeekMessageW, PeekVirtualW);
         attach(originalMessagePos, VirtualMessagePos);
+        attach(originalMessageBoxA, QuietBoxA);
+        attach(originalMessageBoxW, QuietBoxW);
+        attach(originalMessageBoxExA, QuietBoxExA);
+        attach(originalMessageBoxExW, QuietBoxExW);
+        attach(originalMessageBoxIndirectA, QuietBoxIndirectA);
+        attach(originalMessageBoxIndirectW, QuietBoxIndirectW);
         if (code == NO_ERROR) code = DetourTransactionCommit();
         else DetourTransactionAbort();
     }

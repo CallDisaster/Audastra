@@ -135,6 +135,13 @@ int wmain(int argc, wchar_t** argv) {
         POINT center{(client.left + client.right) / 2, (client.top + client.bottom) / 2}; ClientToScreen(window, &center);
         const bool isolated = GetCursorPos(&cursor) && cursor.x == center.x && cursor.y == center.y && GetAsyncKeyState(VK_SPACE) == 0;
         if (reallyForeground || !isolated) { DestroyWindow(window); return 73; }
+        // 提示框不显示、不等人按：只有“确定”的当作按了确定，别的当作取消。
+        MSGBOXPARAMSW question{}; question.cbSize = sizeof(question); question.dwStyle = MB_YESNO;
+        question.lpszCaption = L"Question"; question.lpszText = L"Go on?";
+        if (MessageBoxW(nullptr, L"\u51fa\u9519\u4e86\nsecond line", L"Fixture", MB_OK | MB_ICONERROR) != IDOK
+            || MessageBoxA(window, "plain", "Again", MB_RETRYCANCEL) != IDCANCEL || MessageBoxIndirectW(&question) != IDNO) {
+            DestroyWindow(window); return 77;
+        }
         DestroyWindow(window);
         if (!ok) return 72;
     }

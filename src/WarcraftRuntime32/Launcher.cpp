@@ -472,6 +472,9 @@ struct RunReceipt {
         json += ",\"windowCloak\":" + std::string(flag(evidence && evidence->cloakWindow));
         json += ",\"windowCloakInstalled\":" + std::string(flag(evidence && evidence->cloakWindowInstalled));
         json += ",\"cloakedWindows\":" + std::to_string(evidence ? evidence->cloakedWindows : 0);
+        json += ",\"messageBoxes\":" + std::to_string(evidence ? evidence->messageBoxes : 0);
+        if (evidence && evidence->messageBoxes)
+            json += ",\"messageBoxText\":" + Json({evidence->messageBoxText, strnlen(evidence->messageBoxText, sizeof(evidence->messageBoxText))});
         json += ",\"gameNoSound\":" + std::string(flag(evidence && evidence->muteSound));
         json += ",\"gameNoSoundInstalled\":" + std::string(flag(evidence && evidence->muteSoundInstalled));
         const auto windowMode = !evidence ? 0 : evidence->gameWindowMode;

@@ -9,7 +9,7 @@
 
 namespace Audastra::Runtime32 {
 inline constexpr std::uint32_t kMagic = 0x41555254;
-inline constexpr std::uint32_t kVersion = 16;
+inline constexpr std::uint32_t kVersion = 17;
 inline constexpr DWORD kRuntimeFailure = 0xA001;
 inline constexpr std::size_t kPathCapacity = 4096;
 inline constexpr std::size_t kLuaProbePayloadCapacity = 512 * 1024;
@@ -106,6 +106,9 @@ struct SharedEvidence {
     LONG cloakWindow = 0;
     LONG cloakWindowInstalled = 0;
     LONG cloakedWindows = 0;
+    // 隐身的测试里游戏弹出的提示框：没有显示，当场替它按了；次数和文字见 GameTest::QuietMessages。
+    LONG messageBoxes = 0;
+    char messageBoxText[2048]{};
     // 测试静音：1.27a 不认 -nosound，改由 bootstrap 让 Miles 打不开声卡。
     LONG muteSound = 0;
     LONG muteSoundInstalled = 0;

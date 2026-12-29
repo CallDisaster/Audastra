@@ -518,21 +518,26 @@ int wmain(int argc, wchar_t** argv) {
                 "the text says what the code means");
         }
         // 经过启动器也一样：游戏被别的程序结束，启动器照着它的代码退出，回执停在“正在运行”。启动器自己出错仍是错误。
-        for (const auto& [name, code, stage, level] : {
-                 std::tuple{"bridged-killed", L"-1", L"runtime-initialized-game-running", DiagnosticSeverity::Warning},
-                 std::tuple{"bridged-failed", L"-1", L"runtime-initialization-unconfirmed", DiagnosticSeverity::Error},
-                 std::tuple{"bridged-other", L"7", L"runtime-initialized-game-running", DiagnosticSeverity::Error}}) {
+        // 看不见的测试里游戏弹过提示：写出它说了什么；照常退出的只算提醒，用代码 1 退出的是它自己报错，不是被中途结束。
+        for (const auto& [name, code, stage, level, said] : {
+                 std::tuple{"bridged-killed", L"-1", L"runtime-initialized-game-running", DiagnosticSeverity::Warning, ""},
+                 std::tuple{"bridged-failed", L"-1", L"runtime-initialization-unconfirmed", DiagnosticSeverity::Error, ""},
+                 std::tuple{"bridged-other", L"7", L"runtime-initialized-game-running", DiagnosticSeverity::Error, ""},
+                 std::tuple{"bridged-told", L"1", L"runtime-initialized-game-running", DiagnosticSeverity::Error, "Fixture: not enough memory"},
+                 std::tuple{"bridged-warned", L"0", L"runtime-initialized-game-running", DiagnosticSeverity::Warning, "Fixture: a file is missing"}}) {
             auto bridged = evidencePlan;
             bridged.executable = helper; bridged.executableSha256 = Hash(helper);
             bridged.gameMapCopy = task(name);
             bridged.runtimeReceipt = temp.root / "receipts" / (std::string(name) + ".json");
             bridged.arguments = {L"--bridge", game.wstring(), code, stage, bridged.runtimeReceipt.wstring()};
+            if (*said) bridged.arguments.push_back(std::filesystem::path(said).wstring());
             auto bridgedRun = Script::detail::LaunchVerifiedMapTestPlan(bridged); Success(bridgedRun, "a launcher which passes on the game's exit code");
             WaitTerminal(bridgedRun.value->lease);
             const auto bridgedCleanup = bridgedRun.value->lease->Cleanup();
             Require(Code(bridgedCleanup, "MAP_TEST_PROCESS_EXIT") && bridgedCleanup.diagnostics.back().severity == level
                 && (bridgedCleanup.diagnostics.back().message.find("中途结束") != std::string::npos) == (std::wstring_view(code) == L"-1")
-                && (bridgedCleanup.diagnostics.back().message.find("runtime-") != std::string::npos) == (level == DiagnosticSeverity::Error),
+                && (bridgedCleanup.diagnostics.back().message.find("runtime-") != std::string::npos) == (level == DiagnosticSeverity::Error)
+                && bridgedCleanup.diagnostics.back().message.find(said) != std::string::npos,
                 ("a game ended from outside through the launcher: " + bridgedCleanup.diagnostics.back().message).c_str());
         }
         // 宿主给的环境变量到达游戏进程，同名的继承值以宿主为准；编辑器自己的环境不变。

@@ -496,9 +496,10 @@ void BareCase(const std::filesystem::path& base, const std::filesystem::path& la
             "background play and running beside other games stay off unless requested");
         if (hook == BareHook::WindowCloak)
             Require(text.find("\"windowCloak\":true") != std::string::npos && text.find("\"windowCloakInstalled\":true") != std::string::npos
-                && text.find("\"cloakedWindows\":1") != std::string::npos, "the game's top-level window was cloaked before it showed");
+                && text.find("\"cloakedWindows\":1,\"messageBoxes\":3,\"messageBoxText\":\"Fixture: \xe5\x87\xba\xe9\x94\x99\xe4\xba\x86\\u000asecond line\\u000aAgain: plain\\u000aQuestion: Go on?\"") != std::string::npos,
+                "the game's top-level window was cloaked before it showed; its message boxes were answered and written down");
         else
-            Require(text.find("\"windowCloak\":false") != std::string::npos && text.find("\"cloakedWindows\":0") != std::string::npos,
+            Require(text.find("\"windowCloak\":false") != std::string::npos && text.find("\"cloakedWindows\":0,\"messageBoxes\":0") != std::string::npos,
                 "window cloak stays off unless requested");
     } else {
         const bool beside = hook == BareHook::BesideOthers;
