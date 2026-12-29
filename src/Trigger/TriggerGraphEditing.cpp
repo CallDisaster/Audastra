@@ -459,7 +459,7 @@ struct Editor {
                 const auto identity = NewId(); if (!identity.Succeeded()) return {identity.diagnostics}; row->id = *identity.value;
                 row->enabled = value.enabled ? 1 : 0; row->initiallyClosed = value.initiallyOn ? 0 : 1;
                 row->runOnInit = value.runOnInit ? 1 : 0; row->type = value.comment ? 1 : 0;
-                if (auto status = TriggerDocumentEditor::SetTriggerComment(doc, row->id, Text::WithLineBreaks(value.description, kEditorLineBreak));
+                if (auto status = TriggerDocumentEditor::SetTriggerComment(doc, row->id, Text::WithLineBreaks(value.description, Text::kEditorLineBreak));
                     !status.Succeeded()) return status;
                 if (auto status = Bind(op.clientKey, GraphRecordKind::Trigger, row->id, true); !status.Succeeded()) return status;
                 return Position(GraphRecordKind::Trigger, row->id, op.parent, *before.value);
@@ -501,7 +501,7 @@ struct Editor {
     Status Apply(const GraphSet& op) {
         const auto id = Resolve(op.target); if (!id.Succeeded()) return {id.diagnostics};
         const auto current = Field(op.target.kind, *id.value, op.field); if (!current.Succeeded()) return {current.diagnostics};
-        // 注释存的是 kEditorLineBreak，调用方常按 \n 报前值；换行写成哪一种不算变化。
+        // 注释存的是 Text::kEditorLineBreak，调用方常按 \n 报前值；换行写成哪一种不算变化。
         const auto said = [&](const GraphFieldValue& value) {
             const auto* text = op.field == GraphField::Description ? std::get_if<std::string>(&value) : nullptr;
             return text ? GraphFieldValue(Text::WithLineBreaks(*text, "\n")) : value;
@@ -514,7 +514,7 @@ struct Editor {
             switch (op.field) {
             case GraphField::Comment: row->type = std::get<bool>(op.value) ? 1 : 0; return Status::Ok();
             case GraphField::Description:
-                return TriggerDocumentEditor::SetTriggerComment(doc, row->id, Text::WithLineBreaks(std::get<std::string>(op.value), kEditorLineBreak));
+                return TriggerDocumentEditor::SetTriggerComment(doc, row->id, Text::WithLineBreaks(std::get<std::string>(op.value), Text::kEditorLineBreak));
             case GraphField::Enabled:
                 if (std::get<bool>(op.value)) for (const auto root : row->ecas) TouchEcaTree(root);
                 return TriggerDocumentEditor::SetTriggerEnabled(doc, row->id, std::get<bool>(op.value));
@@ -1182,10 +1182,10 @@ struct Editor {
         return id ? TriggerDocumentEditor::SetCustomText(doc, id, std::move(*patched.value))
             : TriggerDocumentEditor::SetGlobalCustomCode(doc, std::move(*patched.value));
     }
-    // 与代码编辑器相同：新写的行用原文的第一种换行，原文没有换行时用 kEditorLineBreak。
+    // 与代码编辑器相同：新写的行用原文的第一种换行，原文没有换行时用 Text::kEditorLineBreak。
     static std::string FirstNewline(const std::string& code) {
         const auto lines = Text::LineSpans(code);
-        return lines.empty() || lines.front().next == lines.front().end ? std::string(kEditorLineBreak)
+        return lines.empty() || lines.front().next == lines.front().end ? std::string(Text::kEditorLineBreak)
             : code.substr(lines.front().end, lines.front().next - lines.front().end);
     }
     Status Apply(const GraphReplaceTriggerCode& op) {

@@ -16,6 +16,7 @@
 #include <QCheckBox>
 #include <QPushButton>
 #include <QTabWidget>
+#include <QPlainTextEdit>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
@@ -68,6 +69,7 @@ private slots:
     void ModalCommandsCommitCurrentContext_data();
     void ModalCommandsCommitCurrentContext();
     void ForeignRevisionKeepsLocalDraft();
+    void DescriptionUsesTheEditorsLineBreaks();
     void ImportPropertiesUseCampaignFolder();
 };
 
@@ -330,6 +332,19 @@ void CampaignModuleTests::ForeignRevisionKeepsLocalDraft() {
     QVERIFY(session->Apply(session->Revision(), edit).Succeeded());
     QVERIFY(!module.FlushDraft()); QVERIFY(module.HasDraft()); QCOMPARE(name->text(), QStringLiteral("Kept draft"));
     QCOMPARE(session->Info().name, std::string{});
+}
+void CampaignModuleTests::DescriptionUsesTheEditorsLineBreaks() {
+    QtProject::EditorProject project; Modules::CampaignModule module(project); auto* page = module.Widget();
+    auto session = Services::CampaignSession::Create();
+    Services::CampaignCommand older; older.operation = Services::CampaignOperation::SetInfo; older.info = session->Info(); older.info.description = "old\nbreak";
+    QVERIFY(session->Apply(session->Revision(), older).Succeeded()); module.SetSession(session);
+    // 改名字时，没动过的描述照原样。
+    auto* name = page->findChild<QLineEdit*>("campaignSettingText0"); name->setText("Renamed");
+    QVERIFY(QMetaObject::invokeMethod(name, "textEdited", Q_ARG(QString, name->text())));
+    QVERIFY(module.FlushDraft()); QCOMPARE(session->Info().name, std::string("Renamed")); QCOMPARE(session->Info().description, std::string("old\nbreak"));
+    auto* description = page->findChild<QPlainTextEdit*>("campaignDescription"); QVERIFY(description);
+    description->setPlainText("first\n\nthird");
+    QVERIFY(module.FlushDraft()); QCOMPARE(session->Info().description, std::string("first\r\n\r\nthird"));
 }
 void CampaignModuleTests::ImportPropertiesUseCampaignFolder() {
     QtProject::AssetEntry entry; entry.path = "Textures\\sample.bin"; entry.originalPath = entry.path; entry.size = 4;

@@ -16,6 +16,7 @@
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/MapData/MapFields.h"
 #include "War3MapCore/MapDocument.h"
+#include "War3MapCore/Text/TextUtil.h"
 
 #include <QCheckBox>
 #include <QByteArray>
@@ -859,6 +860,7 @@ bool MapSettingsModule::ReadDraft(MapData::MapSettings& candidate, QString& erro
             error = tr("字段文本无法用原文件编码无损写回，或包含空字节");
             return false;
         }
+        bytes = War3Map::Text::WithLineBreaks(bytes, War3Map::Text::kEditorLineBreak);
         // 旧本地编码沿用原有无损写回路径；UTF-8 地图名与 Agent 使用同一字段约束。
         if (field.target == &draft_->mapName && field.encoding == Encoding::Utf8) {
             MapData::MapFieldValue value;

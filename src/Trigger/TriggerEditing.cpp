@@ -916,7 +916,7 @@ Status TriggerDocumentEditor::ConvertToCustomText(TriggerDocument& document, Sta
     const auto* trigger = FindTrigger(document, triggerId);
     if (!trigger || trigger->customTextFlag != 0 || trigger->type != 0)
         return Status::Failure("Trigger.Edit", "TRIGGER_GUI_SLOT_REQUIRED", "显式转换只接受普通 GUI 触发器。");
-    auto edited = EditedText(trigger->customText, Text::WithLineBreaks(text, kEditorLineBreak));
+    auto edited = EditedText(trigger->customText, Text::WithLineBreaks(text, Text::kEditorLineBreak));
     if (!edited.Succeeded()) return {edited.diagnostics};
     // 复用一次完整闭包压实，保留同一 TriggerRecord、ID、名称、属性和 WCT 槽位置。
     auto removal = RemoveTrigger(document, triggerId);

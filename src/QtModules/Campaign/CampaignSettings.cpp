@@ -1,4 +1,5 @@
 #include "CampaignModule.h"
+#include "War3MapCore/Text/TextUtil.h"
 
 #include <QCheckBox>
 #include <QFormLayout>
@@ -67,7 +68,9 @@ bool CampaignModule::CommitSettings() {
     auto& info = command.info;
     info.name = texts_[0]->text().toUtf8().toStdString(); info.difficulty = texts_[1]->text().toUtf8().toStdString(); info.author = texts_[2]->text().toUtf8().toStdString();
     info.backgroundPath = texts_[3]->text().toUtf8().toStdString(); info.minimapPath = texts_[4]->text().toUtf8().toStdString(); info.ambientSoundPath = texts_[5]->text().toUtf8().toStdString();
-    info.description = description_->toPlainText().toUtf8().toStdString();
+    // 没动过的描述照原样；改过的用原版编辑器的换行。
+    if (const auto text = description_->toPlainText().toUtf8().toStdString(); text != War3Map::Text::WithLineBreaks(info.description, "\n"))
+        info.description = War3Map::Text::WithLineBreaks(text, War3Map::Text::kEditorLineBreak);
     info.background = numbers_[0]->value(); info.ambientSound = numbers_[1]->value(); info.fogStyle = numbers_[2]->value(); info.cursor = numbers_[3]->value(); info.editorVersion = numbers_[4]->value();
     const auto raw = texts_[6]->text().toLatin1();
     if (raw.size() != 8 || std::any_of(raw.begin(), raw.end(), [](char c) { return !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')); })) { Notice(tr("雾颜色需要 8 个十六进制字符。")); return false; }

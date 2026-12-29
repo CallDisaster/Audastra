@@ -178,6 +178,7 @@ private slots:
     void NarrowLayoutKeepsDraftNavigationAndActions();
     void NewFormatIsVisibleButCannotEnterClassicSavePath();
     void ReferencedTextPreservesWireAndRefreshesTheCurrentSharedBody();
+    void TextWithSeveralLinesUsesTheEditorsLineBreaks();
     void ReferencedTextAndPlayerStartShareOneUndoCommand();
     void ReferencedTextRejectsConflictsUnsafeAndChangedSources();
     void NavigationRestoresSectionAndPreservesUnappliedDraft();
@@ -906,6 +907,25 @@ void MapSettingsModuleTests::ReferencedTextPreservesWireAndRefreshesTheCurrentSh
     QCOMPARE(page->findChild<QPlainTextEdit*>("mapSettings_description")->toPlainText(), QStringLiteral("原作者与描述"));
     module.UndoStack()->redo(); QVERIFY(project.MapEdits()->Snapshot().Member(MapDataKind::Strings).sources.front().data == bytes);
     QCOMPARE(page->findChild<QPlainTextEdit*>("mapSettings_description")->toPlainText(), QStringLiteral("共享新正文"));
+}
+
+// 输入框里的换行是 \n，写进地图的是原版编辑器认得的 \r\n；没动过的照原字节。
+void MapSettingsModuleTests::TextWithSeveralLinesUsesTheEditorsLineBreaks() {
+    const auto members = ReferencedSettingsMembers(); QVERIFY(!members.empty());
+    QtProject::EditorProject project; OpenMembers(project, members);
+    Modules::MapSettingsModule module(project); auto* page = module.Widget();
+    auto* description = page->findChild<QPlainTextEdit*>("mapSettings_description");
+    QVERIFY(description);
+    const auto stored = [&] { const auto now = project.MapEdits()->Snapshot(); return *now.ResolveString(now.Settings()->description).value; };
+    description->setPlainText(QStringLiteral("第一行\n\n第三行"));
+    QVERIFY(module.ApplyDraft());
+    QCOMPARE(stored(), std::string("第一行\r\n\r\n第三行"));
+    // 只改作者：描述一个字节都不动。
+    auto* recommended = page->findChild<QLineEdit*>("mapSettings_recommendedPlayers");
+    recommended->setText(QStringLiteral("5"));
+    QVERIFY(module.ApplyDraft());
+    QCOMPARE(stored(), std::string("第一行\r\n\r\n第三行"));
+    QCOMPARE(project.MapEdits()->Revision(), std::uint64_t{2});
 }
 
 void MapSettingsModuleTests::ReferencedTextAndPlayerStartShareOneUndoCommand() {

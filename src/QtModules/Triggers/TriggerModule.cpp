@@ -602,7 +602,7 @@ void TriggerModule::CommitProperties() {
     after.initiallyClosed = desiredOpen ? 0 : 1;
     after.runOnInit = desiredRun ? 1 : 0;
     after.comment = comment == propertyCommentBaseline_ ? before.comment
-        : Text::WithLineBreaks(comment.toStdString(), Trigger::kEditorLineBreak);
+        : Text::WithLineBreaks(comment.toStdString(), Text::kEditorLineBreak);
     if (before.enabled == after.enabled && before.initiallyClosed == after.initiallyClosed &&
         before.runOnInit == after.runOnInit && before.comment == after.comment) {
         return; // 无变化，不入栈

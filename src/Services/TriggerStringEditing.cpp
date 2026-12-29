@@ -1,6 +1,7 @@
 #include "War3MapCore/Services/TriggerStringEditing.h"
 
 #include "War3MapCore/MapData/MapFields.h"
+#include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/Trigger/TriggerEditing.h"
 
 #include <algorithm>
@@ -113,6 +114,7 @@ TriggerStringUsage CountTriggerStringUsage(const NameResolutionContext& context,
 
 Result<TriggerStringEditPlan> PrepareTriggerStringEdit(const NameResolutionContext& context,
     StableId argumentId, std::string_view newTextUtf8, TriggerStringEditScope scope) {
+    const auto newText = Text::WithLineBreaks(newTextUtf8, Text::kEditorLineBreak);
     if (!context.triggers || !argumentId) return Fail<TriggerStringEditPlan>("STRING_ARGUMENT_MISSING", "触发器参数身份无效");
     const auto* argument = UniqueArgument(*context.triggers, argumentId);
     if (!argument || argument->type != 3 || argument->insertCall || argument->callEca || argument->insertIndex || argument->indexArgument)
@@ -121,12 +123,12 @@ Result<TriggerStringEditPlan> PrepareTriggerStringEdit(const NameResolutionConte
     if (!reference.starts_with("TRIGSTR_")) return Fail<TriggerStringEditPlan>("STRING_REFERENCE_REQUIRED", "原参数不是地图字符串表引用");
     const auto resolution = ResolveName(context, argument->value.text, "string");
     if (resolution.state != NameResolutionState::Resolved) return Fail<TriggerStringEditPlan>("STRING_REFERENCE_UNRESOLVED", resolution.reason);
-    if (newTextUtf8.size() > 4096) return Fail<TriggerStringEditPlan>("STRING_TEXT_BUDGET", "单条文字最多 4096 UTF-8 字节");
-    if (!MapData::GameReadsWholeString(newTextUtf8))
+    if (newText.size() > 4096) return Fail<TriggerStringEditPlan>("STRING_TEXT_BUDGET", "单条文字最多 4096 UTF-8 字节");
+    if (!MapData::GameReadsWholeString(newText))
         return Fail<TriggerStringEditPlan>("STRING_TEXT_BRACE", std::string(MapData::kStringBraceMessage));
     MapData::MapFieldValue text;
     text.type = MapData::MapFieldType::Bytes;
-    text.bytes = newTextUtf8;
+    text.bytes = newText;
     const auto valid = MapData::ValidateMapFieldValue(MapDataKind::Strings, "value", text);
     if (!valid.Succeeded()) { Result<TriggerStringEditPlan> result; result.diagnostics = valid.diagnostics; return result; }
     const auto* strings = Strings(context);
@@ -149,7 +151,7 @@ Result<TriggerStringEditPlan> PrepareTriggerStringEdit(const NameResolutionConte
     if (original == plan.stringsAfter_.entries.end())
         return Fail<TriggerStringEditPlan>("STRING_REFERENCE_UNRESOLVED", "原字符串条目不可读取");
     auto body = Trigger::DecodeSourceText(std::as_bytes(std::span(original->value.data(), original->value.size())));
-    if (body.text == newTextUtf8) return Fail<TriggerStringEditPlan>("STRING_NO_CHANGE", "文字没有变化");
+    if (body.text == newText) return Fail<TriggerStringEditPlan>("STRING_NO_CHANGE", "文字没有变化");
     // ASCII 正文没有编码辨识度；采用同一原表中首个有非 ASCII 字节正文的编码。
     // 逐条处理避免把混合来源整个转码，也不为一次编辑复制整张 WTS。
     const auto nonAscii = [](std::string_view bytes) {
@@ -161,7 +163,7 @@ Result<TriggerStringEditPlan> PrepareTriggerStringEdit(const NameResolutionConte
             break;
         }
     }
-    body.text = newTextUtf8;
+    body.text = newText;
     const auto encodedBody = body.ToBytes();
     if (!encodedBody.Succeeded()) { Result<TriggerStringEditPlan> result; result.diagnostics = encodedBody.diagnostics; return result; }
     const std::string newSourceText = encodedBody.value->empty() ? std::string{} :

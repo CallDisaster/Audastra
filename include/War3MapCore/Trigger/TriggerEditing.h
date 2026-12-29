@@ -12,9 +12,6 @@
 
 namespace War3Map::Trigger {
 
-// 新写的代码和触发器注释用这种换行，和原版编辑器一样；它的文字框不认单独的 \n，会把整段挤在一行。
-inline constexpr std::string_view kEditorLineBreak = "\r\n";
-
 enum class EcaAppendPlacement : std::uint8_t {
     TriggerRoot,
     ArgumentCall,
@@ -149,7 +146,7 @@ public:
     // 自定义文本使用原槽编码，不能表示/含 NUL 时拒绝。普通修改不隐式删除 GUI 树。
     [[nodiscard]] static Status SetCustomText(TriggerDocument& document, StableId triggerId, std::string text);
     [[nodiscard]] static Status SetGlobalCustomCode(TriggerDocument& document, std::string text);
-    // 显式转换才移除 GUI 闭包；调用方必须先核对完整原树，整个操作进入同一编辑事务。正文按 kEditorLineBreak 换行。
+    // 显式转换才移除 GUI 闭包；调用方必须先核对完整原树，整个操作进入同一编辑事务。正文按 Text::kEditorLineBreak 换行。
     [[nodiscard]] static Status ConvertToCustomText(TriggerDocument& document, StableId triggerId, std::string text);
     // 有没有启用着的“地图初始化”事件；写成代码以后没有这个事件，要改记在 runOnInit 上。
     [[nodiscard]] static bool HasMapInitEvent(const TriggerDocument& document, const TriggerRecord& trigger);

@@ -447,7 +447,7 @@ void MapTextFieldsPreserveWireAndOriginalUndo() {
         "真实W3I wire引用从WTS解析，不替代精确原值");
     MapDataEditSession session(original);
     const auto plan = Plan(original, original, {Edit(original, MapDataKind::Strings, 0, "value", "共享文字\nsecond line")});
-    auto expectedWire = wire; expectedWire.replace(expectedWire.find("Resolved Region"), std::string("Resolved Region").size(), "共享文字\nsecond line");
+    auto expectedWire = wire; expectedWire.replace(expectedWire.find("Resolved Region"), std::string("Resolved Region").size(), "共享文字\r\nsecond line");
     const std::vector<std::byte> expected(reinterpret_cast<const std::byte*>(expectedWire.data()), reinterpret_cast<const std::byte*>(expectedWire.data() + expectedWire.size()));
     Require(plan.After().Member(MapDataKind::Strings).sources.front().data == expected
         && plan.After().Member(MapDataKind::Settings).sources.front().data == members.front().data,
@@ -460,7 +460,7 @@ void MapTextFieldsPreserveWireAndOriginalUndo() {
     Require(session.ApplyPreparedFields(plan).Succeeded(), "WTS密封候选向原会话提交");
     const auto receipt = session.LastEdit();
     auto current = View(original, session);
-    Require(current.ResolveString(current.Settings()->description).value == std::optional<std::string>("共享文字\nsecond line"),
+    Require(current.ResolveString(current.Settings()->description).value == std::optional<std::string>("共享文字\r\nsecond line"),
         "共享ID的既有真实引用解析为新正文");
     auto frozen = FreezeOriginalMapDataFields(original, current);
     Require(frozen.Succeeded() && frozen.value->Operations().size() == 1 && frozen.value->Members().size() == 1,
@@ -479,6 +479,50 @@ void MapTextFieldsPreserveWireAndOriginalUndo() {
         "原Redo回执恢复相同WTS正文候选");
 }
 
+// 新写的正文用原版编辑器认得的换行；早先存成 \n 的照原字节读、照原字节重放，只有再改那一条时才换过来。
+void MapTextFieldsUseTheEditorsLineBreaks() {
+    const auto with = [](const std::string& wire) {
+        auto members = Members();
+        members.back().data.assign(reinterpret_cast<const std::byte*>(wire.data()), reinterpret_cast<const std::byte*>(wire.data() + wire.size()));
+        return MapDocument::FromMembers(members);
+    };
+    const auto text = [](const MapDocument& document, std::size_t row) { return document.Strings()->entries[row].value; };
+    const auto fresh = with("STRING 42\r\n{\r\nfirst\r\nsecond\r\n}\r\nSTRING 7\r\n{\r\nold\nbreak\r\n}\r\n");
+    // 直接改字符串：前值按 \n 报也算对。
+    auto edit = Edit(fresh, MapDataKind::Strings, 0, "value", "first\nthird\n\nlast");
+    edit.expected.bytes = "first\nsecond";
+    const auto plan = Plan(fresh, fresh, {edit});
+    Require(text(plan.After(), 0) == "first\r\nthird\r\n\r\nlast" && text(plan.After(), 1) == "old\nbreak",
+        "a written string uses the editor's line breaks and leaves the others alone");
+    edit.expected.bytes = "first second";
+    Require(HasCode(PrepareMapDataFields(fresh, fresh, Sha(fresh, MapDataKind::Strings), std::span(&edit, 1)), "MAP_FIELD_VALUE_STALE"), "another text is still stale");
+    edit = Edit(fresh, MapDataKind::Strings, 0, "value", "first\nsecond");
+    Require(HasCode(PrepareMapDataFields(fresh, fresh, Sha(fresh, MapDataKind::Strings), std::span(&edit, 1)), "MAP_FIELD_NO_CHANGE"), "the kind of line break is no change");
+    // 早先存成 \n 的，原样写一遍就换过来。
+    Require(text(Plan(fresh, fresh, {Edit(fresh, MapDataKind::Strings, 1, "value", "old\nbreak")}).After(), 1) == "old\r\nbreak", "an old line feed is repaired when the text is written again");
+    // 地图描述也一样：写着引用的改正文，直接写在 w3i 里的改那一段。
+    const auto description = Plan(fresh, fresh, {Edit(fresh, MapDataKind::Settings, 0, "description", "一\n二")});
+    Require(text(description.After(), 0) == "一\r\n二" && description.After().Settings()->description == fresh.Settings()->description,
+        "a referenced map description uses the editor's line breaks");
+    auto members = Members();
+    auto inlined = MapSettings::Parse(members.front().data);
+    Require(inlined.Succeeded(), "settings fixture");
+    inlined.value->description = "一\r\n二";
+    members.front().data = *inlined.value->Serialize().value;
+    const auto literal = MapDocument::FromMembers(members);
+    edit = Edit(literal, MapDataKind::Settings, 0, "description", "一\n二\n三");
+    edit.expected.bytes = "一\n二";
+    Require(Plan(literal, literal, {edit}).After().Settings()->description == "一\r\n二\r\n三", "a description kept in the settings file uses them too");
+    // 旧工程里已经写成 \n 的改动照原字节重放，不会对不上。
+    auto older = *fresh.Strings();
+    older.entries[0].value = "一\n二";
+    MapDataEditSession replayed(fresh);
+    Require(replayed.EditStrings(older).Succeeded(), "an older project's edit");
+    const auto frozen = FreezeOriginalMapDataFields(fresh, View(fresh, replayed));
+    Require(frozen.Succeeded() && frozen.value->Operations().size() == 1 && frozen.value->Operations().front().edit.value.bytes == "一\n二",
+        "edits that already exist replay byte for byte");
+}
+
 void MapLiteralTextFieldsPreserveWireAndOriginalUndo() {
     auto members = Members();
     auto settings = MapSettings::Parse(members.front().data);
@@ -493,7 +537,7 @@ void MapLiteralTextFieldsPreserveWireAndOriginalUndo() {
     MapDataEditSession session(original);
     const auto shared = Plan(original, original, {Edit(original, MapDataKind::Strings, 0, "value", "共享文字\nsecond line")});
     Require(session.ApplyPreparedFields(shared).Succeeded(), "literal 回归仍保留先前的独立 WTS 命令");
-    auto expectedWire = wire; expectedWire.replace(expectedWire.find("Resolved Region"), std::string("Resolved Region").size(), "共享文字\nsecond line");
+    auto expectedWire = wire; expectedWire.replace(expectedWire.find("Resolved Region"), std::string("Resolved Region").size(), "共享文字\r\nsecond line");
     const std::vector<std::byte> expected(reinterpret_cast<const std::byte*>(expectedWire.data()), reinterpret_cast<const std::byte*>(expectedWire.data() + expectedWire.size()));
     auto current = View(original, session);
     auto frozen = FreezeOriginalMapDataFields(original, current);
@@ -502,7 +546,7 @@ void MapLiteralTextFieldsPreserveWireAndOriginalUndo() {
     Require(session.ApplyPreparedFields(literal).Succeeded(), "地图设置多个文字字段一次原命令");
     current = View(original, session);
     Require(current.Settings()->description == "独立描述" && current.Settings()->author.empty()
-        && current.Member(MapDataKind::Strings).sources.front().data == expected && current.ResolveString("TRIGSTR_42").value == std::optional<std::string>("共享文字\nsecond line"),
+        && current.Member(MapDataKind::Strings).sources.front().data == expected && current.ResolveString("TRIGSTR_42").value == std::optional<std::string>("共享文字\r\nsecond line"),
         "设置literal仅改本字段wire，不改变共享WTS及其他引用");
     frozen = FreezeOriginalMapDataFields(original, current);
     Require(frozen.Succeeded() && frozen.value->Operations().size() == 4 && frozen.value->Members().size() == 2,
@@ -537,7 +581,7 @@ void SettingsReferencesUseUniqueSharedWtsAndOriginalHistory() {
         "三项设置引用共用原字段计划，明确提示同编号的其它引用也会改变");
     const auto& plan = *prepared.value;
     auto wire = std::string(reinterpret_cast<const char*>(members.back().data.data()), members.back().data.size());
-    wire.replace(wire.find("Resolved Region"), std::string("Resolved Region").size(), "共享作者与描述\nsecond line");
+    wire.replace(wire.find("Resolved Region"), std::string("Resolved Region").size(), "共享作者与描述\r\nsecond line");
     wire.replace(wire.find("Untouched"), std::string("Untouched").size(), "3–5");
     const std::vector<std::byte> expected(reinterpret_cast<const std::byte*>(wire.data()), reinterpret_cast<const std::byte*>(wire.data() + wire.size()));
     Require(plan.Kind() == MapDataKind::Settings && plan.BeforeMemberSha256() == plan.AfterMemberSha256()
@@ -545,9 +589,9 @@ void SettingsReferencesUseUniqueSharedWtsAndOriginalHistory() {
         && plan.After().Member(MapDataKind::Strings).sources.front().data == expected
         && plan.After().Member(MapDataKind::Strings).sources.front().name == "WAR3MAP.WTS",
         "只替换两段 WTS 正文，完整 W3I 与引用前导零、WTS BOM/注释/CRLF/来源别名保持原字节");
-    Require(plan.After().ResolveString(plan.After().Settings()->author).value == std::optional<std::string>("共享作者与描述\nsecond line")
-        && plan.After().ResolveString(plan.After().Settings()->description).value == std::optional<std::string>("共享作者与描述\nsecond line")
-        && plan.After().ResolveString(plan.After().Regions()->entries.front().name).value == std::optional<std::string>("共享作者与描述\nsecond line")
+    Require(plan.After().ResolveString(plan.After().Settings()->author).value == std::optional<std::string>("共享作者与描述\r\nsecond line")
+        && plan.After().ResolveString(plan.After().Settings()->description).value == std::optional<std::string>("共享作者与描述\r\nsecond line")
+        && plan.After().ResolveString(plan.After().Regions()->entries.front().name).value == std::optional<std::string>("共享作者与描述\r\nsecond line")
         && plan.After().ResolveString(plan.After().Settings()->recommendedPlayers).value == std::optional<std::string>("3–5"),
         "同编号的作者、描述和区域读取同一新正文；建议玩家绑定独立既有编号");
     MapDataEditSession session(original);
@@ -1095,7 +1139,7 @@ int main() {
         UnitPositionChangesOnlyNativeWindowAndOriginalUndo(); UnitPositionInputAndAtomicRowGuards();
         ReignOfChaosUnitsAcceptFieldsAndPositions(); UnitPositionReadonlyLayoutsAndReentrantPublication(); UnitPositionFreezePreservesAliasesLniAndPriorAuthorEdits(); HeroLevelIsWritableWithLowerBound();
         HandEditedStringTableStaysEditable();
-        MapTextFieldsPreserveWireAndOriginalUndo(); MapLiteralTextFieldsPreserveWireAndOriginalUndo(); MapTextFieldsRejectUnsafeSourcesAndLateValues();
+        MapTextFieldsPreserveWireAndOriginalUndo(); MapTextFieldsUseTheEditorsLineBreaks(); MapLiteralTextFieldsPreserveWireAndOriginalUndo(); MapTextFieldsRejectUnsafeSourcesAndLateValues();
         SettingsReferencesUseUniqueSharedWtsAndOriginalHistory(); SettingsReferencesRejectConflictsUnsafeAndDriftingSources();
         SettingsReferencePatchBindsTheOriginalWtsSource();
         SoundFieldsUseExactNativeWindowsAndOriginalHistory(); SoundDirectoryAliasesUseRealSnapshotsAndOriginalHistory(); SoundValuesAndLateFailuresAreAtomic();

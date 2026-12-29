@@ -407,7 +407,7 @@ Result<RawText> Edited(const RawText& before, std::string_view input, std::size_
     if (!checked.Succeeded()) { Result<RawText> failure; failure.diagnostics = checked.diagnostics; return failure; }
     if (input.find('\r') != std::string_view::npos)
         return Result<RawText>::Failure("Trigger.Code", "CODE_EDIT_EOL", "编辑输入须使用 LF 换行。");
-    // 保留既有各行的换行顺序；新增行延用首个既有换行规则，原来没有换行的用 kEditorLineBreak。
+    // 保留既有各行的换行顺序；新增行延用首个既有换行规则，原来没有换行的用 Text::kEditorLineBreak。
     std::vector<std::string_view> separators;
     for (std::size_t i = 0; i < before.text.size(); ++i) {
         if (before.text[i] == '\r') {
@@ -422,7 +422,7 @@ Result<RawText> Edited(const RawText& before, std::string_view input, std::size_
         if (value != '\n') after.text.push_back(value);
         else {
             after.text.append(line < separators.size() ? separators[line]
-                : separators.empty() ? kEditorLineBreak : separators.front());
+                : separators.empty() ? Text::kEditorLineBreak : separators.front());
             ++line;
         }
     }

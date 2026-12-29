@@ -37,6 +37,8 @@ namespace War3Map::Text {
 struct LineSpan { std::size_t begin = 0, end = 0, next = 0; };
 // 按代码编辑器显示的行切开；空文本没有行，末尾的换行不多算一行。
 [[nodiscard]] std::vector<LineSpan> LineSpans(std::string_view text);
+// 新写进地图的文字用这一种换行：原版编辑器的文字框不认单独的 \n，会把整段挤在一行；它自己存的也都是这样。
+inline constexpr std::string_view kEditorLineBreak = "\r\n";
 // 各行照旧，换行一律写成 newline。
 [[nodiscard]] std::string WithLineBreaks(std::string_view text, std::string_view newline);
 

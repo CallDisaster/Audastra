@@ -162,7 +162,16 @@ struct MapDataFieldEditingAccess {
         if (!beforeSha.Succeeded() || !beforeSha.value) return Forward<PreparedMapDataFields>(std::move(beforeSha.diagnostics));
         if (*beforeSha.value != expectedSha256)
             return Failure<PreparedMapDataFields>("MAP_FIELD_MEMBER_STALE", "当前成员 SHA-256 与请求不符，请重新查询。");
-        const auto tables = ApplyMapFieldEdits(current, edits);
+        // 新写的文字用原版编辑器的换行；前值按 \n 报也算对，换行写成哪一种不算变化。已有改动的重放不走这里，照原字节。
+        std::vector<MapFieldEdit> wanted(edits.begin(), edits.end());
+        if (kind == MapDataKind::Settings || kind == MapDataKind::Strings) for (auto& edit : wanted) {
+            edit.value.bytes = Text::WithLineBreaks(edit.value.bytes, Text::kEditorLineBreak);
+            const auto* field = FindMapField(kind, edit.field);
+            const auto before = field ? ReadMapField(current, kind, edit.row, *field) : Result<MapFieldValue>{};
+            if (before.value && edit.expected.bytes != before.value->bytes && Text::WithLineBreaks(edit.expected.bytes, "\n")
+                == Text::WithLineBreaks(before.value->bytes, "\n")) edit.expected.bytes = before.value->bytes;
+        }
+        const auto tables = ApplyMapFieldEdits(current, wanted);
         if (!tables.Succeeded() || !tables.value) return Forward<PreparedMapDataFields>(tables.diagnostics);
         std::array<bool, 7> changed{}; changed[static_cast<std::size_t>(kind)] = true;
         if (kind == MapDataKind::Settings && tables.value->strings) {
@@ -187,7 +196,7 @@ struct MapDataFieldEditingAccess {
         if (!afterSha.Succeeded() || !afterSha.value) return Forward<PreparedMapDataFields>(std::move(afterSha.diagnostics));
         auto result = Result<PreparedMapDataFields>::Success(PreparedMapDataFields(kind,
             std::make_shared<const MapDocument>(original), std::make_shared<const MapDocument>(current),
-            std::make_shared<const MapDocument>(std::move(after)), std::vector<MapFieldEdit>(edits.begin(), edits.end()),
+            std::make_shared<const MapDocument>(std::move(after)), std::move(wanted),
             std::move(*originalSha.value), std::move(*beforeSha.value), std::move(*afterSha.value)));
         result.diagnostics = tables.diagnostics;
         return result;
