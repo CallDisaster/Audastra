@@ -267,8 +267,10 @@ MainWindow::~MainWindow() {
     updateClient_ = nullptr;
     StopAgentWorkspace();
     // 后台测试的游戏看不见，编辑器关闭时一并结束；用户桌面上的测试游戏照常留着。
-    for (const auto* test : {&shownTest_, &unseenTest_})
+    for (auto* test : {&shownTest_, &unseenTest_}) {
         if (test->Playing() && test->lease->Unseen()) (void)test->lease->Stop();
+        if (!test->Playing()) test->DropScenario();
+    }
     if (worldFrameRecorder_) worldFrameRecorder_->Stop(tr("窗口关闭"));
     // UndoStack 析构会 clear 并发射 indexChanged；先停通知再释放其引用的视图/文档。
     for (auto* stack : project_->objectUndoStacks_) {

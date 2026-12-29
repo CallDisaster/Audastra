@@ -97,6 +97,12 @@ bool MainWindow::MapTestSlot::Playing() const {
     return lease && lease->IsActive();
 }
 
+void MainWindow::MapTestSlot::DropScenario() {
+    std::error_code ignored;
+    if (scenario) std::filesystem::remove(scenario->resultPath, ignored);
+    scenario.reset();
+}
+
 QString MainWindow::RunningMapTest(bool interactive, bool unseen) {
     // 开着它就不能再开别的：热重载连着它（一次只连得上一局），或者游戏里要接的地方认不出、没法和别的魔兽并排。
     const auto alone = [this](const MapTestSlot& test) {
@@ -157,7 +163,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     if (luaReloadPoll_) luaReloadPoll_->stop();
     // 新一轮测试开始后，这一格上一轮的结果和怎么结束的都不再作数；这一轮没启动成功时也不会拿旧的充数。
     auto& slot = hiddenDesktop ? unseenTest_ : shownTest_;
-    slot.scenario.reset(); slot.run.clear(); slot.ended.clear();
+    slot.DropScenario(); slot.run.clear(); slot.ended.clear();
     if (interactive) AuthorTookShownTest();
     else toolTest_ = &slot;
     auto request = War3Map::QtApp::ReadMapTestSettings();

@@ -4873,6 +4873,13 @@ void NativeWorkbenchTests::AuthorsTestAndTheAssistantsRunSideBySide() {
     QVERIFY(!window.RunningMapTest(false, true).isEmpty());
     window.luaTestLease_.reset();
 
+    // 场景的结果文件在游戏目录里，不再要时一起删掉。
+    QFile told(fixture.filePath("game/scenario-0123456789abcdef.txt"));
+    QVERIFY(told.open(QIODevice::WriteOnly)); told.close();
+    unseen.scenario = MainWindow::MapTestSlot::Scenario{{}, NativePath(told.fileName())};
+    unseen.DropScenario();
+    QVERIFY(!unseen.scenario && !told.exists());
+
     // 点了名才结束。
     QVERIFY(window.MapTestTool("map_test_stop", {{"visible", true}}).value("stopped").toBool());
     QTRY_VERIFY_WITH_TIMEOUT(!shown.lease, 15000);

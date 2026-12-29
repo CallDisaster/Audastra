@@ -24,7 +24,8 @@ void MainWindow::SetupRoomMatch() {
         .saving = [this] { return project_->savingMap_; },
         .area = [this](std::size_t players) { return MatchAreas(lastTogether_ ? lastTogether_->screen : QString(), 1, players); },
         .started = [this](const War3Map::QtApp::MapTestFolder& folder, const std::filesystem::path& testMap, std::shared_ptr<War3Map::Script::MapTestLaunchLease> lease, War3Map::QtApp::MatchTestRun* run) {
-            shownTest_ = {.lease = std::move(lease), .run = QString::fromStdString(folder.run)}; // 上一轮的结果不再作数
+            shownTest_.DropScenario();
+            shownTest_ = {.lease = std::move(lease), .run = QString::fromStdString(folder.run)};
             AuthorTookShownTest();
             FollowMatch(run);
             WatchMapTest(shownTest_, folder, testMap, true, false, false);

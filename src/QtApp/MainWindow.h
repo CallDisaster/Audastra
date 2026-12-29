@@ -408,6 +408,7 @@ private:
         bool crashed = false; // 出错退出；false 是被中途结束
 
         [[nodiscard]] bool Playing() const;
+        void DropScenario(); // 上一局的结果不再作数：游戏写在自己目录里的那份结果文件也删掉
     };
     // 为什么现在不能再开一局（unseen：看不见的）；能开时为空。挡着的是后台那一局时，作者可以在这里结束它。
     QString RunningMapTest(bool interactive, bool unseen);
