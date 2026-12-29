@@ -362,6 +362,31 @@ void ValuesBeyondTheListedRange() {
     auto unreadable = *field; unreadable.maximum = "很多";
     Require(!LimitsOf(unreadable) && LimitsOf(unreadable, FieldRange::Forced), "a bound that is no number is reported, not guessed");
 }
+// 原版物编的框只认 \r\n，单独的 \n 会挤成一行；助手和界面交来的都是 \n。
+void SeveralLinesUseTheEditorsLineBreaks() {
+    ObjectCommandsFixture fixture;
+    auto context = fixture.Context(ObjectType::Unit);
+    const auto plan = [&](const std::string& text) {
+        return PlanObjectFieldChanges(context, "u001", std::array{ObjectFieldChange{"unam", {}, {}, text}});
+    };
+    const auto written = [](const auto& result) {
+        const auto* record = result.Succeeded() ? result.value->after.FindObject({ObjectType::Unit, "u001"}) : nullptr;
+        if (record) for (const auto& field : record->modifications) if (field.key.fieldId == "unam") return ValueToDisplayString(field.value);
+        return std::string("nothing");
+    };
+    const auto first = plan("甲\n乙\r丙\r\n丁");
+    Require(written(first) == "甲\r\n乙\r\n丙\r\n丁", "every line break becomes the editor's");
+    context.document = &first.value->after;
+    const auto same = plan("甲\n乙\n丙\n丁");
+    Require(same.Succeeded() && same.value->changes.Empty(), "the same lines are not a change");
+    // 早先存成单独 \n 的：原样交回来一个字节都不动，改过就整段换过来。
+    auto earlier = first.value->after;
+    Require(earlier.SetModification({ObjectType::Unit, "u001"}, {"unam"}, Value{std::string("甲\n乙")}).Succeeded(), "text written by an earlier version");
+    context.document = &earlier;
+    const auto kept = plan("甲\n乙");
+    Require(kept.Succeeded() && kept.value->changes.Empty() && written(kept) == "甲\n乙", "text handed back unchanged keeps its bytes");
+    Require(written(plan("甲\n乙\n丙")) == "甲\r\n乙\r\n丙" && written(plan("甲\r\n乙")) == "甲\r\n乙", "changed text gets the editor's line breaks");
+}
 void CompactTextRoundtrip() {
     ObjectCommandsFixture fixture;
     auto context = fixture.Context(ObjectType::Unit);
@@ -505,7 +530,7 @@ void CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly() {
 }
 }
 int main() {
-    try { AllKindsReadCreateAndRoundtrip(); ListedNamesAreTheEditorsAndTheirOwn(); DoodadColoursPerVariation(); NewBuffsNeverShareIdsWithAbilities(); NewIdsAvoidTheKindThatSharesThem(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); FieldsWithoutAValue(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
+    try { AllKindsReadCreateAndRoundtrip(); ListedNamesAreTheEditorsAndTheirOwn(); DoodadColoursPerVariation(); NewBuffsNeverShareIdsWithAbilities(); NewIdsAvoidTheKindThatSharesThem(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); FieldsWithoutAValue(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); SeveralLinesUseTheEditorsLineBreaks(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
         std::cout << "ObjectCommands tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "ObjectCommands test failure: " << error.what() << '\n'; return 1; }
 }

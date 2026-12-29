@@ -706,16 +706,17 @@ void ObjectFieldModelTests::MultilineDescriptionCancelApplyAndUndo() {
     text = panel->findChild<QPlainTextEdit*>(QStringLiteral("objectMultilineText"));
     QVERIFY(text);
     const QString edited = QStringLiteral("第一行\n第二行\n");
+    const QString stored = QStringLiteral("第一行\r\n第二行\r\n"); // 原版物编的框只认这一种换行
     actions = panel->findChild<QDialogButtonBox*>();
     QVERIFY(actions);
     text->setPlainText(edited);
     QTest::mouseClick(actions->button(QDialogButtonBox::Apply), Qt::LeftButton);
     QCOMPARE(undo.count(), 1);
-    QCOMPARE(model.index(FindRow(model, "utub"), 3).data(Qt::EditRole).toString(), edited);
+    QCOMPARE(model.index(FindRow(model, "utub"), 3).data(Qt::EditRole).toString(), stored);
     QVERIFY(model.index(FindRow(model, "utub"), 3).data(Qt::DisplayRole).toString().contains(QChar(0x21b5)));
     const auto* modification = model.ModificationAt(FindRow(model, "utub"));
     QVERIFY(modification && std::holds_alternative<std::string>(modification->value));
-    QCOMPARE(std::get<std::string>(modification->value), edited.toStdString());
+    QCOMPARE(std::get<std::string>(modification->value), stored.toStdString());
     const std::string serialized = Serialize(*document);
     QVERIFY(serialized.find("ZZZZ=\"untouched\"") != std::string::npos);
     QVERIFY(serialized.find("第一行") != std::string::npos);
@@ -729,13 +730,24 @@ void ObjectFieldModelTests::MultilineDescriptionCancelApplyAndUndo() {
     const int reopenedRow = FindRow(reopened, "utub");
     QVERIFY(reopenedRow >= 0);
     QVERIFY(reopened.index(reopenedRow, 3).flags().testFlag(Qt::ItemIsEditable));
-    QCOMPARE(reopened.index(reopenedRow, 3).data(Qt::EditRole).toString(), edited);
+    QCOMPARE(reopened.index(reopenedRow, 3).data(Qt::EditRole).toString(), stored);
+    QVERIFY(reopened.setData(reopened.index(reopenedRow, 3), edited, Qt::EditRole)); // 只差换行的写法，不算修改
+    QCOMPARE(Serialize(*reparsed), serialized);
     QVERIFY(reopened.setData(reopened.index(reopenedRow, 3), QStringLiteral("再次修改\n仍可编辑\n"), Qt::EditRole));
     undo.undo();
     QCOMPARE(Serialize(*document), original);
     undo.redo();
-    QCOMPARE(model.index(FindRow(model, "utub"), 3).data(Qt::EditRole).toString(), edited);
+    QCOMPARE(model.index(FindRow(model, "utub"), 3).data(Qt::EditRole).toString(), stored);
     undo.clear();
+    // 早先存成单独 \n 的说明：原样交回来一个字节都不动，改过就整段换过来。
+    const std::string old = "早先\n写的";
+    QVERIFY(document->SetModification(object, {"utub"}, Value{old}).Succeeded());
+    model.SetDocument(document.get(), &object);
+    const auto written = [&] { return std::get<std::string>(model.ModificationAt(FindRow(model, "utub"))->value); };
+    QVERIFY(model.setData(model.index(FindRow(model, "utub"), 3), QString::fromStdString(old), Qt::EditRole));
+    QCOMPARE(written(), old); QCOMPARE(undo.count(), 0);
+    QVERIFY(model.setData(model.index(FindRow(model, "utub"), 3), QString::fromStdString(old + "\n第三行"), Qt::EditRole));
+    QCOMPARE(written(), std::string("早先\r\n写的\r\n第三行")); QCOMPARE(undo.count(), 1);
 }
 
 void ObjectFieldModelTests::LevelAndDataAddressesRemainDistinct() {

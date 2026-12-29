@@ -96,6 +96,8 @@ using Value = std::variant<
 
 [[nodiscard]] std::string_view ValueKindName(const Value& value) noexcept;
 [[nodiscard]] std::string ValueToDisplayString(const Value& value);
+// 新填的文字要存成的样子：换行写成原版物编认得的那一种（Text::kEditorLineBreak）。和原来的值一样的原样留着，别的值不动。
+[[nodiscard]] Value WithEditorLineBreaks(Value typed, const Value* before = nullptr);
 
 struct ObjectModification {
     ModificationKey key;

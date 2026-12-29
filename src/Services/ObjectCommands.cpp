@@ -559,6 +559,7 @@ Status ApplyFieldChanges(const ObjectCommandContext& context, LniObjectDocument&
         } else if (!change.beyondLimits && !unchanged)
             normalized = Normalize(context, *match.value->definition, change.value, FieldRange::Listed);
         if (!normalized.Succeeded()) return CopyStatus(normalized);
+        *normalized.value = WithEditorLineBreaks(std::move(*normalized.value), old != fields.end() && old->value ? &*old->value : nullptr);
         if (old != fields.end() && !old->editable)
             return FailStatus("OBJECT_FIELD_READ_ONLY", change.field + "：" + old->reason);
         ModificationKey target = canonical;

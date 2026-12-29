@@ -486,7 +486,7 @@ std::optional<Value> ObjectFieldModel::ConvertedValue(const FieldRow& field, con
     // 既有bool文档保留值类型；native bool是整数。
     if (std::holds_alternative<bool>(field.effective.value) && IsBoolean(field.definition))
         converted = Value{std::get<std::int32_t>(*converted) != 0};
-    return converted;
+    return WithEditorLineBreaks(std::move(*converted), &field.effective.value); // 编辑框交回来的换行是 \n
 }
 
 std::vector<std::size_t> ObjectFieldModel::LevelFamily(const FieldRow& field) const {

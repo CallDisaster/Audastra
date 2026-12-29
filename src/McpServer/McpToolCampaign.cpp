@@ -76,6 +76,9 @@ QJsonObject SetObjectField(const Services::CampaignSession& session, const QJson
     if (*wire == ObjectData::NativeValueType::String) {
         if (!p["value"].isString() || p["value"].toString().size() > 65536) return Failure("CAMPAIGN_OBJECT_VALUE", "字符串字段最多 65536 字符。");
         value = Utf8(p["value"]);
+        if (const auto* record = parsed.value->FindObject(object))
+            for (const auto& modification : record->modifications)
+                if (modification.key == field) value = ObjectData::WithEditorLineBreaks(std::move(value), &modification.value);
     } else {
         if (!p["value"].isDouble() || !std::isfinite(p["value"].toDouble())) return Failure("CAMPAIGN_OBJECT_VALUE", "字段需要有限数值。");
         const double number = p["value"].toDouble();

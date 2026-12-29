@@ -1,5 +1,7 @@
 #include "War3MapCore/ObjectData/ObjectTypes.h"
 
+#include "War3MapCore/Text/TextUtil.h"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -198,6 +200,13 @@ std::string_view ValueKindName(const Value& value) noexcept {
             }
         },
         value);
+}
+
+Value WithEditorLineBreaks(Value typed, const Value* before) {
+    auto* text = std::get_if<std::string>(&typed);
+    if (auto* localized = std::get_if<LocalizedStringValue>(&typed)) text = &localized->value;
+    if (text && !(before && ValueToDisplayString(*before) == *text)) *text = Text::WithLineBreaks(*text, Text::kEditorLineBreak);
+    return typed;
 }
 
 std::string ValueToDisplayString(const Value& value) {

@@ -58,15 +58,18 @@ void SharedObjectEditingAndSave() {
     auto native = ObjectData::NativeObjectDocument::CreateEmpty(ObjectData::ObjectType::Unit);
     Require(native.value && native.value->AddCustomObject("H000", "hfoo").Succeeded(), "synthetic shared object");
     Require(native.value->AddModification({ObjectData::ObjectType::Unit, "H000"}, {"uhpm"}, ObjectData::NativeValueType::Int32, std::int32_t{100}).Succeeded(), "synthetic shared hp");
+    Require(native.value->AddModification({ObjectData::ObjectType::Unit, "H000"}, {"utub"}, ObjectData::NativeValueType::String, std::string("一行")).Succeeded(), "synthetic shared text");
     const auto encoded = ObjectData::NativeObjectCodec(ObjectData::ObjectType::Unit).Serialize(*native.value); Require(encoded.value.has_value(), "object encoded");
     Services::CampaignCommand shared; shared.operation = Services::CampaignOperation::ReplaceSharedData; shared.replacements = {{"war3campaign.w3u", *encoded.value}};
     Require(session->Apply(session->Revision(), shared).Succeeded(), "shared native staged");
     auto args = Identity(Call(server, "query_campaign")); args["object_type"] = "unit"; args["rawcode"] = "H000";
-    const auto objects = Call(server, "query_campaign_objects", args); Require(objects["ok"].toBool() && objects["rows"].toArray().size() == 1, "bounded field discovery");
+    const auto objects = Call(server, "query_campaign_objects", args); Require(objects["ok"].toBool() && objects["rows"].toArray().size() == 2, "bounded field discovery");
     args["operation"] = "set_object_field"; args["field_id"] = "uhpm"; args["value"] = 250;
     Require(Call(server, "edit_campaign", args)["ok"].toBool(), "exact native field edit");
     args = Identity(Call(server, "query_campaign")); args["operation"] = "set_object_field"; args["object_type"] = "unit"; args["rawcode"] = "H000"; args["field_id"] = "uhpm"; args["value"] = "250";
     Require(!Call(server, "edit_campaign", args)["ok"].toBool(), "wire type cannot be coerced");
+    args["field_id"] = "utub"; args["value"] = "一行\n两行";
+    Require(Call(server, "edit_campaign", args)["ok"].toBool(), "text of several lines");
     const auto target = root.filePath("candidate.w3n"); auto save = Identity(Call(server, "query_campaign")); save["in_place"] = false; save["output_path"] = target;
     const auto written = Call(server, "save_campaign", save); Require(written["ok"].toBool(), "shared save service");
     Require(!written["runtime_verified"].toBool() && !written["original_editor_verified"].toBool(), "no runtime claim");
@@ -75,6 +78,7 @@ void SharedObjectEditingAndSave() {
     const auto bytes = archive.value->ReadMember("war3campaign.w3u"); auto parsed = ObjectData::NativeObjectCodec(ObjectData::ObjectType::Unit).Parse(*bytes.value);
     const auto* document = dynamic_cast<ObjectData::NativeObjectDocument*>(parsed.document.get()); Require(document != nullptr, "saved native parsed");
     Require(std::get<std::int32_t>(document->Objects().front().modifications.front().value) == 250, "field persisted");
+    Require(std::get<std::string>(document->Objects().front().modifications.back().value) == "一行\r\n两行", "lines break where the original editor shows them");
     save = Identity(Call(server, "query_campaign")); save["in_place"] = false; save["output_path"] = target;
     Require(!Call(server, "save_campaign", save)["ok"].toBool(), "existing target preserved");
 }
