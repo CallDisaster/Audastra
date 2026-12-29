@@ -104,6 +104,19 @@ std::vector<LineSpan> LineSpans(std::string_view text) {
     return lines;
 }
 
+std::string WithLineBreaks(std::string_view text, std::string_view newline) {
+    std::string result;
+    result.reserve(text.size());
+    for (std::size_t at = 0; at < text.size();) {
+        const auto end = std::min(text.find_first_of("\r\n", at), text.size());
+        result.append(text, at, end - at);
+        if (end == text.size()) break;
+        result += newline;
+        at = text.substr(end, 2) == "\r\n" ? end + 2 : end + 1;
+    }
+    return result;
+}
+
 std::vector<std::string_view> SplitPlain(std::string_view text, char separator) {
     std::vector<std::string_view> parts;
     for (;;) {

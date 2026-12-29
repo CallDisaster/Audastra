@@ -18,6 +18,7 @@
 #include "Widgets/DraftInput.h"
 
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
+#include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
 #include "War3MapCore/Trigger/TriggerTypes.h"
@@ -533,7 +534,8 @@ void TriggerModule::PopulateProperties(const Trigger::TriggerRecord* trigger) {
     initiallyOnCheck_->setChecked(has && trigger->initiallyClosed == 0);
     runOnInitCheck_->setChecked(has && trigger->runOnInit != 0);
     // 内容没变就不动，光标正停在里面时不会跳回开头。
-    if (const auto comment = has ? QString::fromUtf8(trigger->description.text) : QString(); comment != commentEdit_->toPlainText()) {
+    if (const auto comment = has ? QString::fromStdString(Text::WithLineBreaks(trigger->description.text, "\n")) : QString();
+        comment != commentEdit_->toPlainText()) {
         const int caret = commentEdit_->textCursor().position();
         commentEdit_->setPlainText(comment);
         if (UiKit::HoldsInput(*commentEdit_)) {
@@ -542,7 +544,7 @@ void TriggerModule::PopulateProperties(const Trigger::TriggerRecord* trigger) {
             commentEdit_->setTextCursor(cursor);
         }
     }
-    // 文本控件会规范化 CRLF 等字符；以装载后的显示文本判断用户是否编辑过。
+    // 控件会改写一部分字符；以装载后的显示文本判断用户是否编辑过。
     propertyCommentBaseline_ = commentEdit_->toPlainText();
     UpdateMetaBar(trigger);
     suppressPropertySignals_ = false;
@@ -599,7 +601,8 @@ void TriggerModule::CommitProperties() {
     after.enabled = desiredEnabled ? 1 : 0;
     after.initiallyClosed = desiredOpen ? 0 : 1;
     after.runOnInit = desiredRun ? 1 : 0;
-    after.comment = comment == propertyCommentBaseline_ ? before.comment : comment.toStdString();
+    after.comment = comment == propertyCommentBaseline_ ? before.comment
+        : Text::WithLineBreaks(comment.toStdString(), Trigger::kEditorLineBreak);
     if (before.enabled == after.enabled && before.initiallyClosed == after.initiallyClosed &&
         before.runOnInit == after.runOnInit && before.comment == after.comment) {
         return; // 无变化，不入栈

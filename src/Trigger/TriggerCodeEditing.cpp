@@ -1,6 +1,7 @@
 #include "War3MapCore/Trigger/TriggerCodeEditing.h"
 
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/TriggerDirectory.h"
 #include "War3MapCore/Trigger/TriggerEditing.h"
@@ -392,17 +393,7 @@ std::string LocalGraphBinding(const TriggerDocument& document, const UiCatalog& 
     return writer.Finish();
 }
 
-std::string Normalize(std::string_view text) {
-    std::string result;
-    result.reserve(text.size());
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        if (text[i] == '\r') {
-            if (i + 1 < text.size() && text[i + 1] == '\n') ++i;
-            result.push_back('\n');
-        } else result.push_back(text[i]);
-    }
-    return result;
-}
+std::string Normalize(std::string_view text) { return Text::WithLineBreaks(text, "\n"); }
 Result<RawText> Edited(const RawText& before, std::string_view input, std::size_t maximum) {
     // 未改的大块只做展示基线比较，不把编辑上限用到只读脚本。
     if (input == Normalize(before.text)) return Result<RawText>::Success(before);
@@ -416,7 +407,7 @@ Result<RawText> Edited(const RawText& before, std::string_view input, std::size_
     if (!checked.Succeeded()) { Result<RawText> failure; failure.diagnostics = checked.diagnostics; return failure; }
     if (input.find('\r') != std::string_view::npos)
         return Result<RawText>::Failure("Trigger.Code", "CODE_EDIT_EOL", "编辑输入须使用 LF 换行。");
-    // 保留既有各行的换行顺序；新增行延用首个既有换行规则。
+    // 保留既有各行的换行顺序；新增行延用首个既有换行规则，原来没有换行的用 kEditorLineBreak。
     std::vector<std::string_view> separators;
     for (std::size_t i = 0; i < before.text.size(); ++i) {
         if (before.text[i] == '\r') {
@@ -431,7 +422,7 @@ Result<RawText> Edited(const RawText& before, std::string_view input, std::size_
         if (value != '\n') after.text.push_back(value);
         else {
             after.text.append(line < separators.size() ? separators[line]
-                : separators.empty() ? std::string_view("\n") : separators.front());
+                : separators.empty() ? kEditorLineBreak : separators.front());
             ++line;
         }
     }

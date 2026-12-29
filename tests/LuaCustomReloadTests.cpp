@@ -1,6 +1,7 @@
 #include "War3MapCore/Script/LuaTestReload.h"
 #include "War3MapCore/Script/LuaAuthorCode.h"
 #include "War3MapCore/MapData/MapSettings.h"
+#include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/TriggerEditing.h"
 #include "../src/ScriptBuild/LuaCustomReloadAnalysis.h"
@@ -137,7 +138,7 @@ LuaTestReloadPatch Patch(const LuaTriggerUnit& before, const LuaTriggerUnit& aft
 void ActionsConditionsTimersAndFormalBytes() {
     Fixture fixture;
     const auto formal = fixture.Generate(false); auto baseline = fixture.Generate();
-    Require(fixture.Generate(false).text == formal.text && formal.text.find(Code()) != std::string::npos,
+    Require(fixture.Generate(false).text == formal.text && formal.text.find(Text::WithLineBreaks(Code(), "\r\n")) != std::string::npos,
         "formal author text changed after test generation");
     Require(formal.text.find("function(...) return CustomAction") == std::string::npos, "formal text contains test forwarding");
     Require(baseline.text.find("function(...) return CustomAction(...) end") != std::string::npos, "named action not forwarded");

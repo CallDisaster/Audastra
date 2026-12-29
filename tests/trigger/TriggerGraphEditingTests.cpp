@@ -955,10 +955,11 @@ void TestWrittenCode() {
     Require(refused(apply({GraphReplaceTriggerCode{trigger, std::nullopt}}), "TRIGGER_GRAPH_CODE_GENERATOR_MISSING"), "no text and nobody to generate it");
     Require(DiffTriggerTexts(natural, f.doc, f.catalog).empty(), "refused code changes nothing");
 
-    // 给出正文：T 换成代码，名称、开关不变；代码里没有开局要调用的函数时说出来。
+    // 给出正文：T 换成代码，名称、开关不变，换行和原版编辑器写的一样；代码里没有开局要调用的函数时说出来。
     const auto made = apply({GraphReplaceTriggerCode{trigger, code}});
     Require(made.Succeeded(), made.Succeeded() ? "" : made.diagnostics.front().message.c_str());
-    Require(current(id).customTextFlag == 1 && current(id).customText.text == code && current(id).ecas.empty() && current(id).runOnInit == 0
+    Require(current(id).customTextFlag == 1 && current(id).ecas.empty() && current(id).runOnInit == 0
+        && current(id).customText.text == "// function InitTrig_OriginalTrigger 只在注释里\r\nfunction Other takes nothing returns nothing\r\nendfunction\r\n"
         && f.doc.ecaNodes.empty() && f.doc.argumentNodes.empty(), "the trigger is code now");
     Require(made.value->writtenCode.size() == 1 && made.value->convertedOriginals.empty(), "one trigger was written as code");
     const auto& names = made.value->writtenCode.front();
@@ -981,6 +982,22 @@ void TestWrittenCode() {
     Require(current(id).customText.text == "function InitTrig_OriginalTrigger takes nothing returns nothing\r\n    // 新的\r\nendfunction"
         && current(id).customText.encoding == TextEncoding::Gb18030 && current(*other.value).customText.text == "// keep\r\n",
         "line breaks and encoding stay, other code stays");
+
+    // 触发器注释、原来空着的地图头也用这种换行；已有的 \n 照旧。
+    f.doc.wct.customCode.text.clear();
+    const auto described = apply({GraphPatchCode{std::nullopt, 1, 0, {}, "// 一\n// 二"}}, false);
+    Require(described.Succeeded() && f.doc.wct.customCode.text == "// 一\r\n// 二\r\n", "an empty header starts with the editor's line breaks");
+    f.doc.wct.customCode.text = "// 一\n";
+    Require(apply({GraphPatchCode{std::nullopt, 1, 1, "// 一", "// 一\n// 二"}}, false).Succeeded()
+        && f.doc.wct.customCode.text == "// 一\n// 二\n", "code that uses line feeds keeps them");
+    const auto plain = TriggerDocumentEditor::AddTrigger(f.doc, f.doc.categories[0].categoryId, "Described");
+    const auto describe = [&](std::string from, std::string to) {
+        return apply({GraphSet{Id(GraphRecordKind::Trigger, *plain.value), GraphField::Description, std::move(from), std::move(to)}}, false);
+    };
+    Require(plain.Succeeded() && describe("", "一\n二").Succeeded() && current(*plain.value).description.text == "一\r\n二", "comments use the editor's line breaks");
+    Require(describe("一\n二", "一\n三").Succeeded() && describe("一\r\n三", "一\r\n二").Succeeded()
+        && current(*plain.value).description.text == "一\r\n二", "the kind of line break is no change");
+    Require(refused(describe("一 二", "一"), "TRIGGER_GRAPH_FIELD_STALE"), "another text is");
 
     // 同一批里新建、改名、写成代码：名字按改过的给；写成代码以后就不在 T 的批次里改名了。注释不能写成代码。
     const auto category = Id(GraphRecordKind::Category, f.doc.categories[0].id);

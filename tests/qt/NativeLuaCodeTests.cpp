@@ -130,7 +130,7 @@ void NativeLuaCodeTests::SourceArchiveAndDirectorySelectLuaAndUndo() {
         const auto found = std::find_if(project.triggerDocument_->triggers.begin(), project.triggerDocument_->triggers.end(),
             [](const auto& row) { return row.name.text == "NewLua"; });
         QVERIFY(found != project.triggerDocument_->triggers.end());
-        QCOMPARE(found->customText.text, std::string("function InitTrig_NewLua()\n    gg_trg_NewLua = CreateTrigger()\nend\n"));
+        QCOMPARE(found->customText.text, std::string("function InitTrig_NewLua()\r\n    gg_trg_NewLua = CreateTrigger()\r\nend\r\n"));
         QCOMPARE(Code(module)->SourceName(), QString::fromStdString("WCT/trigger-" + std::to_string(found->id) + ".lua"));
         QVERIFY(!module.ConvertCurrentTriggerToCustomCode());
         project.triggerUndoStack_->undo(); QCOMPARE(project.triggerDocument_->triggers.size(), std::size_t{1});

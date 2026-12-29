@@ -459,7 +459,8 @@ struct Editor {
                 const auto identity = NewId(); if (!identity.Succeeded()) return {identity.diagnostics}; row->id = *identity.value;
                 row->enabled = value.enabled ? 1 : 0; row->initiallyClosed = value.initiallyOn ? 0 : 1;
                 row->runOnInit = value.runOnInit ? 1 : 0; row->type = value.comment ? 1 : 0;
-                if (auto status = TriggerDocumentEditor::SetTriggerComment(doc, row->id, value.description); !status.Succeeded()) return status;
+                if (auto status = TriggerDocumentEditor::SetTriggerComment(doc, row->id, Text::WithLineBreaks(value.description, kEditorLineBreak));
+                    !status.Succeeded()) return status;
                 if (auto status = Bind(op.clientKey, GraphRecordKind::Trigger, row->id, true); !status.Succeeded()) return status;
                 return Position(GraphRecordKind::Trigger, row->id, op.parent, *before.value);
             }
@@ -500,14 +501,20 @@ struct Editor {
     Status Apply(const GraphSet& op) {
         const auto id = Resolve(op.target); if (!id.Succeeded()) return {id.diagnostics};
         const auto current = Field(op.target.kind, *id.value, op.field); if (!current.Succeeded()) return {current.diagnostics};
-        if (*current.value != op.expected) return Fail("TRIGGER_GRAPH_FIELD_STALE", "字段前值已变化。");
+        // 注释存的是 kEditorLineBreak，调用方常按 \n 报前值；换行写成哪一种不算变化。
+        const auto said = [&](const GraphFieldValue& value) {
+            const auto* text = op.field == GraphField::Description ? std::get_if<std::string>(&value) : nullptr;
+            return text ? GraphFieldValue(Text::WithLineBreaks(*text, "\n")) : value;
+        };
+        if (said(*current.value) != said(op.expected)) return Fail("TRIGGER_GRAPH_FIELD_STALE", "字段前值已变化。");
         if (op.value.index() != current.value->index()) return Fail("TRIGGER_GRAPH_FIELD_TYPE", "字段新值类型不符，禁止字符串转布尔/整数。");
         if (op.target.kind == GraphRecordKind::Trigger) {
             auto* row = Find(doc.triggers, *id.value);
             if (row->customTextFlag) return Fail("TRIGGER_GRAPH_CUSTOM_READ_ONLY", "完整 T 批次不编辑既有自定义脚本触发器。");
             switch (op.field) {
             case GraphField::Comment: row->type = std::get<bool>(op.value) ? 1 : 0; return Status::Ok();
-            case GraphField::Description: return TriggerDocumentEditor::SetTriggerComment(doc, row->id, std::get<std::string>(op.value));
+            case GraphField::Description:
+                return TriggerDocumentEditor::SetTriggerComment(doc, row->id, Text::WithLineBreaks(std::get<std::string>(op.value), kEditorLineBreak));
             case GraphField::Enabled:
                 if (std::get<bool>(op.value)) for (const auto root : row->ecas) TouchEcaTree(root);
                 return TriggerDocumentEditor::SetTriggerEnabled(doc, row->id, std::get<bool>(op.value));
@@ -1175,10 +1182,10 @@ struct Editor {
         return id ? TriggerDocumentEditor::SetCustomText(doc, id, std::move(*patched.value))
             : TriggerDocumentEditor::SetGlobalCustomCode(doc, std::move(*patched.value));
     }
-    // 与代码编辑器相同：新写的行用原文的第一种换行，原文没有换行时用 \n。
+    // 与代码编辑器相同：新写的行用原文的第一种换行，原文没有换行时用 kEditorLineBreak。
     static std::string FirstNewline(const std::string& code) {
         const auto lines = Text::LineSpans(code);
-        return lines.empty() || lines.front().next == lines.front().end ? "\n"
+        return lines.empty() || lines.front().next == lines.front().end ? std::string(kEditorLineBreak)
             : code.substr(lines.front().end, lines.front().next - lines.front().end);
     }
     Status Apply(const GraphReplaceTriggerCode& op) {
@@ -1191,15 +1198,9 @@ struct Editor {
         if (trigger->type != 0) return Fail("TRIGGER_GRAPH_CODE_TARGET", "“" + trigger->name.text + "”是注释，不能写成代码。");
         if (trigger->customTextFlag != 0) {
             if (!op.text) return Fail("TRIGGER_GRAPH_CODE_TARGET", "触发器“" + trigger->name.text + "”已经是代码，没有可以转换的 T；要换掉正文，请给出 text。");
-            std::string text;
-            const auto newline = FirstNewline(trigger->customText.text);
-            for (const auto& line : Text::LineSpans(*op.text)) {
-                text.append(*op.text, line.begin, line.end - line.begin);
-                if (line.next != line.end) text += newline;
-            }
             receipt.patchedCode.insert(*id.value);
             writtenCode.insert(*id.value);
-            return TriggerDocumentEditor::SetCustomText(doc, *id.value, std::move(text));
+            return TriggerDocumentEditor::SetCustomText(doc, *id.value, Text::WithLineBreaks(*op.text, FirstNewline(trigger->customText.text)));
         }
         const bool runOnInit = trigger->runOnInit != 0 || TriggerDocumentEditor::HasMapInitEvent(doc, *trigger);
         std::string text;

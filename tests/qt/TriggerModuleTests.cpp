@@ -17,6 +17,7 @@
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/Script/MapScript.h"
+#include "War3MapCore/Text/TextUtil.h"
 #include "Widgets/CodeView.h"
 #include "Widgets/CodeProblemsView.h"
 #include "Widgets/ProblemList.h"
@@ -1235,6 +1236,7 @@ void TriggerModuleTests::GuiConversionUsesSealedConfirmationAndClosureUndo() {
     Script::MapScriptInputs inputs; inputs.triggers = project.triggerDocument_.get(); inputs.catalog = project.uiCatalog_.get();
     const auto generated = Script::GenerateGuiTriggerSource(inputs, id);
     QVERIFY(generated.Succeeded() && generated.value && generated.value->effectiveRunOnInit);
+    const auto stored = Text::WithLineBreaks(generated.value->text, "\r\n"); // 原版编辑器的文字框不认单独的 \n
     const auto original = Trigger::WtgWctCodec{}.Serialize(*project.triggerDocument_, *project.uiCatalog_);
     QVERIFY(original.Succeeded() && original.value);
     const auto ecas = project.triggerDocument_->ecaNodes.size();
@@ -1259,7 +1261,7 @@ void TriggerModuleTests::GuiConversionUsesSealedConfirmationAndClosureUndo() {
     QCOMPARE(Named(project, "Init")->customTextFlag, 1);
     QCOMPARE(Named(project, "Init")->runOnInit, 1);
     QVERIFY(Named(project, "Init")->ecas.empty());
-    QCOMPARE(Named(project, "Init")->customText.text, generated.value->text);
+    QCOMPARE(Named(project, "Init")->customText.text, stored);
     QCOMPARE(project.triggerUndoStack_->count(), 1);
     QVERIFY(!module.CodeEditor()->isHidden());
     QApplication::processEvents(); page->layout()->activate();
@@ -1276,7 +1278,7 @@ void TriggerModuleTests::GuiConversionUsesSealedConfirmationAndClosureUndo() {
     QVERIFY(undone.Succeeded() && undone.value);
     QVERIFY(undone.value->wtg == original.value->wtg && undone.value->wct == original.value->wct);
     project.triggerUndoStack_->redo();
-    QCOMPARE(Named(project, "Init")->customText.text, generated.value->text);
+    QCOMPARE(Named(project, "Init")->customText.text, stored);
     QVERIFY(!module.CodeEditor()->isHidden());
     // 代码未改：转回 T 按转换前快照原样恢复，WTG/WCT 与转换前逐字节一致；撤销回到代码。
     QVERIFY(!page->findChild<QPushButton*>("triggerRecoverCode")->isHidden());
@@ -1289,13 +1291,13 @@ void TriggerModuleTests::GuiConversionUsesSealedConfirmationAndClosureUndo() {
     QCOMPARE(project.triggerUndoStack_->count(), 2);
     project.triggerUndoStack_->undo();
     QCOMPARE(Named(project, "Init")->customTextFlag, 1);
-    QCOMPARE(Named(project, "Init")->customText.text, generated.value->text);
+    QCOMPARE(Named(project, "Init")->customText.text, stored);
     // 助手按作者要求转的和界面转的是同一段代码，转回 T 同样逐字节恢复。
     project.triggerUndoStack_->undo();
     QCOMPARE(Named(project, "Init")->customTextFlag, 0);
     QVERIFY(QtProject::PublishTriggerGraphOperations(project, {Trigger::GraphReplaceTriggerCode{{Trigger::GraphRecordKind::Trigger, id, {}}, std::nullopt}},
         QStringLiteral("写成代码"), {}, true).Succeeded());
-    QCOMPARE(Named(project, "Init")->customText.text, generated.value->text);
+    QCOMPARE(Named(project, "Init")->customText.text, stored);
     QCOMPARE(Named(project, "Init")->runOnInit, 1);
     QVERIFY(module.Reveal({"triggers", "trigger", "Init", {}}));
     QVERIFY(module.ConvertCurrentCodeToTrigger());
@@ -2913,11 +2915,12 @@ void TriggerModuleTests::UneditedTriggerCommentPreservesOriginalNewlines() {
     QVERIFY(unchangedBytes());
     stack->clear();
 
-    // 真正编辑注释仍入栈；保存前重复提交无额外命令，撤销可恢复 CRLF。
+    // 真正编辑注释仍入栈，换行照旧是原版编辑器认得的 CRLF；保存前重复提交无额外命令，撤销恢复原文。
     comment->setPlainText(QStringLiteral("第一行\n已修改\n"));
     module.CommitPendingEdits();
     QCOMPARE(stack->count(), 1);
-    QCOMPARE(Named(project, "Init")->description.text, std::string("第一行\n已修改\n"));
+    QCOMPARE(Named(project, "Init")->description.text, std::string("第一行\r\n已修改\r\n"));
+    QCOMPARE(comment->toPlainText(), QStringLiteral("第一行\n已修改\n"));
     QVERIFY(project.ProjectFingerprint() != originalFingerprint);
     module.CommitPendingEdits();
     QCOMPARE(stack->count(), 1);

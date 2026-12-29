@@ -4654,7 +4654,8 @@ void LiveEditorToolsTests::AskedForCodeIsWrittenAndCanGoBack() {
             && code.contains("function " + names.value("init_function").toString() + " takes nothing returns nothing")
             && code.contains(names.value("trigger_variable").toString() + " = CreateTrigger()"), qPrintable(Explain(done)));
         QCOMPARE(record().customTextFlag, 1);
-        QCOMPARE(QString::fromStdString(record().customText.text), code);
+        const auto stored = QString(code).replace("\n", "\r\n"); // 原版编辑器的文字框不认单独的 \n
+        QCOMPARE(QString::fromStdString(record().customText.text), stored);
         QCOMPARE(read("code", false, background).value("text").toString(), code);
         QCOMPARE(f.project.triggerUndoStack_->index(), before + 1);
 
@@ -4668,7 +4669,7 @@ void LiveEditorToolsTests::AskedForCodeIsWrittenAndCanGoBack() {
         QVERIFY(record().customTextFlag == 0 && !kept());
         QCOMPARE(read("trigger_text", false, background).value("text").toString(), body);
         f.project.triggerUndoStack_->redo();
-        QVERIFY(QString::fromStdString(record().customText.text) == code && kept());
+        QVERIFY(QString::fromStdString(record().customText.text) == stored && kept());
 
         // 整段换掉以后，原来的 T 对不上了；撤销回来又能用。
         const auto rewritten = edit({QJsonObject{{"op", "replace_trigger_code"}, {"trigger", target},

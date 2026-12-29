@@ -1,5 +1,6 @@
 #include "War3MapCore/Script/MapScript.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/Trigger/TriggerCodeEditing.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/TriggerDirectory.h"
@@ -161,12 +162,14 @@ void CreateAndCustom(const UiCatalog& catalog) {
     const auto* trigger = TriggerDocumentEditor::FindTrigger(document, id);
     Require(trigger && trigger->customTextFlag == 1 && trigger->customText.text.find("function InitTrig_Custom") != std::string::npos,
         "新建必须提供真实生产 init 名称骨架。");
+    const auto plain = TriggerCodeEditor::NormalizedText(trigger->customText);
+    Require(trigger->customText.text == Text::WithLineBreaks(plain, "\r\n") && plain != trigger->customText.text, "新写的代码用原版编辑器认得的换行。");
     const auto created = Wire(document, catalog);
     Check(TriggerCodeEditor::Replay(document, catalog, receipt, false)); Same(baseline, Wire(document, catalog));
     Check(TriggerCodeEditor::Replay(document, catalog, receipt, true)); Same(created, Wire(document, catalog));
     trigger = TriggerDocumentEditor::FindTrigger(document, id);
     auto bodyPlan = Take(TriggerCodeEditor::PrepareText(document, catalog, {CodeBlockKind::CustomTrigger, id},
-        trigger->customText.text + "// 作者注释\n"));
+        plain + "// 作者注释\n"));
     TriggerDocumentEditor::FindTrigger(document, id)->runOnInit = 1;
     const auto stale = Wire(document, catalog);
     Require(!TriggerCodeEditor::Apply(document, catalog, bodyPlan).Succeeded(), "custom metadata stale 不能丢弃修改。");

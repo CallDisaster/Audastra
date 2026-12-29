@@ -180,7 +180,7 @@ void UndoRedo(Fixture& fixture) {
     const auto redone = Take(Trigger::WtgWctCodec{}.Serialize(fixture.edited, fixture.catalog), "serialize redo");
     Require(redone.wtg == fixture.editedPair.wtg && redone.wct == fixture.editedPair.wct, "redo returns exact edited WTG/WCT bytes");
     const auto* created = Trigger::TriggerDocumentEditor::FindTrigger(fixture.edited, fixture.created);
-    Require(created && created->customText.text == "function InitTrig_NewLua()\n    gg_trg_NewLua = CreateTrigger()\nend\n",
+    Require(created && created->customText.text == "function InitTrig_NewLua()\r\n    gg_trg_NewLua = CreateTrigger()\r\nend\r\n",
         "new Lua wrapper emits its correct WE-named Lua skeleton and no JASS takes/endfunction");
 }
 

@@ -37,6 +37,8 @@ namespace War3Map::Text {
 struct LineSpan { std::size_t begin = 0, end = 0, next = 0; };
 // 按代码编辑器显示的行切开；空文本没有行，末尾的换行不多算一行。
 [[nodiscard]] std::vector<LineSpan> LineSpans(std::string_view text);
+// 各行照旧，换行一律写成 newline。
+[[nodiscard]] std::string WithLineBreaks(std::string_view text, std::string_view newline);
 
 // 不识别引号；保留空字段（包括末尾字段）。
 [[nodiscard]] std::vector<std::string_view> SplitPlain(std::string_view text, char separator);
