@@ -807,7 +807,7 @@ struct Editor {
     }
     bool CodeValueAllowed(StableId trigger, std::string_view function, const std::string& value) const {
         return PlainIdentifier(value) || preservedCode.contains({trigger, value})
-            || (allowNewCode && function != "CommentString" && value.find_first_of("\r\n") == std::string::npos);
+            || (allowNewCode && !limits.luaScript && function != "CommentString" && value.find_first_of("\r\n") == std::string::npos);
     }
     // “注释”动作的参数按 // 单行输出，不执行；单行文本不是新代码，换行可能夹带代码，任何批次都拒绝。
     static bool CommentText(std::string_view function, std::string_view value) {
@@ -829,6 +829,8 @@ struct Editor {
         return entry.recognized && entry.error.empty() && entry.module == module;
     }
     Status CodeRejected() const {
+        if (allowNewCode && limits.luaScript) return Status::Failure(kDomain, "TRIGGER_GRAPH_CODE_LANGUAGE",
+            "当前地图使用 Lua，触发器里不能写 JASS 代码；注释里也不能换行。");
         if (allowNewCode) return Status::Failure(kDomain, "TRIGGER_GRAPH_CODE_UNSUPPORTED",
             "代码类参数只接受写在引号里的一行代码；多行代码一行写一条“自定义代码”，或者用 replace_trigger_code 把整个触发器写成代码。注释里不能换行。");
         return Status::Failure(kDomain, "TRIGGER_GRAPH_CODE_UNSUPPORTED",

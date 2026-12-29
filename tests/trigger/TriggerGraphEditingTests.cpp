@@ -952,6 +952,10 @@ void TestWrittenCode() {
     Require(refused(apply({GraphReplaceTriggerCode{trigger, code}}, false), "TRIGGER_GRAPH_CODE_UNSUPPORTED"), "a trigger became code without being asked for");
     TriggerGraphEditLimits lua; lua.luaScript = true;
     Require(refused(apply({GraphReplaceTriggerCode{trigger, code}}, true, lua), "TRIGGER_GRAPH_CODE_LANGUAGE"), "JASS in a Lua map");
+    // 单独一条代码语句也一样，不能留到保存时才报错；原来就有的照旧放行。
+    Require(refused(apply({GraphReplaceTriggerText{trigger, "CustomScriptCode(\"call Bar()\")"}}, true, lua), "TRIGGER_GRAPH_CODE_LANGUAGE"),
+        "a line of JASS in a Lua map");
+    Require(apply({GraphReplaceTriggerText{trigger, body}}, true, lua).Succeeded(), "code that was there before stays allowed in a Lua map");
     Require(refused(apply({GraphReplaceTriggerCode{trigger, std::nullopt}}), "TRIGGER_GRAPH_CODE_GENERATOR_MISSING"), "no text and nobody to generate it");
     Require(DiffTriggerTexts(natural, f.doc, f.catalog).empty(), "refused code changes nothing");
 
