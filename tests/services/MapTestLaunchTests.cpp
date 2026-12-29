@@ -185,11 +185,13 @@ int wmain(int argc, wchar_t** argv) {
             auto quiet = Script::detail::LaunchVerifiedMapTestPlan(unseen);
             CloseHandle(running);
             Success(quiet, "an unseen test runs beside another game");
+            Require(quiet.value->lease->BesideOthers(), "its record says so");
             auto second = unseen; second.gameMapCopy = task("second-unseen");
             Require(Code(Script::detail::LaunchVerifiedMapTestPlan(second), "MAP_TEST_ALREADY_ACTIVE"), "one unseen test per game folder");
             auto watched = plan; watched.gameMapCopy = task("watched-beside-unseen"); watched.arguments = {L"--exit-code", L"0", L"0"};
             auto seen = Script::detail::LaunchVerifiedMapTestPlan(watched);
             Success(seen, "the author's test starts while an unseen one runs");
+            Require(!seen.value->lease->BesideOthers(), "a test on the screen takes the one place for ordinary games");
             WaitTerminal(seen.value->lease); WaitTerminal(quiet.value->lease);
             Success(seen.value->lease->Cleanup(), "watched run cleanup"); Success(quiet.value->lease->Cleanup(), "unseen run cleanup");
         }

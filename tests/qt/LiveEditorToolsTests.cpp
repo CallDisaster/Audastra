@@ -2937,6 +2937,21 @@ void LiveEditorToolsTests::LuaFileToolsShareAssetUndoAndRejectStaleText() {
     QCOMPARE(launches, 3);
     // 只准备的联动测试是 warvk 的工具：测试进程默认没装 warvk 包，不登记（装包后见 WarVKLinkPrepareGoesThroughHost）。
     QVERIFY(!f.tools->RegisteredToolNames().contains(QStringLiteral("map_test_prepare_warvk_link")));
+    // 屏幕上和后台可以同时开着一局：读结果、截图、结束时可以点名，原样转交。
+    QStringList asked;
+    f.tools->SetMapTestHandler([&asked](const QString& name, const QJsonObject& arguments) {
+        asked << name + (!arguments.contains("visible") ? QString() : arguments.value("visible").toBool() ? QStringLiteral(" shown") : QStringLiteral(" unseen"));
+        return QJsonObject{{"ok", true}};
+    });
+    for (const char* name : {"map_test_result", "map_test_capture", "map_test_stop"}) {
+        auto which = f.Context();
+        QVERIFY(f.tools->Invoke(name, which).value("ok").toBool());
+        for (const bool shown : {true, false}) { which.insert("visible", shown); QVERIFY(f.tools->Invoke(name, which).value("ok").toBool()); }
+        which.insert("visible", "yes"); // 不是真假值：到不了宿主
+        QVERIFY(!f.tools->Invoke(name, which).value("ok").toBool());
+    }
+    QCOMPARE(asked, QStringList({"map_test_result", "map_test_result shown", "map_test_result unseen", "map_test_capture", "map_test_capture shown",
+        "map_test_capture unseen", "map_test_stop", "map_test_stop shown", "map_test_stop unseen"}));
 
     QtProject::AssetState ambiguous;
     ambiguous.edits.push_back({path, path}); ambiguous.edits.push_back({path, path});

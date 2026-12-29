@@ -20,14 +20,14 @@ namespace QtCollab = War3Map::QtCollab;
 void MainWindow::SetupRoomMatch() {
     auto& session = room_->Session();
     roomGame_ = new War3Map::QtApp::RoomMatchGame(session, {
-        .busy = [this] { return RunningMapTest(false).isEmpty() ? LiveLinkPreparedBusy() : tr("这边还开着别的测试"); },
+        .busy = [this] { return RunningMapTest(false, false).isEmpty() ? LiveLinkPreparedBusy() : tr("这边还开着别的测试"); },
         .saving = [this] { return project_->savingMap_; },
         .area = [this](std::size_t players) { return MatchAreas(lastTogether_ ? lastTogether_->screen : QString(), 1, players); },
         .started = [this](const War3Map::QtApp::MapTestFolder& folder, const std::filesystem::path& testMap, std::shared_ptr<War3Map::Script::MapTestLaunchLease> lease, War3Map::QtApp::MatchTestRun* run) {
-            mapTestLease_ = std::move(lease);
-            mapTestScenario_.reset(); // 上一轮的结果不再作数
+            shownTest_ = {.lease = std::move(lease), .run = QString::fromStdString(folder.run)}; // 上一轮的结果不再作数
+            AuthorTookShownTest();
             FollowMatch(run);
-            WatchMapTest(folder, testMap, true, false, false);
+            WatchMapTest(shownTest_, folder, testMap, true, false, false);
             UpdateExportAvailability();
         },
         .report = [this](const std::vector<War3Map::Diagnostic>& diagnostics) { project_->AddDiagnostics(diagnostics); },

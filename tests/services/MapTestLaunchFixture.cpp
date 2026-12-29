@@ -156,7 +156,7 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring mode = argv[1];
     const std::filesystem::path marker = argv[2];
     const auto milliseconds = std::stoul(argv[3]);
-    if (milliseconds > 10000) return 3;
+    if (milliseconds > 60000) return 3;
     if (mode == L"--input-window") return InputFixture(marker, static_cast<DWORD>(milliseconds));
     if (mode == L"--exit-code") { Sleep(static_cast<DWORD>(milliseconds)); return std::stoi(argv[2]); }
     if (mode == L"--evidence") {

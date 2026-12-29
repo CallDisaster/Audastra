@@ -56,6 +56,7 @@ struct MapTestLaunchLease::Impl {
     std::shared_ptr<Services::RuntimeTestSession> runtimeEvidence;
     HDESK desktop = nullptr; // 后台测试的不可见桌面；进程都退出后随本记录关闭。
     bool cloaked = false; // 游戏窗口在用户桌面上隐身。
+    bool besideOthers = false;
     FILETIME launcherCreated{};
     bool launcherGameIdentity = false;
     std::atomic<std::uint32_t> inputSequence{0};
@@ -268,6 +269,14 @@ void* MapTestLaunchLease::HiddenDesktop() const noexcept {
 bool MapTestLaunchLease::Unseen() const noexcept {
 #ifdef _WIN32
     return impl_ && (impl_->desktop || impl_->cloaked);
+#else
+    return false;
+#endif
+}
+
+bool MapTestLaunchLease::BesideOthers() const noexcept {
+#ifdef _WIN32
+    return impl_ && impl_->besideOthers;
 #else
     return false;
 #endif
@@ -882,6 +891,7 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
     state->monitor = std::thread([raw = state.get()] { raw->Observe(); });
     // 所有拥有者分配在CreateProcess之前完成，内存不足不能留下已恢复却无lease的游戏。
     state->cloaked = plan.cloakedWindow;
+    state->besideOthers = plan.besideOthers;
     auto* rawState = state.get();
     auto lease = std::shared_ptr<MapTestLaunchLease>(new MapTestLaunchLease(std::move(state)));
     const std::weak_ptr<MapTestLaunchLease> weakLease = lease;

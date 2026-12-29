@@ -98,7 +98,7 @@ bool MainWindow::BuildHLuaMap(const std::filesystem::path& target, HLua::BuildTa
     if(!idsOnly) {
         hluaLastOutputSha256_=result.value->outputSha256;
         // 活动游戏仍使用上次测试的资料；另构建产物不能把其重载基线推进到新 hslk。
-        if(!mapTestLease_ || !mapTestLease_->IsActive() || !luaRuntimeMailbox_ || !LuaTestSessionCurrent()) {
+        if(!luaTestLease_ || !luaTestLease_->IsActive() || !luaRuntimeMailbox_ || !LuaTestSessionCurrent()) {
             hluaBuiltFrameworkSha256_=result.value->inputs.frameworkSha256;
             const auto plan=HLua::PrepareReload(*sources.value,"");
             if(plan.Succeeded())hluaBuiltHslkSha256_=plan.value->hslkSha256;

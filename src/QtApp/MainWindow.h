@@ -390,15 +390,32 @@ private:
         // 这张图正常测试时要由编辑器的启动器装入的东西（自带 Lua、扩展运行库、外部依赖、旧平台插件）；为空时不需要启动器。
         QStringList launcherNeeds;
     };
+    // 一局地图测试。看得见的和看不见的（助手的后台测试）各占一格，两局可以同时开着。
+    struct MapTestSlot {
+        std::shared_ptr<War3Map::Script::MapTestLaunchLease> lease; // 游戏结束、开始清理以后为空
+        // 助手启动测试时带的场景：记下结果文件，供 map_test_result 读回。
+        struct Scenario {
+            War3Map::Services::MapTestScenarioPlan plan;
+            std::filesystem::path resultPath;
+        };
+        std::optional<Scenario> scenario;
+        QString run; // 这一局的编号，截图放在它名下
+        int captures = 0;
+        // 游戏自己的截图没取到时，本局接下来一段时间直接用窗口捕获，不让每张截图都等满超时。
+        qint64 gameShotRetryAt = 0;
+
+        [[nodiscard]] bool Playing() const;
+    };
+    // 为什么现在不能再开一局（unseen：看不见的）；能开时为空。挡着的是后台那一局时，作者可以在这里结束它。
+    QString RunningMapTest(bool interactive, bool unseen);
     // 启动单人测试；成功返回空串，否则返回原因。interactive 为 false 时不弹窗（供助手调用）。
     // prepareOnly 非空时只准备联动测试副本、开始等游戏连接，不启动游戏；结果写进 prepareOnly。
-    // 还有一局测试在跑：为什么现在不能再开；没有时为空。看不见的后台测试，作者可以在这里结束它。
-    QString RunningMapTest(bool interactive);
     // match：几个窗口打一局，见 MatchTestActions.cpp。
     QString StartMapTest(bool interactive, bool hiddenDesktop = false, WarVKLiveLinkPreparedTest* prepareOnly = nullptr,
         const War3Map::QtApp::MatchTestChoice* match = nullptr);
-    // 游戏已经开起来（mapTestLease_）：登记副本，等它结束，清理。linked：这一局带着 WarVK 联动，它结束时联动也结束。
-    void WatchMapTest(const War3Map::QtApp::MapTestFolder& folder, const std::filesystem::path& testMap, bool interactive, bool fullscreen, bool linked);
+    // 游戏已经开起来（slot.lease）：登记副本，等它结束，清理。linked：这一局带着 WarVK 联动，它结束时联动也结束。
+    void WatchMapTest(MapTestSlot& slot, const War3Map::QtApp::MapTestFolder& folder, const std::filesystem::path& testMap,
+        bool interactive, bool fullscreen, bool linked);
     void TestMatch(); // 多开测试；房间里有人时也能和他们一起
     [[nodiscard]] War3Map::Result<War3Map::QtApp::MatchTestSeats> MatchSeats();
     [[nodiscard]] War3Map::Match::LocalMatchRequest MatchRequest(const War3Map::QtApp::MatchTestChoice& choice, const std::filesystem::path& gameRoot);
@@ -433,10 +450,14 @@ private:
     [[nodiscard]] QString LiveLinkPreparedBusy() const;
     // Agent 进游戏测试：map_test_start / map_test_stop / map_test_eval（MapTestAgentActions.cpp）。
     QJsonObject MapTestTool(const QString& name, const QJsonObject& arguments);
+    // 工具说的是哪一局：带了 visible 就按它；没带时是助手最近开的那一局，助手没开过就是作者自己开的。
+    [[nodiscard]] MapTestSlot& ToolTest(const QJsonObject& arguments);
+    [[nodiscard]] QString ToolTestEnded(const MapTestSlot& slot) const; // 这一局没在跑；另一格还开着时说明怎么看它
+    void AuthorTookShownTest(); // 屏幕上这一格换成了作者自己开的一局
     QJsonObject MapTestSteps(const QJsonObject& arguments);
     QJsonObject MapTestScenarioResult(const QJsonObject& arguments);
     QJsonObject MapTestCapture(const QJsonObject& arguments);
-    QJsonObject MapTestCaptureBurst(int frames, int interval);
+    QJsonObject MapTestCaptureBurst(MapTestSlot& slot, int frames, int interval);
     // 热重载与测试步骤共用：在后台对测试副本任务做脚本预检并生成 Lua 测试单元；thenInWorker 在同一后台线程接着执行。
     War3Map::Status RunLuaTestPreflight(War3Map::QtProject::MapSaveJob& task, const QString& label,
         const std::function<void()>& thenInWorker = {});
@@ -560,23 +581,15 @@ private:
     QAction* buildMapAction_ = nullptr;
     QAction* testMapAction_ = nullptr;
     QAction* matchTestAction_ = nullptr;
-    std::shared_ptr<War3Map::Script::MapTestLaunchLease> mapTestLease_;
+    MapTestSlot shownTest_, unseenTest_;
+    MapTestSlot* toolTest_ = nullptr; // 助手最近开的那一局；作者自己开的占了那一格以后为空
     QPointer<War3Map::QtApp::MatchTestRun> matchTest_;
     std::shared_ptr<War3Map::QtApp::MatchTestChoice> lastTogether_; // 上次和房间里的人一起时怎么坐的
     War3Map::QtApp::RoomMatchGame* roomGame_ = nullptr;
     std::unique_ptr<War3Map::QtApp::WarVKLiveLinkController> warvkLiveLink_;
     std::shared_ptr<War3Map::Services::MapTestWorkspaceLease> liveLinkPreparedFiles_;
-    // 助手启动测试时带的场景：启动前交给工程编进测试副本；启动后记下结果文件，供 map_test_result 读回。
+    // 助手启动测试时带的场景：启动前交给工程编进测试副本。
     std::optional<War3Map::Services::MapTestScenarioRequest> pendingMapTestScenario_;
-    struct MapTestScenarioRun {
-        War3Map::Services::MapTestScenarioPlan plan;
-        std::filesystem::path resultPath;
-    };
-    std::optional<MapTestScenarioRun> mapTestScenario_;
-    QString mapTestRunName_;
-    int mapTestCaptures_ = 0;
-    // 游戏自己的截图没取到时，本局接下来一段时间直接用窗口捕获，不让每张截图都等满超时。
-    qint64 mapTestGameShotRetryAt_ = 0;
     QAction* luaReloadAction_ = nullptr;
     QAction* luaAutoReloadAction_ = nullptr;
     std::optional<War3Map::Script::LuaTriggerUnit> luaTestGenerated_;
@@ -584,6 +597,7 @@ private:
     std::string luaTestMapBinding_;
     std::shared_ptr<War3Map::Services::LuaTestReloadController> luaReloadController_;
     std::shared_ptr<War3Map::Services::LuaTestMailboxSession> luaRuntimeMailbox_;
+    std::shared_ptr<War3Map::Script::MapTestLaunchLease> luaTestLease_; // 热重载连着的那一局；一次只连得上一局
     std::uint64_t luaTestGeneration_ = 0;
     std::filesystem::path luaTestSource_; // 启动测试时打开的地图
     std::optional<std::array<std::uint64_t, 2>> luaReloadSubmittedRevision_;

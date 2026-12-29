@@ -72,7 +72,7 @@ War3Map::Result<MatchTestSeats> MainWindow::MatchSeats() {
 }
 
 void MainWindow::TestMatch() {
-    if (const auto running = RunningMapTest(true); !running.isEmpty()) return ShowStatusMessage(running);
+    if (const auto running = RunningMapTest(true, false); !running.isEmpty()) return ShowStatusMessage(running);
     const auto refuse = [this](const QString& why) { QMessageBox::information(this, tr("多开测试"), why); };
     const auto seats = MatchSeats();
     if (!seats.Succeeded()) return refuse(QString::fromStdString(seats.diagnostics.front().message));
@@ -130,7 +130,7 @@ void MainWindow::FollowMatch(Match::LocalMatch match) {
     for (const auto& window : match.windows) games.push_back({window.left, window.top, window.width, window.height});
     const std::shared_ptr<Match::MatchServer> server = std::move(match.server);
     auto* run = new Run({tr("多开测试"), [server] { return server->TakeNews(); }, [server] { return server->Count(); }, {}, [server] { server->Start(); }, [server] { server->GoOn(); }, [] {}},
-        std::move(players), mapTestLease_, this);
+        std::move(players), shownTest_.lease, this);
     run->SitBeside(games);
     FollowMatch(run);
 }

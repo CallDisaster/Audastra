@@ -529,7 +529,7 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
             put(probe->role + QStringLiteral("-played"), "1");
         }, milliseconds + 60000});
         if (words.value(0) == probe->role) steps.push_back({"match-stop", [has, others] { return has(others + QStringLiteral("-played")); }, [click] { click("roomMatchStop"); }, 60000, 500});
-        steps.push_back({"match-over", [this, matches, session] { return matches->Current().stage == Stage::Over && RunningMapTest(false).isEmpty() && session->Settled(); }, [matches, probe, shot, picture, finish] {
+        steps.push_back({"match-over", [this, matches, session] { return matches->Current().stage == Stage::Over && RunningMapTest(false, false).isEmpty() && session->Settled(); }, [matches, probe, shot, picture, finish] {
             const auto tally = matches->Count();
             QJsonArray news;
             for (const auto& row : matches->Rows())

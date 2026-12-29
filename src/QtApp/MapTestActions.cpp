@@ -93,18 +93,30 @@ void MainWindow::SweepLeftoverMapTestCopies() {
     worker->start(QThread::LowestPriority);
 }
 
-QString MainWindow::RunningMapTest(bool interactive) {
-    if (!mapTestLease_ || !mapTestLease_->IsActive()) return {};
-    if (matchTest_ && matchTest_->Playing()) {
-        if (interactive) matchTest_->ShowWindow();
-        return tr("多开测试还在进行，请先结束它。");
+bool MainWindow::MapTestSlot::Playing() const {
+    return lease && lease->IsActive();
+}
+
+QString MainWindow::RunningMapTest(bool interactive, bool unseen) {
+    // 开着它就不能再开别的：热重载连着它（一次只连得上一局），或者游戏里要接的地方认不出、没法和别的魔兽并排。
+    const auto alone = [this](const MapTestSlot& test) {
+        return test.Playing() && (luaTestLease_ == test.lease || (test.lease->Unseen() && !test.lease->BesideOthers()));
+    };
+    if (unseen && alone(shownTest_)) return tr("用了 Lua 的地图一次只能开一局测试，屏幕上那一局还开着，请先退出游戏。");
+    if (!unseen && shownTest_.Playing()) {
+        if (matchTest_ && matchTest_->Playing()) {
+            if (interactive) matchTest_->ShowWindow();
+            return tr("多开测试还在进行，请先结束它。");
+        }
+        return interactive ? tr("上一轮测试游戏仍在运行，请先退出游戏再测试。")
+            : tr("屏幕上的那一局测试还开着，请先退出游戏。不带 visible 的后台测试可以和它同时开着。");
     }
-    if (!mapTestLease_->Unseen()) return tr("上一轮测试游戏仍在运行，请先退出游戏再测试。");
+    if (!(unseen ? unseenTest_.Playing() : alone(unseenTest_))) return {};
     // 后台测试看不见，用户没法自己退出：点“测试”时问一下是否结束它。
     if (!interactive) return tr("上一轮后台测试仍在运行，请先用 map_test_stop 结束。");
     if (QMessageBox::question(this, tr("地图测试"), tr("Agent 的后台测试还在运行（不显示在屏幕上）。结束它，再开始本次测试？"))
         != QMessageBox::Yes) return tr("后台测试仍在运行。");
-    if (const auto stopped = mapTestLease_->Stop(); !stopped.Succeeded()) return tr("后台测试没能结束，请稍后再试。");
+    if (const auto stopped = unseenTest_.lease->Stop(); !stopped.Succeeded()) return tr("后台测试没能结束，请稍后再试。");
     return tr("已结束后台测试，请再点一次“测试”。");
 }
 
@@ -120,7 +132,9 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     };
     const auto busy = [this](const QString& text) { ShowStatusMessage(text); return text; };
     if (project_->savingMap_) return tr("保存或测试准备正在进行，请稍后再试。");
-    if (const auto running = RunningMapTest(interactive); !running.isEmpty()) return busy(running);
+    // 联动只连得上一个游戏：只准备联动测试时，两格都得空着。
+    if (prepareOnly && (shownTest_.Playing() || unseenTest_.Playing())) return busy(tr("还有测试游戏在运行，请先退出它再准备联动测试。"));
+    if (const auto running = RunningMapTest(interactive, hiddenDesktop); !running.isEmpty()) return busy(running);
     if (!project_->archiveSession_ || project_->sourceArchivePath_.empty()) return busy(tr("请先打开一张地图，再运行测试。"));
     if (const auto linked = LiveLinkPreparedBusy(); !linked.isEmpty()) return busy(linked);
     if (room_) room_->TakeInBefore(true); // 先收进来再问：测试的就是问过的这些
@@ -136,13 +150,16 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     const bool testHotReload = ownedLua && !match && settings.value("mapTest/hotReloadEnabled", true).toBool();
     luaTestGenerated_.reset(); luaTestMapBinding_.clear(); luaReloadController_.reset();
     luaTestInstalledBindings_.reset();
-    luaRuntimeMailbox_.reset();
+    luaRuntimeMailbox_.reset(); luaTestLease_.reset();
     luaFileReload_ = false; luaFileQueue_.clear(); luaFileBaseline_.clear();
     luaFileFrozenBaseline_.clear(); luaFileVmGeneration_ = 0;
     luaRuntimeDiagnosticSequence_ = 0; luaReloadLastStatus_.clear();
     if (luaReloadPoll_) luaReloadPoll_->stop();
-    // 新一轮测试开始后，上一轮的场景结果不再作数；这一轮没启动成功时读结果也不会拿到旧结果。
-    mapTestScenario_.reset();
+    // 新一轮测试开始后，这一格上一轮的场景结果不再作数；这一轮没启动成功时读结果也不会拿到旧结果。
+    auto& slot = hiddenDesktop ? unseenTest_ : shownTest_;
+    slot.scenario.reset();
+    if (interactive) AuthorTookShownTest();
+    else toolTest_ = &slot;
     auto request = War3Map::QtApp::ReadMapTestSettings();
     if (request.gameRoot.empty()) return fail(tr("地图测试"), tr("请在应用设置中选择 Warcraft III 安装目录。"), false);
     request.useOwnedLuaRuntime = ownedLua;
@@ -417,7 +434,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
         liveLinkPreparedFiles_ = folder.files;
         folder.Register(Services::MapTestCopyKind::Prepared);
         // 上一局的清理定时器认的是自己的租约：清掉旧租约，它不会把这次的联动当成自己那局结束掉。
-        mapTestLease_.reset();
+        shownTest_.lease.reset(); unseenTest_.lease.reset();
         StartWarVKLiveLink(std::move(liveLink->pipeName), omittedObjects);
         if (auto* link = warvkLiveLink_.get()) {
             connect(link, &War3Map::QtApp::WarVKLiveLinkController::StatusChanged, this,
@@ -438,20 +455,21 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
         return {};
     }
     // 仅用户点击测试时发起游戏；预检、SHA与复制均在低优先级worker完成。
-    mapTestLease_ = launched.value->lease;
+    slot.lease = launched.value->lease;
     if (localMatch) FollowMatch(std::move(*localMatch));
     if (liveLink) StartWarVKLiveLink(std::move(liveLink->pipeName), omittedObjects);
-    else {
+    else if (!hiddenDesktop || !shownTest_.Playing()) { // 联动连着的是屏幕上那一局，后台另开一局时不动它
         warvkLiveLink_.reset();
         SyncWarVKClipPlanes();
         statusLiveLink_->hide();
     }
-    mapTestRunName_ = QString::fromStdString(folder.run); mapTestCaptures_ = 0; mapTestGameShotRetryAt_ = 0;
+    slot.run = QString::fromStdString(folder.run); slot.captures = 0; slot.gameShotRetryAt = 0;
     War3Map::RunLog::Info("测试", "已启动：启动器进程 " + std::to_string(launched.value->launcherProcessId)
         + "，测试地图 " + War3Map::IO::PathUtf8(artifact.value->testMap));
-    if (scenarioPlan) mapTestScenario_ = MapTestScenarioRun{std::move(*scenarioPlan), scenarioResult};
+    if (scenarioPlan) slot.scenario = MapTestSlot::Scenario{std::move(*scenarioPlan), scenarioResult};
     if (launched.value->luaMailbox) {
         luaRuntimeMailbox_ = launched.value->luaMailbox;
+        luaTestLease_ = slot.lease;
         luaTestGeneration_ = project_->editRevision_.Generation();
         luaTestSource_ = project_->sourceArchivePath_;
     }
@@ -480,12 +498,13 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     if (match) ShowStatusMessage(tr("已启动多开测试 · 独立副本 · 原图与当前编辑保留"));
     else ShowStatusMessage((request.optimizeSlk ? tr("已启动地图测试 · SLK 测试副本 · 原图与当前编辑保留")
         : tr("已启动地图测试 · 独立副本 · 原图与当前编辑保留")) + luaNote);
-    WatchMapTest(folder, artifact.value->testMap, interactive, display.windowMode == Services::MapTestWindowMode::Fullscreen, liveLink.has_value());
+    WatchMapTest(slot, folder, artifact.value->testMap, interactive, display.windowMode == Services::MapTestWindowMode::Fullscreen, liveLink.has_value());
     return {};
 }
 
-void MainWindow::WatchMapTest(const War3Map::QtApp::MapTestFolder& folder, const std::filesystem::path& testMap, bool interactive, bool fullscreen, bool linked) {
-    const auto lease = mapTestLease_;
+void MainWindow::WatchMapTest(MapTestSlot& slot, const War3Map::QtApp::MapTestFolder& folder, const std::filesystem::path& testMap,
+    bool interactive, bool fullscreen, bool linked) {
+    const auto lease = slot.lease;
     const auto registeredProcesses = std::make_shared<std::vector<std::uint32_t>>(lease ? lease->ProcessIds() : std::vector<std::uint32_t>{});
     if (lease) folder.Register(*lease);
     PublishEvent(War3Map::Plugins::EventId::kTestStarted,
@@ -495,7 +514,7 @@ void MainWindow::WatchMapTest(const War3Map::QtApp::MapTestFolder& folder, const
     auto* cleanup = new QTimer(this);
     cleanup->setInterval(2000);
     QElapsedTimer running; running.start();
-    connect(cleanup, &QTimer::timeout, this, [this, cleanup, lease, folder, interactive, registeredProcesses, fullscreen, running, linked] {
+    connect(cleanup, &QTimer::timeout, this, [this, &slot, cleanup, lease, folder, interactive, registeredProcesses, fullscreen, running, linked] {
         if (lease && lease->IsActive()) {
             // 启动器随后才起游戏进程：进程换了就补记，免得编辑器先关掉以后，下次启动把还在玩的那局的副本当成没人用。
             if (auto ids = lease->ProcessIds(); !ids.empty() && ids != *registeredProcesses) {
@@ -556,16 +575,18 @@ void MainWindow::WatchMapTest(const War3Map::QtApp::MapTestFolder& folder, const
             }
         });
         connect(worker, &QThread::finished, worker, &QObject::deleteLater);
-        if (mapTestLease_ == lease) {
+        if (lease && luaTestLease_ == lease) {
             // Starting时尚无game PID；启动失败也须停止本局轮询，不能留下永久初始化提示。
             if (luaRuntimeMailbox_) PollLuaTestReload();
             if (luaReloadPoll_) luaReloadPoll_->stop();
-            luaRuntimeMailbox_.reset(); luaReloadController_.reset();
+            luaRuntimeMailbox_.reset(); luaReloadController_.reset(); luaTestLease_.reset();
             luaFileReload_ = false; luaFileQueue_.clear();
-            mapTestLease_.reset();
-            if (linked) EndWarVKLiveLink();
             if (luaReloadAction_) luaReloadAction_->setEnabled(false);
             UpdateLuaReloadPending();
+        }
+        if (slot.lease == lease) { // 这一格还没有开下一局
+            slot.lease.reset();
+            if (linked) EndWarVKLiveLink();
         }
         // 末次诊断查询先完成，随后才允许清理持有生命周期锁核验大图。
         // 否则后台清理先获锁时，GUI上的邮箱归属查询会等待整图SHA。

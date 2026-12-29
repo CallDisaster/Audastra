@@ -40,6 +40,8 @@
 #include "WorldOutlinerModel.h"
 #include "WorldAnimationPlayer.h"
 #include "MapSaveJob.h"
+#include "MapTestFolder.h"
+#include "../../src/ScriptBuild/MapTestLaunchInternal.h"
 #include "War3MapCore/Services/TerrainMinimapSave.h"
 #include "ProjectSaveJob.h"
 #include "LiveEditorTools.h"
@@ -695,6 +697,7 @@ private slots:
     void RecoveryProjectSavesBackToOriginalMap();
     void TestMapSnapshotPreservesSourceDirtyRevisionAndUndo();
     void TestMapSnapshotRejectsStaleInitializationScript();
+    void AuthorsTestAndTheAssistantsRunSideBySide();
     void ThirdPartyPluginRunsInMainWindow();
     void MapTestPrepareHooksFollowWarVKPackage();
     void TroublemakerLeavesWarVKPrepareAlone();
@@ -4795,7 +4798,85 @@ void NativeWorkbenchTests::TestMapSnapshotRejectsStaleInitializationScript() {
     QVERIFY(window.project_->sourceArchivePath_ == source);
     QVERIFY(window.project_->mapEdits_->IsDirty());
     QVERIFY(window.project_->HasUnsavedMapChanges());
-    QVERIFY(!window.mapTestLease_);
+    QVERIFY(!window.shownTest_.lease && !window.unseenTest_.lease);
+}
+
+// 屏幕上作者那一局和助手的后台那一局可以同时开着，工具分得清是哪一局。游戏用原创的小程序代替。
+void NativeWorkbenchTests::AuthorsTestAndTheAssistantsRunSideBySide() {
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    QVERIFY(QDir().mkpath(fixture.filePath("game")));
+    QVERIFY(QFile::copy(QString::fromUtf8(AUDASTRA_LAUNCH_FIXTURE), fixture.filePath("fakeWarcraft.exe")));
+    War3Map::Services::MapTestLaunchPlan plan;
+    plan.workingDirectory = NativePath(fixture.filePath("game"));
+    plan.executable = NativePath(fixture.filePath("fakeWarcraft.exe"));
+    plan.testMap = NativePath(fixture.filePath("input.w3x"));
+    QVERIFY(MakeArchive(plan.testMap, 420).Succeeded());
+    plan.testMapSha256 = *War3Map::Sha256File(plan.testMap).value;
+    plan.executableSha256 = *War3Map::Sha256File(plan.executable).value;
+    const auto start = [&](const char* name, bool unseen) {
+        plan.gameMapCopy = plan.workingDirectory / "Maps" / "Audastra" / name / "test.w3x";
+        plan.arguments = {L"--parent", NativePath(fixture.filePath(QString::fromLatin1(name) + "-ended")).wstring(), L"60000"};
+        plan.cloakedWindow = plan.besideOthers = unseen;
+        return War3Map::Script::detail::LaunchVerifiedMapTestPlan(plan);
+    };
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    auto& shown = window.shownTest_;
+    auto& unseen = window.unseenTest_;
+    const auto watch = [&](MainWindow::MapTestSlot& slot, const char* name) {
+        War3Map::QtApp::MapTestFolder folder{name, NativePath(fixture.filePath("copies")), {}};
+        QVERIFY(QDir().mkpath(fixture.filePath(QStringLiteral("copies/") + name)));
+        auto files = War3Map::Services::FreezeMapTestWorkspace(folder.Path()); QVERIFY(files.Succeeded());
+        folder.files = *files.value;
+        slot.run = QString::fromLatin1(name);
+        window.WatchMapTest(slot, folder, plan.testMap, false, false, false);
+    };
+
+    // 只有后台那一局：作者照样能开自己的，后台不能再开一局。
+    const auto helper = start("helper", true);
+    QVERIFY2(helper.Succeeded(), helper.Succeeded() ? "" : helper.diagnostics.back().message.c_str());
+    unseen.lease = helper.value->lease; window.toolTest_ = &unseen;
+    QVERIFY(unseen.Playing());
+    QCOMPARE(window.RunningMapTest(false, false), QString());
+    QVERIFY(window.RunningMapTest(false, true).contains("map_test_stop"));
+    // 热重载连着它时一次只能开一局。
+    window.luaTestLease_ = unseen.lease;
+    QVERIFY(!window.RunningMapTest(false, false).isEmpty());
+    window.luaTestLease_.reset();
+    watch(unseen, "helper");
+
+    // 两局都开着：各自都不能再开；工具不点名时说的是助手自己那一局。
+    const auto author = start("author", false);
+    QVERIFY2(author.Succeeded(), author.Succeeded() ? "" : author.diagnostics.back().message.c_str());
+    shown.lease = author.value->lease;
+    watch(shown, "author");
+    QVERIFY(!window.RunningMapTest(false, false).isEmpty() && !window.RunningMapTest(false, true).isEmpty());
+    QVERIFY(&window.ToolTest({}) == &unseen && &window.ToolTest({{"visible", true}}) == &shown && &window.ToolTest({{"visible", false}}) == &unseen);
+    window.AuthorTookShownTest();
+    QVERIFY(&window.ToolTest({}) == &unseen);
+
+    // 助手收拾自己的：先结束后台那一局，再叫一次也不会碰作者那一局。
+    QVERIFY(window.MapTestTool("map_test_stop", {}).value("stopped").toBool());
+    QTRY_VERIFY_WITH_TIMEOUT(!unseen.lease, 15000);
+    QVERIFY(shown.Playing());
+    QCOMPARE(window.RunningMapTest(false, true), QString());
+    auto again = window.MapTestTool("map_test_stop", {});
+    QVERIFY(again.value("ok").toBool() && !again.value("stopped").toBool() && again.value("message").toString().contains("visible: true"));
+    QCOMPARE(window.MapTestTool("map_test_capture", {}).value("code").toString(), QString("MAP_TEST_NOT_RUNNING"));
+    // 助手没开过测试时说的就是作者那一局，也一样不会顺手关掉。
+    window.toolTest_ = nullptr;
+    QVERIFY(window.MapTestTool("map_test_result", {}).value("game_running").toBool());
+    again = window.MapTestTool("map_test_stop", {});
+    QVERIFY(!again.value("stopped").toBool() && again.value("message").toString().contains("visible: true") && shown.Playing());
+    window.luaTestLease_ = shown.lease;
+    QVERIFY(!window.RunningMapTest(false, true).isEmpty());
+    window.luaTestLease_.reset();
+
+    // 点了名才结束。
+    QVERIFY(window.MapTestTool("map_test_stop", {{"visible", true}}).value("stopped").toBool());
+    QTRY_VERIFY_WITH_TIMEOUT(!shown.lease, 15000);
+    QCOMPARE(window.RunningMapTest(false, false), QString());
+    for (const char* name : {"helper", "author"}) // 后台清理完
+        QTRY_VERIFY_WITH_TIMEOUT(!QDir(fixture.filePath(QStringLiteral("copies/") + name)).exists(), 15000);
 }
 
 void NativeWorkbenchTests::SaveMapInPlaceWritesBackAndKeepsBackups() {
