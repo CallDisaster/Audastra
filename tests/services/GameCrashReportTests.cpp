@@ -101,6 +101,19 @@ void NamesTheDriverBehindSystemLibraries() {
     Require(Crash({"ntdll.dll", "ydwar3.dll"}).Advice(IO::FileVersion{1, 23, 0, 6352}).find("1.24") != std::string::npos, "the runtime behind a system library");
 }
 
+// 按钮位置超出格子的那一种，写明去哪里改；别的版本、别的地址、别人调用的都不算。
+void NamesTheButtonOutsideTheGrid() {
+    const auto crash = [](const std::string& place, const char* module = "Game.dll") {
+        return *Script::ParseGameCrashReport("encountered a critical error:\nException:\t0xC0000005 (ACCESS_VIOLATION) at 0023:6F38BCE3\n---\n"
+            "Address  Frame    Logical addr  Module\n6F38BCE3 0019F000 " + place + " C:\\Games\\" + module + "\n6F38D75B 0019F010 0001:0038C75B C:\\Games\\Game.dll\n");
+    };
+    const auto advice = crash("0001:0038BCE3").Advice(IO::FileVersion{1, 27, 0, 52240});
+    Require(advice.find("按钮位置 X 填 0 到 3，Y 填 0 到 2") != std::string::npos && advice.find("-11") != std::string::npos, "where to look and what to write");
+    Require(!crash("0001:0036C40E").Advice(IO::FileVersion{1, 26, 0, 6401}).empty(), "every version has its own place");
+    Require(crash("0001:0038BCE3").Advice(IO::FileVersion{1, 26, 0, 6401}).empty() && crash("0001:0038BCE4").Advice(IO::FileVersion{1, 27, 0, 52240}).empty()
+        && crash("0001:0038BCE3").Advice(std::nullopt).empty() && crash("0001:0038BCE3", "d3d9.dll").Advice(IO::FileVersion{1, 27, 0, 52240}).empty(), "nothing else");
+}
+
 // 游戏目录里装的插件出错，写明是哪一个；它调用 Storm.dll 出的错也算它的。
 void NamesThePluginOfThePlayer() {
     const IO::FileVersion game{1, 27, 0, 52240};
@@ -146,7 +159,7 @@ void FindsTheNewestOneOfThisRun() {
 }
 
 int main() {
-    try { KeepsTheUsefulLinesOnly(); OtherErrorsAndDamagedText(); SaysWhichGameTheRuntimeNeeds(); NamesTheDriverBehindSystemLibraries(); NamesThePluginOfThePlayer(); FindsTheNewestOneOfThisRun();
+    try { KeepsTheUsefulLinesOnly(); OtherErrorsAndDamagedText(); SaysWhichGameTheRuntimeNeeds(); NamesTheDriverBehindSystemLibraries(); NamesTheButtonOutsideTheGrid(); NamesThePluginOfThePlayer(); FindsTheNewestOneOfThisRun();
         std::cout << "Game crash report tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

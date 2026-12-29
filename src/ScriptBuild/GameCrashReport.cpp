@@ -58,6 +58,14 @@ const std::string* Culprit(const std::vector<std::string>& stack) {
     }
     return storm ? storm : stack.empty() ? nullptr : &stack.front();
 }
+// 显示命令按钮的那段代码不看位置对不对，按钮不在 4×3 的格子里就崩在这里。地址是用同一张图在各个版本的游戏里试出来的；
+// 1.27b 不会崩，它自己把按钮挪到空格子里。
+bool ShowsCommandButton(const IO::FileVersion& game, std::string_view place) {
+    static constexpr std::array<std::pair<IO::FileVersion, std::string_view>, 6> places{{
+        {{1, 22, 0, 6328}, "0001:0036B81E"}, {{1, 24, 1, 6374}, "0001:0036CE8E"}, {{1, 24, 4, 6387}, "0001:0036CF4E"},
+        {{1, 25, 1, 6397}, "0001:0036C1DE"}, {{1, 26, 0, 6401}, "0001:0036C40E"}, {{1, 27, 0, 52240}, "0001:0038BCE3"}}};
+    return std::ranges::any_of(places, [&](const auto& known) { return known.first == game && place.ends_with(known.second); });
+}
 } // namespace
 
 std::optional<GameCrashReport> ParseGameCrashReport(std::string_view text) {
@@ -133,6 +141,9 @@ std::string GameCrashReport::Summary() const {
 std::string GameCrashReport::Advice(const std::optional<IO::FileVersion>& game) const {
     const auto* place = Culprit(stack);
     const auto module = place ? Module(*place) : std::string();
+    if (module == "game.dll" && game && ShowsCommandButton(*game, *place))
+        return "多半是有技能、单位或物品的按钮位置不在 4×3 的格子里，选中单位、要显示这个按钮时就会这样。"
+            "到物体编辑器里改：按钮位置 X 填 0 到 3，Y 填 0 到 2；要藏起来，X 填 0、Y 填 -11，两个一起填。";
     // YDWE 1.32.13 的 ydwar3.dll 在 1.22 和 1.23 里开局几秒就出错，1.24 以后的都正常。
     if (module.starts_with("yd") && game && *game >= IO::FileVersion{1, 22} && *game < IO::FileVersion{1, 24})
         return "YDWE 的运行库在 1.22 和 1.23 里会这样出错，设置里选的魔兽是 " + IO::VersionText(*game) + "，请换成 1.24 到 1.27 的。";
