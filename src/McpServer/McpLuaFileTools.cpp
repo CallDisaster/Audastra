@@ -128,7 +128,7 @@ std::vector<ToolDefinition> LuaFileToolDefinitions() {
             {"lua_delete_sha256", QJsonObject{{"type", "string"}, {"pattern", "^[0-9a-f]{64}$"}}}}, {});
     add("map_test_result", "读回本次测试场景写出的结果：记录行、断言通过/失败数、读取的变量、是否已开始与执行完"
         "（游戏写入的资源路径只给 loaded_files 个数）；场景开始前每 2 秒给测试游戏发空格越过“按任意键继续”；"
-        "未执行完时在 wait_ms 内等待。另返回本次运行库只读证据（会话/地图/进程/VM身份、载入、握手、超时或身份拒绝及时间）；没有场景时也可查询运行库证据。"
+        "未执行完时在 wait_ms 内等待。游戏不是正常退出时带 game_ended：crashed 为 true 是出错退出，message 写着错在哪、出错报告在哪个文件。另返回本次运行库只读证据（会话/地图/进程/VM身份、载入、握手、超时或身份拒绝及时间）；没有场景时也可查询运行库证据。"
         "warvk_live_link 是作者测试或只准备的联动测试的 WarVK 联动状态（未开启时 enabled 为 false；sent_camera 是编辑器交给客户端发出的最后一个视口镜头，game_camera 是游戏回传的实际镜头与 view/projection 矩阵）", ToolPermission::External,
         {{"wait_ms", QJsonObject{{"type", "integer"}, {"minimum", 0}, {"maximum", 600000}, {"default", 30000}}}, {"visible", which}}, {});
     add("map_test_capture", "截取本次测试游戏的当前画面，存为 PNG 并返回路径与截取方式。由游戏自己截图（看不见的测试也能截）；"

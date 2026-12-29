@@ -203,9 +203,19 @@ void MainWindow::AuthorTookShownTest() {
 }
 
 QString MainWindow::ToolTestEnded(const MapTestSlot& slot) const {
-    if (&slot == &unseenTest_ && shownTest_.Playing()) return tr("后台没有测试在运行。屏幕上还开着一局，说的是它时请带 visible: true。");
-    if (&slot == &shownTest_ && unseenTest_.Playing()) return tr("屏幕上没有测试在运行。后台还开着一局，说的是它时请带 visible: false。");
-    return tr("没有正在运行的测试游戏。");
+    // slot.ended：上一局不是正常退出时，顺便说出怎么结束的。
+    if (&slot == &unseenTest_ && shownTest_.Playing()) return tr("后台没有测试在运行。屏幕上还开着一局，说的是它时请带 visible: true。") + slot.ended;
+    if (&slot == &shownTest_ && unseenTest_.Playing()) return tr("屏幕上没有测试在运行。后台还开着一局，说的是它时请带 visible: false。") + slot.ended;
+    return tr("没有正在运行的测试游戏。") + slot.ended;
+}
+
+void MainWindow::AddHowTestEnded(const MapTestSlot& slot, QJsonObject& result) {
+    const auto run = slot.run;
+    if (run.isEmpty()) return;
+    // 退出代码和游戏自己的出错报告在后台收尾时才读，游戏刚结束时等它一下。
+    QElapsedTimer waited; waited.start();
+    while (slot.run == run && !slot.settled && waited.elapsed() < 15000) Pause(100);
+    if (slot.run == run && !slot.ended.isEmpty()) result.insert("game_ended", QJsonObject{{"crashed", slot.crashed}, {"message", slot.ended}});
 }
 
 QJsonObject MainWindow::MapTestScenarioResult(const QJsonObject& arguments) {
@@ -225,13 +235,18 @@ QJsonObject MainWindow::MapTestScenarioResult(const QJsonObject& arguments) {
             {"status", v.status}, {"host_deadline", v.hostDeadline}};
     };
     auto runtime = readRuntime(slot.lease);
-    if (!slot.scenario) return QJsonObject{{"ok", true}, {"runtime_evidence", runtime},
-        {"game_running", slot.Playing()}, {"scenario_present", false},
-        {"warvk_live_link", WarVKLiveLinkStatusJson()}};
+    if (!slot.scenario) {
+        QJsonObject result{{"ok", true}, {"runtime_evidence", runtime},
+            {"game_running", slot.Playing()}, {"scenario_present", false},
+            {"warvk_live_link", WarVKLiveLinkStatusJson()}};
+        if (!slot.Playing()) AddHowTestEnded(slot, result);
+        return result;
+    }
     const int wait = std::clamp(arguments.value("wait_ms").toInt(30000), 0, 600000);
     // 等待期间照常处理事件，别的请求可能结束或重开测试：只看开始等待时的这一局。
     const auto scenario = *slot.scenario;
     const auto lease = slot.lease;
+    const auto run = slot.run;
     QElapsedTimer clock; clock.start();
     std::optional<Services::MapTestScenarioReport> report;
     bool running = true;
@@ -258,6 +273,7 @@ QJsonObject MainWindow::MapTestScenarioResult(const QJsonObject& arguments) {
     QJsonObject result{{"ok", true}, {"game_running", running},
         {"runtime_evidence", runtime}, {"warvk_live_link", WarVKLiveLinkStatusJson()},
         {"result_file", QString::fromStdWString(scenario.resultPath.wstring())}};
+    if (!running && slot.run == run) AddHowTestEnded(slot, result);
     if (!report) {
         result.insert("started", false); result.insert("finished", false); result.insert("written", false);
         result.insert("message", running ? tr("场景还没有写出结果；游戏可能仍在载入或场景在等待。") : tr("游戏已退出，场景没有写出结果。"));

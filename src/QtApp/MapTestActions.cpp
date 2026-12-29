@@ -155,9 +155,9 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     luaFileFrozenBaseline_.clear(); luaFileVmGeneration_ = 0;
     luaRuntimeDiagnosticSequence_ = 0; luaReloadLastStatus_.clear();
     if (luaReloadPoll_) luaReloadPoll_->stop();
-    // 新一轮测试开始后，这一格上一轮的场景结果不再作数；这一轮没启动成功时读结果也不会拿到旧结果。
+    // 新一轮测试开始后，这一格上一轮的结果和怎么结束的都不再作数；这一轮没启动成功时也不会拿旧的充数。
     auto& slot = hiddenDesktop ? unseenTest_ : shownTest_;
-    slot.scenario.reset();
+    slot.scenario.reset(); slot.run.clear(); slot.ended.clear();
     if (interactive) AuthorTookShownTest();
     else toolTest_ = &slot;
     auto request = War3Map::QtApp::ReadMapTestSettings();
@@ -505,6 +505,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
 void MainWindow::WatchMapTest(MapTestSlot& slot, const War3Map::QtApp::MapTestFolder& folder, const std::filesystem::path& testMap,
     bool interactive, bool fullscreen, bool linked) {
     const auto lease = slot.lease;
+    slot.settled = false; slot.ended.clear();
     const auto registeredProcesses = std::make_shared<std::vector<std::uint32_t>>(lease ? lease->ProcessIds() : std::vector<std::uint32_t>{});
     if (lease) folder.Register(*lease);
     PublishEvent(War3Map::Plugins::EventId::kTestStarted,
@@ -562,17 +563,16 @@ void MainWindow::WatchMapTest(MapTestSlot& slot, const War3Map::QtApp::MapTestFo
         // 全屏一启动就退出，多半是显卡或系统不接受游戏要的显示模式。
         const auto advice = fullscreen && running.elapsed() < 30000
             ? tr("\n\n全屏打不开时，可以在“设置 → 地图测试”把窗口方式改成“窗口化”或“无边框窗口化”。") : QString();
-        connect(worker, &QThread::finished, this, [this, result, interactive, advice] {
+        connect(worker, &QThread::finished, this, [this, &slot, run = QString::fromStdString(folder.run), result, interactive, advice] {
             project_->AddDiagnostics(result->diagnostics);
-            if (interactive) for (const auto& diagnostic : result->diagnostics) {
-                if (diagnostic.code == "MAP_TEST_PROCESS_EXIT") {
-                    // 多半是作者自己中途结束的：写在状态栏和诊断里就够了，不弹窗。
-                    if (diagnostic.severity == War3Map::DiagnosticSeverity::Error || !advice.isEmpty())
-                        QMessageBox::warning(this, tr("地图测试已退出"), QString::fromStdString(diagnostic.message) + advice);
-                    else statusBar()->showMessage(QString::fromStdString(diagnostic.message), 10000);
-                    break;
-                }
-            }
+            const auto ending = std::ranges::find(result->diagnostics, "MAP_TEST_PROCESS_EXIT", &War3Map::Diagnostic::code);
+            const auto message = ending == result->diagnostics.end() ? QString() : QString::fromStdString(ending->message);
+            const bool crashed = !message.isEmpty() && ending->severity == War3Map::DiagnosticSeverity::Error;
+            if (slot.run == run) { slot.ended = message; slot.crashed = crashed; slot.settled = true; }
+            if (!interactive || message.isEmpty()) return;
+            // 多半是作者自己中途结束的：写在状态栏和诊断里就够了，不弹窗。
+            if (crashed || !advice.isEmpty()) QMessageBox::warning(this, tr("地图测试已退出"), message + advice);
+            else statusBar()->showMessage(message, 10000);
         });
         connect(worker, &QThread::finished, worker, &QObject::deleteLater);
         if (lease && luaTestLease_ == lease) {

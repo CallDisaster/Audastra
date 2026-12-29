@@ -4813,9 +4813,10 @@ void NativeWorkbenchTests::AuthorsTestAndTheAssistantsRunSideBySide() {
     QVERIFY(MakeArchive(plan.testMap, 420).Succeeded());
     plan.testMapSha256 = *War3Map::Sha256File(plan.testMap).value;
     plan.executableSha256 = *War3Map::Sha256File(plan.executable).value;
-    const auto start = [&](const char* name, bool unseen) {
+    const auto start = [&](const char* name, bool unseen, bool broken = false) {
         plan.gameMapCopy = plan.workingDirectory / "Maps" / "Audastra" / name / "test.w3x";
         plan.arguments = {L"--parent", NativePath(fixture.filePath(QString::fromLatin1(name) + "-ended")).wstring(), L"60000"};
+        if (broken) plan.arguments = {L"--exit-code", L"3", L"300"};
         plan.cloakedWindow = plan.besideOthers = unseen;
         return War3Map::Script::detail::LaunchVerifiedMapTestPlan(plan);
     };
@@ -4862,6 +4863,7 @@ void NativeWorkbenchTests::AuthorsTestAndTheAssistantsRunSideBySide() {
     auto again = window.MapTestTool("map_test_stop", {});
     QVERIFY(again.value("ok").toBool() && !again.value("stopped").toBool() && again.value("message").toString().contains("visible: true"));
     QCOMPARE(window.MapTestTool("map_test_capture", {}).value("code").toString(), QString("MAP_TEST_NOT_RUNNING"));
+    QVERIFY(!window.MapTestTool("map_test_result", {{"wait_ms", 0}}).contains("game_ended")); // 自己叫停的，不算出错
     // 助手没开过测试时说的就是作者那一局，也一样不会顺手关掉。
     window.toolTest_ = nullptr;
     QVERIFY(window.MapTestTool("map_test_result", {}).value("game_running").toBool());
@@ -4875,7 +4877,17 @@ void NativeWorkbenchTests::AuthorsTestAndTheAssistantsRunSideBySide() {
     QVERIFY(window.MapTestTool("map_test_stop", {{"visible", true}}).value("stopped").toBool());
     QTRY_VERIFY_WITH_TIMEOUT(!shown.lease, 15000);
     QCOMPARE(window.RunningMapTest(false, false), QString());
-    for (const char* name : {"helper", "author"}) // 后台清理完
+
+    // 游戏出错退出：读结果时说得出怎么回事，接着截图也写在原因里。
+    const auto broken = start("broken", true, true);
+    QVERIFY2(broken.Succeeded(), broken.Succeeded() ? "" : broken.diagnostics.back().message.c_str());
+    unseen.lease = broken.value->lease; window.toolTest_ = &unseen;
+    watch(unseen, "broken");
+    QTRY_VERIFY_WITH_TIMEOUT(!unseen.Playing(), 15000);
+    const auto ended = window.MapTestTool("map_test_result", {}).value("game_ended").toObject();
+    QVERIFY(ended.value("crashed").toBool() && ended.value("message").toString().contains(QStringLiteral("代码=3")));
+    QVERIFY(window.MapTestTool("map_test_capture", {}).value("message").toString().contains(QStringLiteral("代码=3")));
+    for (const char* name : {"helper", "author", "broken"}) // 后台清理完
         QTRY_VERIFY_WITH_TIMEOUT(!QDir(fixture.filePath(QStringLiteral("copies/") + name)).exists(), 15000);
 }
 

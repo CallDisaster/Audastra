@@ -403,6 +403,9 @@ private:
         int captures = 0;
         // 游戏自己的截图没取到时，本局接下来一段时间直接用窗口捕获，不让每张截图都等满超时。
         qint64 gameShotRetryAt = 0;
+        bool settled = false; // 游戏结束以后收尾做完了，怎么结束的已经清楚
+        QString ended; // 不是正常退出时的说明
+        bool crashed = false; // 出错退出；false 是被中途结束
 
         [[nodiscard]] bool Playing() const;
     };
@@ -453,6 +456,7 @@ private:
     // 工具说的是哪一局：带了 visible 就按它；没带时是助手最近开的那一局，助手没开过就是作者自己开的。
     [[nodiscard]] MapTestSlot& ToolTest(const QJsonObject& arguments);
     [[nodiscard]] QString ToolTestEnded(const MapTestSlot& slot) const; // 这一局没在跑；另一格还开着时说明怎么看它
+    void AddHowTestEnded(const MapTestSlot& slot, QJsonObject& result); // 等收尾做完，不是正常退出时写进 game_ended
     void AuthorTookShownTest(); // 屏幕上这一格换成了作者自己开的一局
     QJsonObject MapTestSteps(const QJsonObject& arguments);
     QJsonObject MapTestScenarioResult(const QJsonObject& arguments);
