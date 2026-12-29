@@ -51,7 +51,7 @@ struct Fixture {
             "[ForLoopVar]\n[[.args]]\ntype=integervar\n[[.args]]\ntype=integer\n[[.args]]\ntype=integer\n[[.args]]\ntype=code\n"
             "[AddTriggerEvent]\n[[.args]]\ntype=trigger\n[[.args]]\ntype=eventcall\n[UseFilter]\n[[.args]]\ntype=boolexpr\n"
             "[IfThenElseMultiple]\n[DoForMultiple]\n[[.args]]\ntype=integer\n");
-        Write(root / "ui/base/event.txt", "[TriggerRegisterUnitEvent]\n[[.args]]\ntype=unit\n");
+        Write(root / "ui/base/event.txt", "[TriggerRegisterUnitEvent]\n[[.args]]\ntype=unit\n[MapInitializationEvent]\n");
         Write(root / "ui/base/call.txt", "[ReadInteger]\nreturns=integer\n[AddInteger]\nreturns=integer\n[[.args]]\ntype=integer\n[[.args]]\ntype=integer\n[ReadString]\nreturns=string\n"
             "[GetTriggerUnit]\nreturns=unit\n[GetUnitAbilityLevel]\nreturns=integer\n[[.args]]\ntype=unit\n[[.args]]\ntype=abilcode\n"
             "[IdentityUnit]\nreturns=unit\n[[.args]]\ntype=unit\n[ReadCode]\nreturns=integer\n[[.args]]\ntype=scriptcode\n"
@@ -914,6 +914,128 @@ void TestPatchCode() {
     Require(small.size() == 1 && small[0].diff == "@@ 第 14998 行\n  // line 14998\n  // line 14999\n- // line 15000\n+ // changed\n"
         "  // line 15001\n  // line 15002\n", "large code still gets a short diff");
 }
+// 作者明确要求写代码的批次：代码语句可以写新代码，触发器可以整个写成代码，照原样转的能原样转回来。
+// 没带这一条的批次一律照旧拒绝，没点名的代码不动。
+void TestWrittenCode() {
+    Fixture f;
+    const auto id = f.doc.triggers[0].id;
+    const auto trigger = Id(GraphRecordKind::Trigger, id);
+    const auto apply = [&](std::vector<GraphEditOperation> operations, bool asked = true, const TriggerGraphEditLimits& limits = {}) {
+        auto batch = f.Batch(); batch.operations = std::move(operations); batch.allowNewCode = asked;
+        return ApplyTriggerGraphEditBatch(f.doc, f.catalog, batch, limits);
+    };
+    const auto refused = [](const auto& result, const char* why) { return !result.Succeeded() && result.diagnostics.front().code == why; };
+    const auto current = [&](StableId wanted) -> const TriggerRecord& { return *TriggerDocumentEditor::FindTrigger(f.doc, wanted); };
+    const std::string body = "events:\n    TriggerRegisterUnitEvent(GetTriggerUnit())\nactions:\n    CustomScriptCode(\"call Foo(\\\"a\\\")\")\n"
+        "    WithCodeSibling(GetTriggerUnit(), \"udg_A + 1\")\n    ~StoreInteger(3)\n";
+
+    // 语句里的新代码：同一段文字，没带这一条就拒绝，并说明怎样才行。
+    const auto unasked = apply({GraphReplaceTriggerText{trigger, body}}, false);
+    Require(refused(unasked, "TRIGGER_GRAPH_CODE_UNSUPPORTED")
+        && unasked.diagnostics.front().message.find("allow_new_code=true") != std::string::npos, "new code without being asked for");
+    const auto written = apply({GraphReplaceTriggerText{trigger, body}});
+    Require(written.Succeeded(), written.Succeeded() ? "" : written.diagnostics.front().message.c_str());
+    Require(written.value->writtenCode.empty() && current(id).customTextFlag == 0, "code statements leave the trigger T");
+    const auto text = RenderTriggerText(f.doc, f.catalog, id);
+    Require(text.Succeeded() && *text.value == body, "code statements read back as written");
+    // 注释带换行会夹带代码，变量初值不能是代码：任何批次都拒绝。
+    Require(refused(apply({GraphReplaceTriggerText{trigger, "CommentString(\"a\\nset x = 1\")"}}), "TRIGGER_GRAPH_CODE_UNSUPPORTED"),
+        "a comment with a line break smuggles code");
+    // 一条“自定义代码”只写一行，和原版编辑器的输入框一样；报错说明怎样写多行。
+    const auto lines = apply({GraphReplaceTriggerText{trigger, "CustomScriptCode(\"call Foo()\\ncall Bar()\")"}});
+    Require(refused(lines, "TRIGGER_GRAPH_CODE_UNSUPPORTED")
+        && lines.diagnostics.front().message.find("replace_trigger_code") != std::string::npos, "several lines in one code statement");
+
+    // 整个触发器：没带这一条、或者地图是 Lua，都拒绝，T 原样留着。
+    const TriggerDocument natural = f.doc;
+    const std::string code = "// function InitTrig_OriginalTrigger 只在注释里\nfunction Other takes nothing returns nothing\nendfunction\n";
+    Require(refused(apply({GraphReplaceTriggerCode{trigger, code}}, false), "TRIGGER_GRAPH_CODE_UNSUPPORTED"), "a trigger became code without being asked for");
+    TriggerGraphEditLimits lua; lua.luaScript = true;
+    Require(refused(apply({GraphReplaceTriggerCode{trigger, code}}, true, lua), "TRIGGER_GRAPH_CODE_LANGUAGE"), "JASS in a Lua map");
+    Require(refused(apply({GraphReplaceTriggerCode{trigger, std::nullopt}}), "TRIGGER_GRAPH_CODE_GENERATOR_MISSING"), "no text and nobody to generate it");
+    Require(DiffTriggerTexts(natural, f.doc, f.catalog).empty(), "refused code changes nothing");
+
+    // 给出正文：T 换成代码，名称、开关不变；代码里没有开局要调用的函数时说出来。
+    const auto made = apply({GraphReplaceTriggerCode{trigger, code}});
+    Require(made.Succeeded(), made.Succeeded() ? "" : made.diagnostics.front().message.c_str());
+    Require(current(id).customTextFlag == 1 && current(id).customText.text == code && current(id).ecas.empty() && current(id).runOnInit == 0
+        && f.doc.ecaNodes.empty() && f.doc.argumentNodes.empty(), "the trigger is code now");
+    Require(made.value->writtenCode.size() == 1 && made.value->convertedOriginals.empty(), "one trigger was written as code");
+    const auto& names = made.value->writtenCode.front();
+    Require(names.triggerId == id && names.name == "OriginalTrigger" && names.variable == "gg_trg_OriginalTrigger"
+        && names.initFunction == "InitTrig_OriginalTrigger" && !names.definesInit, "a name in a comment is not a function");
+    const auto diffs = DiffTriggerTexts(natural, f.doc, f.catalog);
+    Require(diffs.size() == 1 && diffs[0].status == "changed" && diffs[0].note.find("共 3 行") != std::string::npos
+        && diffs[0].diff.find("+ function Other takes nothing returns nothing\n") != std::string::npos
+        && diffs[0].diff.find("\n- ") == std::string::npos, "the preview lists the new code");
+
+    // 已经是代码的：换掉全部正文，沿用原来的换行写法；没点名的代码不动。
+    const auto other = TriggerDocumentEditor::AddTrigger(f.doc, f.doc.categories[0].categoryId, "Other Code");
+    Require(other.Succeeded() && TriggerDocumentEditor::ConvertToCustomText(f.doc, *other.value, "// keep\r\n").Succeeded(), "second code trigger");
+    TriggerDocumentEditor::FindTrigger(f.doc, id)->customText = RawText{"// 旧的\r\n", TextEncoding::Gb18030, {}};
+    Require(refused(apply({GraphReplaceTriggerCode{trigger, std::nullopt}}), "TRIGGER_GRAPH_CODE_TARGET"), "code has no T to convert");
+    const auto rewritten = apply({GraphReplaceTriggerCode{trigger,
+        "function InitTrig_OriginalTrigger takes nothing returns nothing\n    // 新的\nendfunction"}});
+    Require(rewritten.Succeeded() && rewritten.value->patchedCode == std::set<StableId>{id} && rewritten.value->writtenCode.front().definesInit,
+        "whole code is replaced");
+    Require(current(id).customText.text == "function InitTrig_OriginalTrigger takes nothing returns nothing\r\n    // 新的\r\nendfunction"
+        && current(id).customText.encoding == TextEncoding::Gb18030 && current(*other.value).customText.text == "// keep\r\n",
+        "line breaks and encoding stay, other code stays");
+
+    // 同一批里新建、改名、写成代码：名字按改过的给；写成代码以后就不在 T 的批次里改名了。注释不能写成代码。
+    const auto category = Id(GraphRecordKind::Category, f.doc.categories[0].id);
+    std::vector<GraphRecordRef> rows;
+    for (const auto& row : f.doc.triggers) rows.push_back(Id(GraphRecordKind::Trigger, row.id));
+    const GraphCreate create{"new", GraphTriggerValue{"Fresh"}, Parent(GraphParentKind::CategoryTriggers, category, rows), {}};
+    const GraphRename rename{Local(GraphRecordKind::Trigger, "new"), RawText{"Fresh", current(id).name.encoding, {}}, "Later Name", {}};
+    const GraphReplaceTriggerCode write{Local(GraphRecordKind::Trigger, "new"), "function InitTrig_Later_Name takes nothing returns nothing\nendfunction\n"};
+    Require(refused(apply({create, write, rename}), "TRIGGER_GRAPH_CUSTOM_READ_ONLY"), "a code trigger was renamed by a T batch");
+    const auto fresh = apply({create, rename, write});
+    Require(fresh.Succeeded(), fresh.Succeeded() ? "" : fresh.diagnostics.front().message.c_str());
+    Require(fresh.value->writtenCode.size() == 1 && fresh.value->writtenCode[0].name == "Later Name"
+        && fresh.value->writtenCode[0].variable == "gg_trg_Later_Name" && fresh.value->writtenCode[0].definesInit, "names as renamed in the same batch");
+    const auto comment = TriggerDocumentEditor::AddTrigger(f.doc, f.doc.categories[0].categoryId, "Note");
+    Require(comment.Succeeded(), "comment fixture");
+    TriggerDocumentEditor::FindTrigger(f.doc, *comment.value)->type = 1;
+    Require(refused(apply({GraphReplaceTriggerCode{Id(GraphRecordKind::Trigger, *comment.value), "x"}}), "TRIGGER_GRAPH_CODE_TARGET"), "a comment became code");
+}
+// 不给正文：照宿主给的“保存时会生成的代码”原样转，“地图初始化”事件改记成开局运行；没再改过的代码能原样转回，禁用的语句也在。
+void TestConvertedCode() {
+    Fixture f;
+    const auto id = f.doc.triggers[0].id;
+    const auto trigger = Id(GraphRecordKind::Trigger, id);
+    auto fill = f.Batch();
+    fill.operations.emplace_back(GraphReplaceTriggerText{trigger, "events:\n    MapInitializationEvent()\nactions:\n    StoreInteger(1)\n    ~StoreInteger(2)\n"});
+    Require(ApplyTriggerGraphEditBatch(f.doc, f.catalog, fill).Succeeded(), "T fixture");
+    TriggerGraphEditLimits limits;
+    std::size_t asked = 0;
+    limits.generatedCodeProvider = [&](const TriggerDocument& document, const UiCatalog& catalog, StableId wanted) {
+        ++asked;
+        const auto text = RenderTriggerText(document, catalog, wanted);
+        Require(wanted == id && text.Succeeded() && text.value->find("StoreInteger(5)") != std::string::npos, "the host sees the T as it is at that point");
+        return Result<std::string>::Success("function InitTrig_OriginalTrigger takes nothing returns nothing\nendfunction\n");
+    };
+    // 同一批里先改 T 再转：留下的是转换那一刻的 T。
+    auto convert = f.Batch(); convert.allowNewCode = true;
+    convert.operations.emplace_back(GraphPatchTriggerText{trigger, 4, 4, "    StoreInteger(1)", "    StoreInteger(5)"});
+    convert.operations.emplace_back(GraphReplaceTriggerCode{trigger, std::nullopt});
+    const auto converted = ApplyTriggerGraphEditBatch(f.doc, f.catalog, convert, limits);
+    Require(converted.Succeeded(), converted.Succeeded() ? "" : converted.diagnostics.front().message.c_str());
+    const auto& record = *TriggerDocumentEditor::FindTrigger(f.doc, id);
+    Require(asked == 1 && record.customTextFlag == 1 && record.runOnInit == 1 && record.customText.text.starts_with("function InitTrig_OriginalTrigger"),
+        "converted as generated, map initialization becomes run on init");
+    Require(converted.value->writtenCode.size() == 1 && converted.value->writtenCode[0].definesInit && converted.value->convertedOriginals.size() == 1,
+        "the original T comes along");
+    GuiConversionSnapshots kept;
+    kept.Publish(std::move(*converted.value->convertedOriginals.at(id)));
+    const auto* original = kept.Find(f.doc, f.catalog, id);
+    Require(original && original->ecas.size() == 3 && original->arguments.size() == 2 && !original->runOnInit
+        && std::count_if(original->ecas.begin(), original->ecas.end(), [](const auto& eca) { return eca.enabled == 0; }) == 1
+        && std::any_of(original->arguments.begin(), original->arguments.end(), [](const auto& argument) { return argument.value.text == "5"; }),
+        "the kept T is the one that was converted, disabled statements included");
+    TriggerDocumentEditor::FindTrigger(f.doc, id)->customText.text += "// 作者又改了\n";
+    Require(!kept.Find(f.doc, f.catalog, id), "changed code no longer matches the kept T");
+}
 // 触发器参数可直接写触发器显示名：与 WE 一样存按名字存储字节换算后的 gg_trg_ 全局名（WE 生成脚本时原样写出参数值），
 // 导出时再写回显示名；旧版本写下的按 UTF-8 文字换算、直接写原名两种形式照样认作同一触发器。
 void TestTriggerNames() {
@@ -1166,7 +1288,7 @@ void TestLargeMapPatchAndSubtreePerformance() {
 }
 
 int main() {
-    try { TestPlacement(); TestTriggerNames(); TestPatchAndDiff(); TestPatchCode(); TestFeatureText(); TestCodeArguments(); TestTextNotation(); TestFunctionSlotArguments(); TestTypeDisplayNames(); TestRecursiveBatchAndAtomicNames(); TestVariableInUseBecomesArray(); TestFailurePublishesNothing(); TestWritableLoopTargets(); TestObjectCodeGraphAndAtomicRename();
+    try { TestPlacement(); TestTriggerNames(); TestPatchAndDiff(); TestPatchCode(); TestWrittenCode(); TestConvertedCode(); TestFeatureText(); TestCodeArguments(); TestTextNotation(); TestFunctionSlotArguments(); TestTypeDisplayNames(); TestRecursiveBatchAndAtomicNames(); TestVariableInUseBecomesArray(); TestFailurePublishesNothing(); TestWritableLoopTargets(); TestObjectCodeGraphAndAtomicRename();
         TestArgumentReplacementKeepsSiblingCode(); TestArgumentReplacementRejectsStaleAndRollsBack(); TestArgumentReplacementOpaqueAndDynamicTypes();
         TestInsertUnderArgumentCallRejected();
         TestLargeMapPatchAndSubtreePerformance();

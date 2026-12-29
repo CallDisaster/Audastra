@@ -2,6 +2,7 @@
 #include "War3MapCore/Trigger/TriggerRemovalAudit.h"
 
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Jass/ByteLexical.h"
 #include "War3MapCore/Runtime/LuaModuleNames.h"
 #include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
@@ -182,6 +183,8 @@ struct RequestBudget {
                 return Ref(item.trigger) && AddText(item.expected) && AddText(item.text);
             } else if constexpr (std::is_same_v<T, GraphPatchCode>) {
                 return (!item.trigger || Ref(*item.trigger)) && AddText(item.expected) && AddText(item.text);
+            } else if constexpr (std::is_same_v<T, GraphReplaceTriggerCode>) {
+                return Ref(item.trigger) && (!item.text || AddText(*item.text));
             } else if constexpr (std::is_same_v<T, GraphPlace>) {
                 return Ref(item.target) && Ref(item.anchor);
             } else if constexpr (std::is_same_v<T, GraphCodeIdentityChange>) {
@@ -228,6 +231,22 @@ Result<std::string> PatchLines(std::string_view current, std::size_t from, std::
     return Result<std::string>::Success(std::move(result));
 }
 
+// 代码里有没有 function name；注释和字符串里的不算。
+bool DefinesFunction(std::string_view code, std::string_view name) {
+    const auto word = [](char c) { return c == '_' || (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z'); };
+    bool declared = false;
+    for (std::size_t at = 0; at < code.size();) {
+        if (const auto opaque = Jass::ScanByteOpaque(code, at)) { at = opaque->end; continue; }
+        if (!word(code[at])) { ++at; continue; }
+        const auto begin = at;
+        while (at < code.size() && word(code[at])) ++at;
+        const auto token = code.substr(begin, at - begin);
+        if (declared && token == name) return true;
+        declared = token == "function";
+    }
+    return false;
+}
+
 struct Editor {
     TriggerDocument& doc;
     const UiCatalog& catalog;
@@ -244,6 +263,8 @@ struct Editor {
     // 整体替换时目标触发器原有的值，按所属触发器记录，只能留在原触发器里。
     std::set<std::pair<StableId, std::string>> preservedCode; // (触发器, 代码类参数值)
     std::set<std::tuple<StableId, std::string, std::string>> preservedLiterals; // (触发器, 期望类型, 固定值)
+    bool allowNewCode = false; // 见 TriggerGraphEditBatch
+    std::set<StableId> writtenCode; // 这一批整个写成代码的触发器
 
     void TouchEcaTree(std::uint32_t index, std::size_t depth = 0) {
         if (index >= doc.ecaNodes.size() || depth > limits.maxDepth) return;
@@ -767,7 +788,8 @@ struct Editor {
         return Status::Ok();
     }
     // 最深一层带位置的失败节点给首条诊断补上位置；外层不重复追加。
-    // 代码类参数（scriptcode）：默认自然 T，不由批次新写代码。放行两种不是新代码的值：
+    // 代码类参数（scriptcode）：默认自然 T，作者明确要求写代码的批次才新写代码，一条只写一行，和原版编辑器的输入框一样。
+    // 任何批次都放行两种不是新代码的值：
     // 纯标识符（如 YDWE 局部变量名 loc_u，中文名亦可）；整体替换时原样保留的目标触发器已有代码。
     static bool PlainIdentifier(std::string_view value) {
         if (value.empty() || std::isdigit(static_cast<unsigned char>(value.front()))) return false;
@@ -776,10 +798,11 @@ struct Editor {
             return byte >= 0x80 || std::isalnum(byte) || c == '_';
         });
     }
-    bool CodeValueAllowed(StableId trigger, const std::string& value) const {
-        return PlainIdentifier(value) || preservedCode.contains({trigger, value});
+    bool CodeValueAllowed(StableId trigger, std::string_view function, const std::string& value) const {
+        return PlainIdentifier(value) || preservedCode.contains({trigger, value})
+            || (allowNewCode && function != "CommentString" && value.find_first_of("\r\n") == std::string::npos);
     }
-    // “注释”动作的参数按 // 单行输出，不执行；单行文本不是新代码，换行可能夹带代码，仍拒绝。
+    // “注释”动作的参数按 // 单行输出，不执行；单行文本不是新代码，换行可能夹带代码，任何批次都拒绝。
     static bool CommentText(std::string_view function, std::string_view value) {
         return function == "CommentString" && value.find_first_of("\r\n") == std::string_view::npos;
     }
@@ -799,8 +822,11 @@ struct Editor {
         return entry.recognized && entry.error.empty() && entry.module == module;
     }
     Status CodeRejected() const {
+        if (allowNewCode) return Status::Failure(kDomain, "TRIGGER_GRAPH_CODE_UNSUPPORTED",
+            "代码类参数只接受写在引号里的一行代码；多行代码一行写一条“自定义代码”，或者用 replace_trigger_code 把整个触发器写成代码。注释里不能换行。");
         return Status::Failure(kDomain, "TRIGGER_GRAPH_CODE_UNSUPPORTED",
-            "代码类参数只接受标识符（如 YDWE 局部变量名）或整体替换时原样保留的已有代码；新写代码须作者授权，默认用自然 T。");
+            "代码类参数只接受标识符（如 YDWE 局部变量名）或整体替换时原样保留的已有代码；默认写自然 T。"
+            "作者明确要求写代码时，给这一批带上 allow_new_code=true。");
     }
     void CollectCode(std::uint32_t index, const std::vector<LocalVariable>& locals, std::size_t depth) {
         if (depth > 256 || index >= doc.ecaNodes.size()) return;
@@ -902,7 +928,7 @@ struct Editor {
                 const bool fixedText = value.scalar.kind == 3 && (CommentText(nodeName, value.scalar.value)
                     || LuaEntryCode(nodeName, value.scalar.value));
                 if (value.call || value.index || (!preset && !fixedText
-                        && (value.scalar.kind != 3 || !CodeValueAllowed(triggerId, value.scalar.value))))
+                        && (value.scalar.kind != 3 || !CodeValueAllowed(triggerId, nodeName, value.scalar.value))))
                     return Failed<std::uint32_t>(CodeRejected());
             }
             const std::uint32_t argIndex = doc.ecaNodes[ecaIndex].arguments[i];
@@ -1143,15 +1169,67 @@ struct Editor {
                 return Fail("TRIGGER_GRAPH_CODE_REQUIRED", "触发器“" + trigger->name.text + "”是 T，不是自定义代码；请用 patch_trigger_text 改它。");
             code = &trigger->customText;
         }
-        const auto lines = Text::LineSpans(code->text);
-        // 与代码编辑器相同：新写的行用原文的第一种换行，原文没有换行时用 \n。
-        const std::string newline = lines.empty() || lines.front().next == lines.front().end ? "\n"
-            : code->text.substr(lines.front().end, lines.front().next - lines.front().end);
-        auto patched = PatchLines(code->text, op.fromLine, op.toLine, op.expected, op.text, newline, "code 表");
+        auto patched = PatchLines(code->text, op.fromLine, op.toLine, op.expected, op.text, FirstNewline(code->text), "code 表");
         if (!patched.Succeeded() || !patched.value) return {patched.diagnostics};
         receipt.patchedCode.insert(id);
         return id ? TriggerDocumentEditor::SetCustomText(doc, id, std::move(*patched.value))
             : TriggerDocumentEditor::SetGlobalCustomCode(doc, std::move(*patched.value));
+    }
+    // 与代码编辑器相同：新写的行用原文的第一种换行，原文没有换行时用 \n。
+    static std::string FirstNewline(const std::string& code) {
+        const auto lines = Text::LineSpans(code);
+        return lines.empty() || lines.front().next == lines.front().end ? "\n"
+            : code.substr(lines.front().end, lines.front().next - lines.front().end);
+    }
+    Status Apply(const GraphReplaceTriggerCode& op) {
+        if (!allowNewCode)
+            return Fail("TRIGGER_GRAPH_CODE_UNSUPPORTED", "把触发器写成代码须作者明确要求；作者要求了，就给这一批带上 allow_new_code=true，否则写自然 T。");
+        if (limits.luaScript) return Fail("TRIGGER_GRAPH_CODE_LANGUAGE", "当前地图使用 Lua，不能把触发器写成 JASS 代码。");
+        if (op.trigger.kind != GraphRecordKind::Trigger) return Fail("TRIGGER_GRAPH_PARENT_INVALID", "写成代码的目标必须是触发器。");
+        const auto id = Resolve(op.trigger); if (!id.Succeeded()) return {id.diagnostics};
+        const auto* trigger = Find(doc.triggers, *id.value);
+        if (trigger->type != 0) return Fail("TRIGGER_GRAPH_CODE_TARGET", "“" + trigger->name.text + "”是注释，不能写成代码。");
+        if (trigger->customTextFlag != 0) {
+            if (!op.text) return Fail("TRIGGER_GRAPH_CODE_TARGET", "触发器“" + trigger->name.text + "”已经是代码，没有可以转换的 T；要换掉正文，请给出 text。");
+            std::string text;
+            const auto newline = FirstNewline(trigger->customText.text);
+            for (const auto& line : Text::LineSpans(*op.text)) {
+                text.append(*op.text, line.begin, line.end - line.begin);
+                if (line.next != line.end) text += newline;
+            }
+            receipt.patchedCode.insert(*id.value);
+            writtenCode.insert(*id.value);
+            return TriggerDocumentEditor::SetCustomText(doc, *id.value, std::move(text));
+        }
+        const bool runOnInit = trigger->runOnInit != 0 || TriggerDocumentEditor::HasMapInitEvent(doc, *trigger);
+        std::string text;
+        if (op.text) text = *op.text;
+        else {
+            if (!limits.generatedCodeProvider) return Fail("TRIGGER_GRAPH_CODE_GENERATOR_MISSING", "这里不能把 T 转成代码，请直接给出代码正文 text。");
+            auto generated = limits.generatedCodeProvider(doc, catalog, *id.value);
+            if (!generated.Succeeded()) return {generated.diagnostics};
+            text = std::move(*generated.value);
+            // 和界面里的转换一样留下原来的 T：代码没再改过时，能原样转回去，禁用的语句也在。
+            auto original = GuiConversionSnapshots::Prepare(doc, catalog, *id.value, text);
+            if (!original.Succeeded()) return {original.diagnostics};
+            receipt.convertedOriginals.insert_or_assign(*id.value,
+                std::make_shared<GuiConversionSnapshots::PreparedSnapshot>(std::move(*original.value)));
+        }
+        if (auto status = TriggerDocumentEditor::ConvertToCustomText(doc, *id.value, std::move(text)); !status.Succeeded()) return status;
+        if (runOnInit) Find(doc.triggers, *id.value)->runOnInit = 1;
+        writtenCode.insert(*id.value);
+        return Status::Ok();
+    }
+    // 名字按整批做完以后的样子给：同一批里可能还改了名或又删掉了。
+    void DescribeWrittenCode() {
+        for (const auto id : writtenCode) {
+            const auto* trigger = Find(doc.triggers, id);
+            if (!trigger || trigger->customTextFlag == 0) continue;
+            GraphWrittenCode written{id, trigger->name.text, TriggerDirectoryEditor::TriggerSymbol(trigger->name),
+                "InitTrig_" + TriggerDirectoryEditor::ScriptName(trigger->name), false};
+            written.definesInit = DefinesFunction(trigger->customText.text, written.initFunction);
+            receipt.writtenCode.push_back(std::move(written));
+        }
     }
     static Status CustomCodeHasNoText() {
         return Fail("TRIGGER_GRAPH_CUSTOM_READ_ONLY", "自定义代码触发器没有 T 树，不能用紧凑写法修改；作者要求改这段代码时，用 code 表读取、patch_code 改写。");
@@ -1213,7 +1291,7 @@ struct Editor {
         std::string_view function = {}) {
         if (expected.empty() || expected == "Null") return Fail("TRIGGER_GRAPH_TYPE_UNRESOLVED", "期望类型不确定，不能将未知当兼容。");
         if (types.LiteralKind(expected) == TriggerTypeSystem::Literal::Script)
-            return !argument.indexArgument && ((argument.type == 3 && (CodeValueAllowed(trigger, argument.value.text)
+            return !argument.indexArgument && ((argument.type == 3 && (CodeValueAllowed(trigger, function, argument.value.text)
                 || CommentText(function, argument.value.text) || LuaEntryCode(function, argument.value.text)))
                 || (argument.type == 0 && FindPreset(catalog, argument.value.text).has_value())) ? Status::Ok() : CodeRejected();
         if (argument.type == 0) {
@@ -1497,6 +1575,7 @@ Result<TriggerGraphEditReceipt> ApplyPrivateGraphCandidate(const GraphCodeProtec
     const MapObjectReferenceSnapshot* mapObjects) {
     Editor editor{candidate, catalog, TriggerTypeSystem(catalog, mapObjects), limits, mapObjects, {}, {}, {}, {}, detail::NextGeneratedCounter(candidate)};
     editor.receipt.before = before;
+    editor.allowNewCode = batch.allowNewCode;
     std::size_t added = 0;
     for (const auto& op : batch.operations) {
         const auto oldCount = RecordCount(candidate);
@@ -1512,6 +1591,7 @@ Result<TriggerGraphEditReceipt> ApplyPrivateGraphCandidate(const GraphCodeProtec
     }
     if (const auto indexed = editor.IndexNewArrays(); !indexed.Succeeded()) return Failed<TriggerGraphEditReceipt>(indexed);
     if (const auto valid = WtgWctCodec{}.Validate(candidate, catalog); !valid.Succeeded()) return Failed<TriggerGraphEditReceipt>(valid);
+    editor.DescribeWrittenCode();
     auto valueSafety = editor.ValidateTouched();
     if (!valueSafety.Succeeded()) return Failed<TriggerGraphEditReceipt>(valueSafety);
     // 普通 T 不应产生 WCT 变化；对没有点名修改的既有代码槽再次逐字节复核。

@@ -28,6 +28,7 @@ public:
             if (this != &other) { entry_ = std::move(other.entry_); id_ = std::exchange(other.id_, 0); }
             return *this;
         }
+        [[nodiscard]] StableId Id() const noexcept { return id_; }
     private:
         friend class GuiConversionSnapshots;
         Entries::node_type entry_;

@@ -16,7 +16,7 @@ struct TriggerTextChange {
     std::string name;
     std::string status; // added / removed / changed
     // 差异行："  " 未变（只保留改动附近两行）、"- " 删除、"+ " 新增；"@@ 第 N 行" 标出写入后文本的行号。
-    // 无法导出（例如整个自定义代码触发器是新增或删除的）时为空，并在 note 里说明。
+    // 整段新写的代码只列开头，note 里写共多少行；无法导出（例如删掉的是自定义代码触发器）时为空，也在 note 里说明。
     std::string diff;
     std::string note;
 };

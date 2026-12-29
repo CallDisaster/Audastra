@@ -135,9 +135,19 @@ std::vector<TriggerTextChange> DiffTriggerTexts(const TriggerDocument& before, c
         const auto found = old.find(trigger.id);
         if (found != old.end() && SameTrigger(before, *found->second, after, trigger)) { old.erase(found); continue; }
         TriggerTextChange change{trigger.id, trigger.name.text, found == old.end() ? "added" : "changed", {}, {}};
-        if (found != old.end() && trigger.customTextFlag != 0 && found->second->customTextFlag != 0) {
-            change.diff = LineDiff(found->second->customText.text, trigger.customText.text);
-            old.erase(found);
+        if (trigger.customTextFlag != 0) {
+            const std::string_view code = trigger.customText.text;
+            if (found != old.end() && found->second->customTextFlag != 0) change.diff = LineDiff(found->second->customText.text, code);
+            else {
+                // 整段新写的代码：长的只列开头，全文在 code 表里。
+                constexpr std::size_t kListed = 200;
+                const auto lines = Text::LineSpans(code);
+                const bool longer = lines.size() > kListed;
+                change.note = (found == old.end() ? "新的自定义代码触发器，共 " : "原来是 T，写成了自定义代码，共 ") + std::to_string(lines.size())
+                    + (longer ? " 行，这里只列前 " + std::to_string(kListed) + " 行。" : std::string(" 行。"));
+                change.diff = LineDiff({}, code.substr(0, longer ? lines[kListed].begin : code.size()));
+            }
+            if (found != old.end()) old.erase(found);
             add(std::move(change));
             continue;
         }

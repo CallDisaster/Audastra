@@ -1,5 +1,6 @@
 #pragma once
 
+#include "War3MapCore/Trigger/GuiConversionSnapshots.h"
 #include "War3MapCore/Trigger/TriggerEditing.h"
 
 #include <map>
@@ -176,6 +177,12 @@ struct GraphPatchCode {
     std::size_t fromLine = 1, toLine = 0;
     std::string expected, text;
 };
+// 整个触发器写成代码，批次须带 allowNewCode：T 的事件、条件、动作由代码代替，已经是代码的换掉全部正文。
+// 没给正文时照保存时生成的代码原样转，和界面的“转换为自定义代码”一样。
+struct GraphReplaceTriggerCode {
+    GraphRecordRef trigger;
+    std::optional<std::string> text;
+};
 // 轻量移动：把触发器或类别放到 anchor 紧前/紧后，父列表取自 anchor 当前所在位置（触发器可借此换类别），
 // 不需要完整兄弟顺序；以两个记录的身份为前提，不校验其他兄弟。ECA 用 patch_trigger_text 改写。
 struct GraphPlace {
@@ -186,7 +193,7 @@ class PreparedTriggerCodeIdentityChange;
 struct GraphCodeIdentityChange { std::shared_ptr<const PreparedTriggerCodeIdentityChange> prepared; };
 using GraphEditOperation = std::variant<GraphCreate, GraphSet, GraphRename, GraphMove, GraphRemove, GraphBatchRemove,
     GraphInsertSubtree, GraphReplaceArgument, GraphInsertText, GraphReplaceTriggerText, GraphApplyFeatureText,
-    GraphPatchTriggerText, GraphPatchCode, GraphPlace, GraphCodeIdentityChange>;
+    GraphPatchTriggerText, GraphPatchCode, GraphReplaceTriggerCode, GraphPlace, GraphCodeIdentityChange>;
 struct TriggerGraphBinding {
     std::string sourceWtgSha256, sourceWctSha256, uiCatalogSha256;
     std::string currentWtgSha256, currentWctSha256;
@@ -195,6 +202,7 @@ struct TriggerGraphBinding {
 struct TriggerGraphEditBatch {
     TriggerGraphBinding expected;
     std::vector<GraphEditOperation> operations;
+    bool allowNewCode = false; // 作者明确要求写代码；没有这一条时不新写代码，已有的只能原样留着
 };
 enum class TriggerScalarWorkPolicy : std::uint8_t { BoundedSourcesV2, LegacyKnownWork };
 class TriggerStorageCapabilities;
@@ -222,6 +230,8 @@ struct RemovalPreprocessCoverage {
 using RemovalPreprocessProvider = std::function<Result<RemovalPreprocessCoverage>(const TriggerDocument&, const UiCatalog&, const GraphRemove&)>;
 using BatchRemovalPreprocessProvider = std::function<Result<RemovalPreprocessCoverage>(
     const TriggerDocument&, const UiCatalog&, std::span<const GraphRemove>)>;
+// 仅宿主提供：一个 T 触发器保存时会生成的代码，按当前函数库算。
+using GeneratedCodeProvider = std::function<Result<std::string>(const TriggerDocument&, const UiCatalog&, StableId)>;
 struct TriggerGraphEditLimits {
     std::size_t maxOperations = 256;
     std::size_t maxAddedRecords = 16384;
@@ -238,6 +248,14 @@ struct TriggerGraphEditLimits {
     std::function<Result<std::shared_ptr<const TriggerStorageCapabilities>>(std::span<const std::string>)> storageCapabilityProvider;
     RemovalPreprocessProvider removalPreprocessProvider;
     BatchRemovalPreprocessProvider batchRemovalPreprocessProvider;
+    GeneratedCodeProvider generatedCodeProvider;
+    bool luaScript = false; // 地图脚本是 Lua，触发器不能写成 JASS 代码
+};
+// 整个写成代码的触发器和它在脚本里的名字；代码里有 initFunction，开局才会建出 variable。
+struct GraphWrittenCode {
+    StableId triggerId = 0;
+    std::string name, variable, initFunction;
+    bool definesInit = false;
 };
 struct TriggerGraphEditReceipt {
     TriggerGraphBinding before, after;
@@ -247,7 +265,10 @@ struct TriggerGraphEditReceipt {
     std::vector<RemovalCodeConfirmation> removalAudits;
     std::vector<GraphArgumentReplacementReceipt> argumentReplacements;
     std::size_t codeIdentityChanges = 0;
-    std::set<StableId> patchedCode; // GraphPatchCode 改过的代码：触发器 ID，0 是地图头
+    std::set<StableId> patchedCode; // 点名改过的代码：触发器 ID，0 是地图头
+    std::vector<GraphWrittenCode> writtenCode;
+    // 照原样转成代码的触发器转换前的 T，发布时交给工程保管（GuiConversionSnapshots）。
+    std::map<StableId, std::shared_ptr<GuiConversionSnapshots::PreparedSnapshot>> convertedOriginals;
     std::size_t indexedReferences = 0; // 变量改成数组时，自动补上下标 0 的引用
     // 编辑收据不是撤销栈、外部引用证明、保存或运行证明。
     bool externalDependenciesVerified = false;
@@ -331,7 +352,7 @@ struct ScalarArgumentReplacementGuard {
     const TriggerDocument& document, const UiCatalog& catalog, std::span<const StableId> argumentIds,
     const TriggerGraphEditLimits& limits = {}, const MapObjectReferenceSnapshot* mapObjects = nullptr);
 // 整批在副本内执行；所有前值、类型、配对格式验证通过后才移动发布文档。
-// 不接收原始 IR/WTG/WCT，不创建自定义代码，不转换 GUI，旧代码逐字节保持。
+// 不接收原始 IR/WTG/WCT；只有带 allowNewCode 的批次能新写代码，没点名的旧代码逐字节保持。
 [[nodiscard]] Result<TriggerGraphEditReceipt> ApplyTriggerGraphEditBatch(
     TriggerDocument& document, const UiCatalog& catalog,
     const TriggerGraphEditBatch& batch, const TriggerGraphEditLimits& limits = {},
