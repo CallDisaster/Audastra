@@ -328,6 +328,8 @@ public:
     void TrustFreshBefore(int stackIndex, std::uint64_t revision);
     [[nodiscard]] Status PrepareAssets(const std::function<Status(AssetState&)>& prepare);
     [[nodiscard]] bool HasAssetChanges() const noexcept { return bool(assets_); }
+    // 照原样转成代码的触发器：转换前的 T 随这条命令一起交给工程、一起撤销，入栈前调用。
+    void KeepOriginals(const Trigger::TriggerGraphEditReceipt& receipt);
     [[nodiscard]] std::shared_ptr<const bool> FirstPublication() const { return firstPublication_; }
     void undo() override { Apply(false); }
     void redo() override { Apply(true); }
@@ -368,9 +370,10 @@ private:
 // 按当前触发器文档签发绑定，在副本上应用整批图操作；内容有变化时作为一条撤销命令发布。
 // beforePublish 在整批检查通过之后、发布之前调用（例如放入同一功能要用的导入文件），失败时不发布。
 // 任一步失败都不改当前触发器文档并原样返回诊断。各模块的界面操作与 Agent 工具共用。
+// allowNewCode 见 TriggerGraphEditBatch。
 [[nodiscard]] Result<Trigger::TriggerGraphEditReceipt> PublishTriggerGraphOperations(EditorProject& project,
     std::vector<Trigger::GraphEditOperation> operations, const QString& undoLabel,
-    const std::function<Status()>& beforePublish = {});
+    const std::function<Status()>& beforePublish = {}, bool allowNewCode = false);
 
 // 资源候选与触发器作为一条命令提交/撤销；prepare 不得修改工程或开启嵌套事件循环。
 [[nodiscard]] Result<Trigger::TriggerGraphEditReceipt> PublishTriggerGraphOperationsWithAssets(EditorProject& project,

@@ -3,6 +3,7 @@
 #include "War3MapCore/Services/MapSaveService.h"
 #include "War3MapCore/Script/ScriptToolchainLayout.h"
 #include "War3MapCore/Script/ScriptToolchainProfile.h"
+#include "War3MapCore/Trigger/TriggerGraphEditing.h"
 
 #include <array>
 #include <cstdint>
@@ -77,6 +78,10 @@ struct ScriptRebuildCapability {
 // Ready 仅表示工具链入口可用，不证明某张地图的脚本能够编译。UI 可缓存提示，保存必须重新查询。
 [[nodiscard]] ScriptRebuildCapability QueryScriptRebuildCapability(
     const std::filesystem::path& toolRoot, const std::filesystem::path& uiRoot = {});
+
+// 一个 T 触发器按这套工具链和函数库会生成的代码；界面的转换、编辑器里的助手和独立工具服务用同一份。
+[[nodiscard]] Trigger::GeneratedCodeProvider MakeGeneratedCodeProvider(
+    std::filesystem::path toolRoot, std::filesystem::path uiRoot);
 
 // 唯一的无 Qt 脚本保存输入准备路径。成功时冻结输入并分配独占工作目录；
 // 跳过时只设置 task.scriptSkipped。失败不向 task.script 发布部分输入。

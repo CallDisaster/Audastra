@@ -120,6 +120,8 @@ public:
         const MapData::PreparedMapDataPlacement& plan, const MapData::MapDataPublishValidator& prepublish = {});
     [[nodiscard]] Services::AuxiliaryReferenceContext AuxiliaryReferences() const;
     [[nodiscard]] Result<Services::TriggerCodeIdentityContext> CodeIdentityContext();
+    // 地图脚本用的语言；地图信息读不出来时是 Unknown。
+    [[nodiscard]] Services::TriggerCodeScriptTarget ScriptTarget();
     [[nodiscard]] Result<MapData::MapDataEditSession::EditReceipt> ApplyAuxiliaryPlan(
         const Services::PreparedAuxiliaryEdit& plan, const MapData::MapDataPublishValidator& prepublish = {});
     [[nodiscard]] Result<McpWorkspaceTerrainContext> TerrainContext(std::string documentId,

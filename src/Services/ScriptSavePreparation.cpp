@@ -248,6 +248,19 @@ static std::vector<std::string_view> MissingGeneratedHeaders(const Script::Scrip
     return missing;
 }
 
+Trigger::GeneratedCodeProvider MakeGeneratedCodeProvider(std::filesystem::path toolRoot, std::filesystem::path uiRoot) {
+    return [toolRoot = std::move(toolRoot), uiRoot = std::move(uiRoot)](
+        const Trigger::TriggerDocument& document, const Trigger::UiCatalog& catalog, StableId id) -> Result<std::string> {
+        Script::MapScriptInputs inputs;
+        inputs.triggers = &document;
+        inputs.catalog = &catalog;
+        if (!toolRoot.empty()) inputs.nullSafeHandleSet = Script::WrapsHandleStorage(QueryScriptRebuildCapability(toolRoot, uiRoot).SystemIncludes(toolRoot));
+        auto generated = Script::GenerateGuiTriggerSource(inputs, id);
+        if (!generated.Succeeded() || !generated.value) return {std::nullopt, std::move(generated.diagnostics)};
+        return Result<std::string>::Success(std::move(generated.value->text));
+    };
+}
+
 std::vector<std::filesystem::path> ScriptRebuildCapability::SystemIncludes(const std::filesystem::path& toolRoot) const {
     return layout ? layout->systemIncludes : std::vector<std::filesystem::path>{toolRoot / "compiler" / "include"};
 }

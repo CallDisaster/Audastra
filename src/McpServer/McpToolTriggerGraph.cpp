@@ -12,6 +12,7 @@
 #include "War3MapCore/Trigger/TriggerTextNotation.h"
 #include "War3MapCore/Trigger/TriggerTypes.h"
 #include "War3MapCore/Script/TriggerStorageCapabilities.h"
+#include "War3MapCore/Services/ScriptSavePreparation.h"
 
 #include <QJsonDocument>
 
@@ -346,6 +347,7 @@ public:
         batch.expected = {Sha(binding, "source_wtg_sha256"), Sha(binding, "source_wct_sha256"),
             Sha(binding, "ui_catalog_sha256"), Sha(binding, "current_wtg_sha256"), Sha(binding, "current_wct_sha256")};
         if (binding.contains("map_object_references_sha256")) batch.expected.mapObjectReferencesSha256 = Sha(binding, "map_object_references_sha256");
+        batch.allowNewCode = request.contains("allow_new_code") && Boolean(request, "allow_new_code");
         const auto operations = Array(request, "operations");
         if (operations.isEmpty() || operations.size() > 256) throw GraphJsonError("批次必须有 1..256 个操作。");
         for (const auto& value : operations) {
@@ -428,6 +430,10 @@ public:
                 if (from < 1 || to < from - 1) throw GraphJsonError("from_line 须 >= 1，to_line 须 >= from_line - 1。");
                 batch.operations.emplace_back(GraphPatchCode{header ? std::nullopt : std::optional(Ref(object.value("trigger"))),
                     static_cast<std::size_t>(from), static_cast<std::size_t>(to), String(object, "expected"), String(object, "text")});
+            } else if (op == "replace_trigger_code") {
+                const auto object = Object(value, {"op", "trigger"}, {"text"});
+                batch.operations.emplace_back(GraphReplaceTriggerCode{Ref(object.value("trigger")),
+                    object.contains("text") ? std::optional(String(object, "text")) : std::nullopt});
             } else if (op == "apply_feature_text") {
                 const auto object = Object(value, {"op", "category", "text"}, {"client_key", "after"});
                 GraphApplyFeatureText feature{String(object, "category"), String(object, "text"),
@@ -509,27 +515,41 @@ Result<TriggerGraphBinding> ResolveQueryBinding(const TriggerDocument& document,
 }
 
 // 作者自己写的代码（地图头与自定义代码触发器）。不指定哪一块时列出全部，match 只留含这段文字的块并给出那些行；
-// 指定了就按行给正文，行号与代码编辑器、代码检查和 patch_code 相同。
+// 指定了就按行给正文，行号与代码编辑器、代码检查和 patch_code 相同。generated 给的是 T 触发器保存时会生成的代码。
 QJsonObject QueryCode(const TriggerDocument& document, const UiCatalog& catalog, const MapObjectReferenceSnapshot* mapObjects,
-    const QJsonObject& request, const TriggerGraphBinding* precomputedBinding) {
+    const QJsonObject& request, const TriggerGraphEditLimits& limits, const TriggerGraphBinding* precomputedBinding) {
     constexpr std::size_t kPageBytes = 128U * 1024U, kMatches = 128, kMatchBytes = 400;
-    Object(request, {"table"}, {"schema_version", "trigger_id", "block_kind", "from_line", "to_line", "match"});
+    Object(request, {"table"}, {"schema_version", "trigger_id", "block_kind", "from_line", "to_line", "match", "generated"});
     const auto kind = request.contains("block_kind") ? BlockKind(request) : std::string{};
     const auto wanted = request.contains("trigger_id") ? Id(request, "trigger_id") : StableId{0};
+    const bool generated = request.contains("generated") && Boolean(request, "generated");
     if ((kind == "header" && wanted) || (kind == "trigger" && !wanted))
         throw GraphJsonError("block_kind 为 trigger 时须给 trigger_id；地图头没有 trigger_id。");
+    if (generated && !wanted) throw GraphJsonError("generated 须配 trigger_id，一次给一个 T 触发器的代码。");
     const auto binding = ResolveQueryBinding(document, catalog, mapObjects, precomputedBinding);
     if (!binding.Succeeded()) return Failure(binding);
     QJsonObject result{{"ok", true}, {"schema_version", 1}, {"binding", BindingJson(*binding.value)}, {"table", "code"}};
 
     struct Block { const TriggerRecord* trigger = nullptr; std::string_view text; };
     std::vector<Block> blocks;
+    std::string source;
     if (!wanted) blocks.push_back({nullptr, document.wct.customCode.text});
     if (kind != "header") for (const auto& trigger : document.triggers) {
         if (wanted && trigger.id != wanted) continue;
-        if (trigger.customTextFlag != 0) blocks.push_back({&trigger, trigger.customText.text});
-        else if (wanted) throw GraphJsonError("这个触发器是 T，不是自定义代码；用 trigger_text 表读取。", "MCP_TRIGGER_GRAPH_CODE_REQUIRED");
+        if (trigger.customTextFlag != 0) {
+            if (generated) throw GraphJsonError("这个触发器已经是自定义代码；去掉 generated 读取。", "MCP_TRIGGER_GRAPH_CODE_REQUIRED");
+            blocks.push_back({&trigger, trigger.customText.text});
+        } else if (generated) {
+            if (limits.luaScript) throw GraphJsonError("当前地图使用 Lua，保存时生成的不是 JASS 代码，这里给不出。", "TRIGGER_GRAPH_CODE_LANGUAGE");
+            if (!limits.generatedCodeProvider) throw GraphJsonError("这里不能把 T 转成代码。", "TRIGGER_GRAPH_CODE_GENERATOR_MISSING");
+            auto code = limits.generatedCodeProvider(document, catalog, wanted);
+            if (!code.Succeeded()) return Failure(code);
+            source = std::move(*code.value);
+            blocks.push_back({&trigger, source});
+        } else if (wanted) throw GraphJsonError("这个触发器是 T，不是自定义代码；用 trigger_text 表读取，要看它保存时会生成的代码就加 generated=true。",
+            "MCP_TRIGGER_GRAPH_CODE_REQUIRED");
     }
+    if (generated) result.insert("generated", true);
     if (blocks.empty()) throw GraphJsonError("找不到触发器。", "MCP_TRIGGER_GRAPH_RECORD_MISSING");
     const auto describe = [](const Block& block, std::size_t lines) {
         QJsonObject row{{"block_kind", block.trigger ? "trigger" : "header"}, {"line_count", static_cast<qint64>(lines)},
@@ -600,7 +620,7 @@ QJsonObject QueryDocumentImpl(const TriggerDocument& document, const UiCatalog& 
     const TriggerGraphEditLimits& limits = {}, const TriggerGraphBinding* precomputedBinding = nullptr) {
     Object(request, {"table"}, {"start", "limit", "schema_version", "argument_ids", "variable_ids", "trigger_ids", "category_ids",
         "include_category_triggers", "include_replacement_guard", "functions", "ui_layer", "trigger_id", "category_id", "type", "match", "plan", "operation_index",
-        "block_kind", "from_line", "to_line"});
+        "block_kind", "from_line", "to_line", "generated"});
     if (request.contains("schema_version") && Integer(request, "schema_version") != 1) throw GraphJsonError("未知图 schema_version。");
     const auto table = String(request, "table");
     if (table == "remove_audit") {
@@ -730,7 +750,7 @@ QJsonObject QueryDocumentImpl(const TriggerDocument& document, const UiCatalog& 
             throw GraphJsonError("完整批量删除审计超过回执预算，未截断放行。", "MCP_TRIGGER_GRAPH_RESPONSE_BUDGET");
         return result;
     }
-    if (table == "code") return QueryCode(document, catalog, mapObjects, request, precomputedBinding);
+    if (table == "code") return QueryCode(document, catalog, mapObjects, request, limits, precomputedBinding);
     if (table == "trigger_text") {
         // 整个触发器导出为紧凑 T 写法，可直接修改后用 replace_trigger_text 写回。
         Object(request, {"table", "trigger_id"}, {"schema_version"});
@@ -1109,6 +1129,13 @@ QJsonObject QueryDocumentImpl(const TriggerDocument& document, const UiCatalog& 
         {"rows", rows}, {"next", QString::number(next)}, {"eof", next == total}};
 }
 
+// 作者要求写代码时用得上的：这张图能不能写 JASS，和一个 T 触发器保存时会生成的代码。
+void AddCodeContext(McpWorkspace& workspace, TriggerGraphEditLimits& limits) {
+    const auto root = HostSaveToolRoot();
+    limits.luaScript = workspace.ScriptTarget() == Services::TriggerCodeScriptTarget::Lua;
+    limits.generatedCodeProvider = Services::MakeGeneratedCodeProvider(root.Succeeded() ? *root.value : std::filesystem::path{}, workspace.UiDataRoot());
+}
+
 QJsonObject QueryPage(McpWorkspace& workspace, const QJsonObject& request) {
     const auto environment = workspace.EnvironmentStatus();
     if (!environment.Succeeded()) return Failure(environment);
@@ -1117,8 +1144,10 @@ QJsonObject QueryPage(McpWorkspace& workspace, const QJsonObject& request) {
         return Failure(capturedObjects);
     const auto* mapObjects = capturedObjects.Succeeded() && capturedObjects.value &&
         !(*capturedObjects.value)->References().empty() ? capturedObjects.value->get() : nullptr;
+    TriggerGraphEditLimits limits;
+    if (request.value("generated").toBool()) AddCodeContext(workspace, limits);
     auto result = QueryDocumentImpl(workspace.VisibleDocument(), workspace.Catalog(), mapObjects, request,
-        CaptureWorkspaceNameResolver(workspace, workspace.VisibleDocument(), mapObjects));
+        CaptureWorkspaceNameResolver(workspace, workspace.VisibleDocument(), mapObjects), limits);
     result.insert("revision", RevisionJson(workspace.Revision()));
     result.insert("content_scope", workspace.HasActiveTransaction() ? "visible-transaction" : "committed-directory");
     InsertMapObjectReferenceDiagnostics(result, capturedObjects.diagnostics);
@@ -1152,7 +1181,7 @@ QJsonObject GraphReceipt(const TriggerGraphEditReceipt& receipt, McpWorkspace& w
         {"revision", RevisionJson(workspace.Revision())}, {"transaction_active", workspace.HasActiveTransaction()},
         {"applied_operations", QString::number(receipt.appliedOperations)}, {"created", created}, {"renames", renames},
         {"argument_replacements", replacements}, {"removal_audits", removals},
-        {"indexed_references", QString::number(receipt.indexedReferences)},
+        {"indexed_references", QString::number(receipt.indexedReferences)}, {"written_code", WrittenCodeJson(receipt)},
         {"external_dependencies_verified", false}, {"saved", false}, {"runtime_verified", false}};
 }
 
@@ -1215,10 +1244,14 @@ QJsonObject GraphSchema() {
     const QJsonObject line{{"type", "integer"}, {"minimum", 0}};
     variants.append(Shape({{"op", op("patch_trigger_text")}, {"trigger", ref}, {"from_line", line}, {"to_line", line},
         {"expected", string}, {"text", string}}, {"op", "trigger", "from_line", "to_line", "expected", "text"}));
+    // replace_trigger_code：作者明确要求把触发器写成代码时用，整批须带 allow_new_code；不给 text 就照保存时生成的代码原样转。
+    variants.append(Shape({{"op", op("replace_trigger_code")}, {"trigger", ref}, {"text", string}}, {"op", "trigger"}));
     // patch_code：作者要求改已有代码时按行局部改；给 trigger，或写 block_kind=header 改地图头。
     variants.append(Shape({{"op", op("patch_code")}, {"trigger", ref}, {"block_kind", BlockKindSchema()}, {"from_line", line}, {"to_line", line},
         {"expected", string}, {"text", string}}, {"op", "from_line", "to_line", "expected", "text"}));
     auto schema = BasicSchema({{"schema_version", QJsonObject{{"type", "integer"}, {"enum", QJsonArray{1}}}}, {"expected", binding},
+        {"allow_new_code", QJsonObject{{"type", "boolean"}, {"description", "作者明确要求写代码（JASS）时才设 true：这一批可以新写自定义代码语句，也可以用 "
+            "replace_trigger_code 把触发器写成代码。作者没有明说就不要带，照旧写 T。"}}},
         {"operations", QJsonObject{{"type", "array"}, {"minItems", 1}, {"maxItems", 256}, {"items", QJsonObject{{"oneOf", variants}}}}}},
         {"transaction_id", "expected_revision", "expected", "operations"});
     schema["$defs"] = QJsonObject{{"eca", eca}, {"argument", argument}};
@@ -1257,6 +1290,18 @@ QJsonObject GraphVariableRowJson(const Trigger::VariableRecord& record) {
 }
 
 QJsonObject GraphBindingJson(const Trigger::TriggerGraphBinding& binding) { return BindingJson(binding); }
+
+QJsonArray WrittenCodeJson(const Trigger::TriggerGraphEditReceipt& receipt) {
+    QJsonArray rows;
+    for (const auto& code : receipt.writtenCode) {
+        const auto init = QString::fromStdString(code.initFunction), variable = QString::fromStdString(code.variable);
+        QJsonObject row{{"trigger_id", QString::number(code.triggerId)}, {"name", QString::fromStdString(code.name)},
+            {"trigger_variable", variable}, {"init_function", init}, {"init_function_defined", code.definesInit}};
+        if (!code.definesInit) row.insert("note", QStringLiteral("代码里没有 function %1：开局不会建出 %2，这个触发器不会运行。只放函数库的话可以这样。").arg(init, variable));
+        rows.append(row);
+    }
+    return rows;
+}
 
 QJsonObject GraphRenameCodeAuditSchema() {
     const auto string = StringSchema();
@@ -1313,7 +1358,7 @@ Result<Trigger::TriggerGraphEditBatch> DecodeGraphBatch(const QJsonObject& reque
     try {
         if (static_cast<std::size_t>(QJsonDocument(request).toJson(QJsonDocument::Compact).size()) > kRequestBytes)
             throw GraphJsonError("图请求超过 4 MiB 编码预算。", "MCP_TRIGGER_GRAPH_REQUEST_BUDGET");
-        Object(request, {"expected", "operations"}, {"schema_version"});
+        Object(request, {"expected", "operations"}, {"schema_version", "allow_new_code"});
         if (request.contains("schema_version") && Integer(request, "schema_version") != 1)
             throw GraphJsonError("未知图 schema_version。");
         GraphReader reader;
@@ -1336,7 +1381,9 @@ QJsonObject GraphQueryProperties() {
         {"table", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"categories", "variables", "triggers", "ecas", "arguments",
             "map_objects", "trigger_text", "feature_text", "code", "presets", "function_examples", "outline", "legacy_trigger_references",
             "remove_audit", "batch_remove_audit"}}}},
-        {"block_kind", BlockKindSchema()}, {"from_line", QJsonObject{{"type", "integer"}, {"minimum", 1}}},
+        {"block_kind", BlockKindSchema()}, {"generated", QJsonObject{{"type", "boolean"},
+            {"description", "只用于 code 表，配 T 触发器的 trigger_id：给出它保存时会生成的代码。"}}},
+        {"from_line", QJsonObject{{"type", "integer"}, {"minimum", 1}}},
         {"to_line", QJsonObject{{"type", "integer"}, {"minimum", 1}}},
         {"plan", plan}, {"operation_index", QJsonObject{{"type", "integer"}, {"minimum", 0}}},
         {"start", QJsonObject{{"type", "integer"}, {"minimum", 0}}}, {"limit", QJsonObject{{"type", "integer"}, {"minimum", 1}, {"maximum", 128}}},
@@ -1470,7 +1517,8 @@ void RegisterTriggerGraphTools(McpServer& server) {
     query.name = "query_trigger_graph";
     query.description = "分页查询 GUI 图；ecas 可用 functions（精确函数名）或 ui_layer（函数库层）筛选后再分页；arguments 可用 argument_ids 定点查询最多16项，并通过 include_replacement_guard 取得共用核心的原位替换资格；"
         "trigger_text 表配 trigger_id 把整个触发器导出为紧凑 T 写法；feature_text 表配 category_id 把整个类别（触发器与引用的变量）导出为功能写法；"
-        "code 表列出作者自己写的代码（地图头与自定义代码触发器，match 找含某段文字的行），配 trigger_id 或 block_kind=header 按行给正文；"
+        "code 表列出作者自己写的代码（地图头与自定义代码触发器，match 找含某段文字的行），配 trigger_id 或 block_kind=header 按行给正文，"
+        "T 触发器加 generated=true 给出它保存时会生成的代码；"
         "presets 表（可配 type）列出函数库预设；function_examples 表配 functions 给出这些函数在本图里的真实用法原句；"
         "outline 表列出全部类别和触发器的名字与编号，可用 match 按名字筛选，也可用 start/limit 分页；"
         "batch_remove_audit 表配 trigger_ids/category_ids/variable_ids 一次对整批待删目标做删除审计（只预处理整图一次，同批互相引用不误报）。";
@@ -1489,6 +1537,7 @@ void RegisterTriggerGraphTools(McpServer& server) {
         "insert_text / replace_trigger_text 用紧凑 T 写法一次写入整段事件/条件/动作；apply_feature_text 一次写入一个功能的变量与多个触发器（after 指定新触发器插在哪个触发器之后，写法见 AGENT_GUIDE）；"
         "move 省略 from/to 时只给 before 或 after 即可把触发器/类别放到锚点旁。普通T代码保护不变；"
         "patch_code 按行局部改作者已有的代码（行号取自 code 表），只在作者要求改这段代码时用，新逻辑仍写 T；"
+        "作者明确要求写代码时，整批带 allow_new_code=true：自定义代码语句可以写新代码（一条一行），replace_trigger_code 把整个触发器写成代码（不给 text 就照保存时生成的代码原样转）；"
         "rename_custom_trigger/copy_custom_trigger仅编辑既有JASS自定义触发器，需显式dry_run，每批最多一个并置于第一项；其它操作可作为原子后缀。失败不发布前缀，复制不接受代码正文。";
     edit.inputSchema = GraphSchema(); edit.maxResponseBytes = kResponseBytes;
     edit.handler = [&server](const QJsonObject& request) -> QJsonValue {
@@ -1496,7 +1545,7 @@ void RegisterTriggerGraphTools(McpServer& server) {
         try {
             if (static_cast<std::size_t>(QJsonDocument(request).toJson(QJsonDocument::Compact).size()) > kRequestBytes)
                 throw GraphJsonError("图请求超过 4 MiB 编码预算。", "MCP_TRIGGER_GRAPH_REQUEST_BUDGET");
-            Object(request, {"transaction_id", "expected_revision", "expected", "operations"}, {"schema_version", "dry_run"});
+            Object(request, {"transaction_id", "expected_revision", "expected", "operations"}, {"schema_version", "dry_run", "allow_new_code"});
             if (request.contains("schema_version") && Integer(request, "schema_version") != 1) throw GraphJsonError("未知图 schema_version。");
             Object(request.value("expected_revision"), {"generation", "source_sha256", "ui_catalog_sha256"});
             const auto envelope = ParseEnvelope(request); if (!envelope.Succeeded()) return Failure(envelope);
@@ -1520,6 +1569,7 @@ void RegisterTriggerGraphTools(McpServer& server) {
                     "Trigger.Value", "TRIGGER_VALUE_CHECK_CONTEXT_INCOMPLETE", "宿主未配置实际工具链根，不能确认扩展存取支持。");
                 return Script::CaptureMapTriggerStorageCapabilities(workspace->Catalog(), *root.value, workspace->UiDataRoot(), workspace->SourceRoot(), names);
             };
+            if (batch.value->allowNewCode) AddCodeContext(*workspace, limits);
             const auto result = workspace->ApplyGraphEdit(envelope.value->first, envelope.value->second, *batch.value, {}, dryRun, limits);
             if (!result.Succeeded()) return Failure(result);
             auto payload = GraphReceipt(*result.value, *workspace); payload.insert("dry_run", dryRun);

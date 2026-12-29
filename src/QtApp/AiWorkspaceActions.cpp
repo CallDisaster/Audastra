@@ -229,6 +229,8 @@ QString BaseSystemPrompt() {
     return QStringLiteral(
         "你是 Audastra 地图编辑助手。使用实际提供的工具检查当前地图，然后通过同一事务修改。"
         "新增、优化逻辑默认写成作者可读可编辑的触发器（T，传统事件/条件/动作）；未经作者特别要求不转换为 JASS/Lua/WCT。"
+        "作者明确要求用代码写时，照做，不要推说做不到：改触发器的那一批带上 allow_new_code=true，T 里加“自定义代码”动作（一条一行），"
+        "或者用 replace_trigger_code 把点名的触发器整个写成代码，写完做整图检查；没点名的触发器不转。"
         "作者明确要求接入 Lua 时，在地图初始化触发器里加一条“自定义代码”动作 " R"t(call Cheat("exec-lua: \"模块名\""))t"
         "（T 文本写作 " R"t(CustomScriptCode("call Cheat(\"exec-lua: \\\"模块名\\\"\")"))t" "），不要编造其他写法。"
         "每次写操作先取得当前地图身份、修订和图绑定；来源变化后重新查询，不猜 ID。"

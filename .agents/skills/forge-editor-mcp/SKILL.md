@@ -18,7 +18,7 @@ description: 通过 Audastra/War3MapEditor64 的 MCP 查询、编辑并保存 Wa
 ## 查询、编辑与保存
 
 - 先取得地图归档、工作区、UI 定义与图身份，分页查询所需对象和参数，保留 coverage/歧义诊断。对象 ID、修订、内容 SHA 和视口帧号是不同编号空间。
-- 触发器改动默认用可编辑自然语言 T。发现实际存在的 `query_trigger_graph` / `edit_trigger_graph` 后，按其 schema 在已取得的单写事务中操作；guard 和 opaque code 审计等级不能由客户端伪造。
+- 触发器改动默认用可编辑自然语言 T；作者明确要求写代码时才带 `allow_new_code: true`，写法见接入合同。发现实际存在的 `query_trigger_graph` / `edit_trigger_graph` 后，按其 schema 在已取得的单写事务中操作；guard 和 opaque code 审计等级不能由客户端伪造。
 - 事务内预览和验证必须覆盖最新 edit generation；后续改动使旧预览失效。支持什么操作由 schema 和核心资格决定，不私下直改 WTG/WCT 或另造地图写入脚本。
 - 独立工作区使用当前 `save_map_edit_candidate`；GUI 使用实际宣布的 `editor_save_map`，绑定 `project_identity` 与 `expected_revision` 并走原保存服务。候选不覆盖源图；正常作者 Save/Save As 按已授权产品行为执行，不强制改成候选模式。
 - 保存后独立重开、重新查询新身份再继续；不要把旧 transaction/graph ID 套在新归档上。完整输出、脚本重建、编译、归档重开、原版和游戏各自记录。

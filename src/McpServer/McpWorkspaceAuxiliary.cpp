@@ -9,6 +9,15 @@
 #include <set>
 
 namespace War3Map::Mcp {
+Services::TriggerCodeScriptTarget McpWorkspace::ScriptTarget() {
+    if (!CaptureMapDataSources().Succeeded()) return Services::TriggerCodeScriptTarget::Unknown;
+    for (const auto& file : mapDataSource_->Snapshot().files)
+        if (IO::GenericPathUtf8(file.relativePath) == "war3map.lua") return Services::TriggerCodeScriptTarget::Lua;
+    const auto map = activeEdit_ ? activeEdit_->mapData : committedMapData_;
+    if (!map || !map->Settings()) return Services::TriggerCodeScriptTarget::Unknown;
+    return map->Settings()->scriptLanguage == 0 ? Services::TriggerCodeScriptTarget::Jass : Services::TriggerCodeScriptTarget::Lua;
+}
+
 Result<Services::TriggerCodeIdentityContext> McpWorkspace::CodeIdentityContext() {
     using R = Result<Services::TriggerCodeIdentityContext>;
     auto checked = CaptureMapDataSources(); if (!checked.Succeeded()) return {{}, checked.diagnostics};
@@ -16,13 +25,9 @@ Result<Services::TriggerCodeIdentityContext> McpWorkspace::CodeIdentityContext()
     if (!objects.Succeeded()) return {{}, objects.diagnostics};
     Services::TriggerCodeIdentityContext context; context.document = &VisibleDocument(); context.catalog = &catalog_;
     context.mapObjects = (*objects.value)->References().empty() ? nullptr : objects.value->get();
-    const auto map = activeEdit_ ? activeEdit_->mapData : committedMapData_;
-    const auto* settings = map && map->Settings() ? &*map->Settings() : nullptr;
-    if (settings) context.target = settings->scriptLanguage == 0 ? Services::TriggerCodeScriptTarget::Jass : Services::TriggerCodeScriptTarget::Lua;
+    context.target = ScriptTarget();
     auto references = AuxiliaryReferences(); context.completeScriptSources = references.completeTriggerSource;
     context.opaqueScriptSources = references.opaqueScriptSources;
-    if (mapDataSource_) for (const auto& file : mapDataSource_->Snapshot().files)
-        if (IO::GenericPathUtf8(file.relativePath) == "war3map.lua") context.target = Services::TriggerCodeScriptTarget::Lua;
     const auto epoch = toolEpoch_;
     context.verify = [this, epoch, owner = *objects.value] {
         (void)owner;

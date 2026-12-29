@@ -404,6 +404,7 @@
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `action` | string：`"submit"`、`"status"`、`"cancel"` | 否 |  |
+| `allow_new_code` | boolean | 否 | 作者明确要求写代码（JASS）时才设 true：这一批可以新写自定义代码语句，也可以用 replace_trigger_code 把触发器写成代码。作者没有明说就不要带，照旧写 T。 |
 | `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
 | `dry_run` | boolean | 否 | 代码身份操作必须显式提供；true仅准备，不改变事务或撤销栈。 |
 | `expected` | object | 否 |  |
@@ -439,10 +440,11 @@
 
 #### `editor_edit_trigger_graph`（map.edit）
 
-在共用撤销栈中整批编辑触发器（T）；insert_text / replace_trigger_text 可用紧凑 T 写法一次写入整段逻辑，apply_feature_text 一次写入一个功能的变量与多个触发器；patch_code 按行局部改作者已有的代码（行号取自 code 表），只在作者要求改这段代码时用，新逻辑仍写 T
+在共用撤销栈中整批编辑触发器（T）；insert_text / replace_trigger_text 可用紧凑 T 写法一次写入整段逻辑，apply_feature_text 一次写入一个功能的变量与多个触发器；patch_code 按行局部改作者已有的代码（行号取自 code 表），只在作者要求改这段代码时用，新逻辑仍写 T；作者明确要求写代码时，整批带 allow_new_code=true：自定义代码语句可以写新代码（一条一行），replace_trigger_code 把整个触发器写成代码（不给 text 就照保存时生成的代码原样转，作者能再转回 T）
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `allow_new_code` | boolean | 否 | 作者明确要求写代码（JASS）时才设 true：这一批可以新写自定义代码语句，也可以用 replace_trigger_code 把触发器写成代码。作者没有明说就不要带，照旧写 T。 |
 | `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
 | `dry_run` | boolean | 否 |  |
 | `expected` | object | 否 |  |
@@ -470,7 +472,7 @@
 
 #### `editor_query_trigger_graph`（map.read）
 
-查询作者当前可见的触发器（T）结构；ecas 表可用 functions（精确函数名）或 ui_layer（函数库层，如 WarVK）筛选；trigger_text 表配 trigger_id 把整个触发器导出为紧凑 T 写法；feature_text 表配 category_id 把整个类别导出为功能写法；code 表列出作者自己写的代码（地图头与自定义代码触发器，match 找含某段文字的行），配 trigger_id 或 block_kind=header 按行给正文；presets 表（可配 type）列预设；function_examples 表配 functions 给出本图里的真实用法原句；outline 表列出全部类别和触发器的名字与编号，可用 match 按名字筛选，也可用 start/limit 分页；batch_remove_audit 表配 trigger_ids/category_ids/variable_ids 一次对整批待删目标做删除审计（只预处理整图一次，同批互相引用不误报）；legacy_trigger_references 表（可配 trigger_id）列出旧版本编辑器写法的触发器引用，附带可直接交给 editor_edit_trigger_graph 的改正 operations
+查询作者当前可见的触发器（T）结构；ecas 表可用 functions（精确函数名）或 ui_layer（函数库层，如 WarVK）筛选；trigger_text 表配 trigger_id 把整个触发器导出为紧凑 T 写法；feature_text 表配 category_id 把整个类别导出为功能写法；code 表列出作者自己写的代码（地图头与自定义代码触发器，match 找含某段文字的行），配 trigger_id 或 block_kind=header 按行给正文，T 触发器加 generated=true 给出它保存时会生成的代码；presets 表（可配 type）列预设；function_examples 表配 functions 给出本图里的真实用法原句；outline 表列出全部类别和触发器的名字与编号，可用 match 按名字筛选，也可用 start/limit 分页；batch_remove_audit 表配 trigger_ids/category_ids/variable_ids 一次对整批待删目标做删除审计（只预处理整图一次，同批互相引用不误报）；legacy_trigger_references 表（可配 trigger_id）列出旧版本编辑器写法的触发器引用，附带可直接交给 editor_edit_trigger_graph 的改正 operations
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -482,12 +484,14 @@
 | `expected_revision` | string | 否 |  |
 | `from_line` | integer | 否 |  |
 | `functions` | array（string） | 否 |  |
+| `generated` | boolean | 否 | 只用于 code 表，配 T 触发器的 trigger_id：给出它保存时会生成的代码。 |
 | `include_category_triggers` | boolean | 否 |  |
 | `include_replacement_guard` | boolean | 否 |  |
 | `limit` | integer | 否 |  |
 | `match` | string | 否 |  |
 | `operation_index` | integer | 否 |  |
 | `plan` | object | 否 |  |
+| `plan.allow_new_code` | boolean | 否 | 作者明确要求写代码（JASS）时才设 true：这一批可以新写自定义代码语句，也可以用 replace_trigger_code 把触发器写成代码。作者没有明说就不要带，照旧写 T。 |
 | `plan.dry_run` | boolean | 否 | 代码身份操作必须显式提供；true仅准备，不改变事务或撤销栈。 |
 | `plan.expected` | object | 是 |  |
 | `plan.operations` | array | 是 |  |

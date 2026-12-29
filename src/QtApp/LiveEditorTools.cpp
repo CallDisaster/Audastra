@@ -1128,6 +1128,7 @@ private:
             {"binding", Binding(edited.after)}, {"applied_operations", QString::number(edited.appliedOperations)},
             {"created", created}, {"saved", false}, {"runtime_verified", false}};
         if (codeIdentity) result.insert("code_identity", Mcp::CodeIdentitySummaryJson(summary));
+        if (!edited.writtenCode.empty()) result.insert("written_code", Mcp::WrittenCodeJson(edited));
         result.insert("diagnostics", Mcp::DiagnosticsJson(diagnostics).value("diagnostics"));
         result.insert("dry_run", dryRun);
         result.insert("published", !dryRun && (edited.before.currentWtgSha256 != edited.after.currentWtgSha256
@@ -1208,6 +1209,7 @@ private:
         // 令牌与行、绑定、修订同在这一刻固定（绑定已按工程身份与修订缓存）。
         PinAsyncSnapshot(call, project_.editRevision_.Revision());
         const auto refDiagnostics = references.diagnostics;
+        QtProject::AddProjectCodeContext(project_, limits);
         const auto keepAlive = owner_.impl_;
         const auto alive = alive_;
         QObject* const target = &owner_;
@@ -1308,6 +1310,8 @@ private:
         const TriggerDocument* copiedDocPtr = project_.triggerDocument_.get();
         const Trigger::UiCatalog* copiedCatPtr = project_.uiCatalog_.get();
         PinAsyncSnapshot(call, copiedRevision);
+        Trigger::TriggerGraphEditLimits codeLimits;
+        QtProject::AddProjectCodeContext(project_, codeLimits);
         const auto keepAlive = owner_.impl_;
         const auto alive = alive_;
         QObject* const target = &owner_;
@@ -1326,7 +1330,7 @@ private:
 
         LaunchWorker([this, keepAlive, alive, target, call, request = std::move(request), dryRun, snap,
                       referencesSucceeded = references.Succeeded(), refDiagnostics = references.diagnostics,
-                      objectsHolder, diffObjectsHolder, codeCheckSnap, batchCache,
+                      objectsHolder, diffObjectsHolder, codeCheckSnap, batchCache, limits = std::move(codeLimits),
                       uiRoot, configSha, catalogSha, catalogLayers,
                       copiedStackIndex, copiedRevision, copiedGeneration, copiedDocPtr, copiedCatPtr,
                       done = std::move(done)]() mutable {
@@ -1343,7 +1347,6 @@ private:
                         Status fail; fail.diagnostics = refDiagnostics;
                         output->failure = Mcp::Failure(fail);
                     } else {
-                        Trigger::TriggerGraphEditLimits limits;
                         if (codeCheckSnap) {
                             limits.removalPreprocessProvider = Services::MakeProjectRemovalPreprocessProvider(codeCheckSnap);
                             limits.batchRemovalPreprocessProvider = Services::MakeProjectBatchRemovalPreprocessProvider(codeCheckSnap, batchCache);
@@ -1406,6 +1409,7 @@ private:
                             project_, std::move(*output->beforeCopy), std::move(*output->afterCopy),
                             QObject::tr("AI 编辑触发器"), nullptr,
                             std::move(output->afterIdentity), std::move(output->preparedFirst));
+                        command->KeepOriginals(*output->edited.value);
                         TrustFreshBeforeIfTracked(*command, copiedStackIndex, copiedRevision);
                         if (command->IdentityCaptureFailed()) {
                             finalResult = Mcp::Failure("TRIGGER_GRAPH_REPLAY_CAPTURE_FAILED",
@@ -1723,17 +1727,20 @@ private:
             return;
         }
         QJsonObject request;
-        for (const auto* key : {"expected", "operations", "schema_version"})
+        for (const auto* key : {"expected", "operations", "schema_version", "allow_new_code"})
             if (expanded.contains(key)) request.insert(key, expanded.value(key));
         const auto references = project_.CaptureTriggerMapObjectReferences();
         const auto objectsHolder = references.Succeeded() && references.value && !(*references.value)->References().empty()
             ? *references.value : std::shared_ptr<const Trigger::MapObjectReferenceSnapshot>{};
         const auto codeCheckSnap = BatchHasRemovalOps(request) ? project_.CaptureCodeCheckSnapshot() : nullptr;
+        Trigger::TriggerGraphEditLimits codeLimits;
+        QtProject::AddProjectCodeContext(project_, codeLimits);
         const auto keepAlive = owner_.impl_;
         const auto alive = alive_;
         QObject* const target = &owner_;
         busy_ = true;
         LaunchWorker([this, keepAlive, alive, target, call, request = std::move(request), snap, objectsHolder, codeCheckSnap,
+                      limits = std::move(codeLimits),
                       enqueueAndMaybeWait = std::move(enqueueAndMaybeWait), done = std::move(done)]() mutable {
             QJsonObject failure;
             std::shared_ptr<const TriggerDocument> candidateDoc;
@@ -1742,7 +1749,6 @@ private:
                 if (!decoded.Succeeded()) {
                     failure = Mcp::Failure(decoded);
                 } else {
-                    Trigger::TriggerGraphEditLimits limits;
                     if (codeCheckSnap) limits.removalPreprocessProvider = Services::MakeProjectRemovalPreprocessProvider(codeCheckSnap);
                     TriggerDocument candidate(*snap.document);
                     const auto edited = Trigger::ApplyOwnedTriggerGraphEditBatch(candidate, *snap.catalog, *decoded.value, limits, objectsHolder.get());
@@ -1787,6 +1793,7 @@ private:
         if (request.value("table") == QStringLiteral("batch_remove_audit"))
             limits.batchRemovalPreprocessProvider = Services::MakeProjectBatchRemovalPreprocessProvider(
                 project_.CaptureCodeCheckSnapshot(), batchRemovalCache_);
+        QtProject::AddProjectCodeContext(project_, limits);
         const auto precomputedBinding = CurrentBinding();
         const auto* bindingPtr = precomputedBinding ? &*precomputedBinding : nullptr;
         auto result = Mcp::QueryGraphDocument(*project_.triggerDocument_, *project_.uiCatalog_, objects, request,
@@ -1823,6 +1830,7 @@ private:
         Trigger::TriggerGraphEditLimits limits;
         limits.removalPreprocessProvider = QtProject::LazyRemovalPreprocessProvider(project_);
         limits.batchRemovalPreprocessProvider = QtProject::LazyBatchRemovalPreprocessProvider(project_, batchRemovalCache_);
+        QtProject::AddProjectCodeContext(project_, limits);
         auto edited = Trigger::ApplyOwnedTriggerGraphEditBatch(candidate, *project_.uiCatalog_, batch, limits, objects);
         if (!edited.Succeeded()) return edited;
         const QJsonObject payload = BuildChangesPayload(before, candidate);
@@ -1842,6 +1850,7 @@ private:
             auto command = std::make_unique<QtProject::TriggerGraphSnapshotUndoCommand>(
                 project_, std::move(*ownedBefore), std::move(candidate),
                 undoLabel.isEmpty() ? QObject::tr("AI 编辑触发器") : undoLabel);
+            command->KeepOriginals(*edited.value);
             if (!prepublish) command->TrustFreshBefore(copiedStackIndex, copiedRevision);
             if (command->IdentityCaptureFailed()) return Result<Receipt>::Failure("QtApp.Live", "TRIGGER_GRAPH_REPLAY_CAPTURE_FAILED",
                 "无法为修改后的触发器生成撤销用的整图身份（不能序列化或超出身份预算）；未发布、未添加撤销命令。");
@@ -1878,7 +1887,8 @@ private:
             Result<Trigger::TriggerGraphEditReceipt> edited;
             if (codeIdentity && !dryRun) {
                 std::vector<Trigger::GraphEditOperation> suffix(decoded.value->operations.begin() + 1, decoded.value->operations.end());
-                edited = QtProject::ApplyProjectTriggerCodeIdentity(project_, *codePrepared, QObject::tr("修改自定义触发器身份"), std::move(suffix));
+                edited = QtProject::ApplyProjectTriggerCodeIdentity(project_, *codePrepared, QObject::tr("修改自定义触发器身份"),
+                    std::move(suffix), decoded.value->allowNewCode);
             } else edited = ApplyGraphBatch(*decoded.value, {}, &changes, dryRun ? &preview : nullptr);
             if (!edited.Succeeded()) return Mcp::Failure(edited);
             QJsonArray diffs;
@@ -1941,7 +1951,7 @@ private:
         const bool withEdits = arguments.contains("operations");
         if (withEdits) {
             QJsonObject request;
-            for (const auto* key : {"expected", "operations", "schema_version"})
+            for (const auto* key : {"expected", "operations", "schema_version", "allow_new_code"})
                 if (arguments.contains(key)) request.insert(key, arguments.value(key));
             Result<Trigger::TriggerGraphEditBatch> decoded;
             if (Mcp::HasCodeIdentityOperation(request)) {
@@ -1954,6 +1964,7 @@ private:
                 ? references.value->get() : nullptr;
             Trigger::TriggerGraphEditLimits limits;
             limits.removalPreprocessProvider = QtProject::LazyRemovalPreprocessProvider(project_);
+            QtProject::AddProjectCodeContext(project_, limits);
             const auto edited = Trigger::ApplyOwnedTriggerGraphEditBatch(candidate, *project_.uiCatalog_, *decoded.value, limits, objects);
             if (!edited.Succeeded()) return Mcp::Failure(edited);
         }
@@ -3739,7 +3750,8 @@ private:
         AddTool("editor_query_trigger_graph",
             "查询作者当前可见的触发器（T）结构；ecas 表可用 functions（精确函数名）或 ui_layer（函数库层，如 WarVK）筛选；"
             "trigger_text 表配 trigger_id 把整个触发器导出为紧凑 T 写法；feature_text 表配 category_id 把整个类别导出为功能写法；"
-            "code 表列出作者自己写的代码（地图头与自定义代码触发器，match 找含某段文字的行），配 trigger_id 或 block_kind=header 按行给正文；"
+            "code 表列出作者自己写的代码（地图头与自定义代码触发器，match 找含某段文字的行），配 trigger_id 或 block_kind=header 按行给正文，"
+            "T 触发器加 generated=true 给出它保存时会生成的代码；"
             "presets 表（可配 type）列预设；function_examples 表配 functions 给出本图里的真实用法原句；"
             "outline 表列出全部类别和触发器的名字与编号，可用 match 按名字筛选，也可用 start/limit 分页；"
             "batch_remove_audit 表配 trigger_ids/category_ids/variable_ids 一次对整批待删目标做删除审计（只预处理整图一次，同批互相引用不误报）；"
@@ -3755,7 +3767,9 @@ private:
         edit.insert("properties", properties);
         edit.insert("required", QJsonArray{"project_identity", "expected_revision", "expected", "operations"});
         AddTool("editor_edit_trigger_graph", "在共用撤销栈中整批编辑触发器（T）；insert_text / replace_trigger_text 可用紧凑 T 写法一次写入整段逻辑，apply_feature_text 一次写入一个功能的变量与多个触发器；"
-            "patch_code 按行局部改作者已有的代码（行号取自 code 表），只在作者要求改这段代码时用，新逻辑仍写 T",
+            "patch_code 按行局部改作者已有的代码（行号取自 code 表），只在作者要求改这段代码时用，新逻辑仍写 T；"
+            "作者明确要求写代码时，整批带 allow_new_code=true：自定义代码语句可以写新代码（一条一行），replace_trigger_code 把整个触发器写成代码"
+            "（不给 text 就照保存时生成的代码原样转，作者能再转回 T）",
             Mcp::ToolPermission::Edit, edit,
             [this](const QJsonObject& arguments) { return Edit(arguments); });
         {

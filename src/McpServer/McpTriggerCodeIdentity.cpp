@@ -54,6 +54,7 @@ Result<Trigger::TriggerGraphEditBatch> DecodeCodeIdentityGraphBatch(const QJsonO
         tail.append(operations[i]);
     }
     auto envelope = request; envelope.insert("operations", QJsonArray{operations.first()}); envelope.insert("dry_run", dryRun);
+    envelope.remove("allow_new_code"); // 改名和复制本身不写新代码，只管后面的操作
     auto parsed = Services::ParseTriggerCodeIdentityEdit(QJsonDocument(envelope).toJson(QJsonDocument::Compact).toStdString());
     if (!parsed.Succeeded()) return {{}, parsed.diagnostics};
     auto plan = Services::TriggerCodeIdentityEditing::Prepare(context, parsed.value->request);
@@ -63,6 +64,7 @@ Result<Trigger::TriggerGraphEditBatch> DecodeCodeIdentityGraphBatch(const QJsonO
         auto suffix = request; suffix.insert("operations", tail);
         auto decoded = DecodeGraphBatch(suffix); if (!decoded.Succeeded()) return decoded;
         batch.operations.insert(batch.operations.end(), decoded.value->operations.begin(), decoded.value->operations.end());
+        batch.allowNewCode = decoded.value->allowNewCode;
     }
     if (summary) *summary = plan.value->Summary();
     if (prepared) *prepared = *plan.value;

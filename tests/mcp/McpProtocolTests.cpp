@@ -1157,6 +1157,35 @@ void TestMapDataPageBinding() {
         "function_examples did not return the real usage line");
     const auto presets = call("query_trigger_graph", {{"table", "presets"}, {"type", "no_such_type"}});
     Expect(presets.value("ok").toBool() && presets.value("total").toString() == "0", "presets table did not filter by type");
+    // 作者明确要求写代码：没带 allow_new_code 拒绝；先读保存时会生成的代码，再照原样转，回执给出脚本里的名字。
+    const auto withCode = [&](const QJsonArray& operations) {
+        auto request = argumentRequest(call("query_trigger_graph", {{"table", "triggers"}}).value("binding").toObject(), operations);
+        request.insert("allow_new_code", true);
+        return call("edit_trigger_graph", request);
+    };
+    const QJsonObject toCode{{"op", "replace_trigger_code"}, {"trigger", firstTrigger}};
+    const QJsonObject readCode{{"table", "code"}, {"trigger_id", firstTrigger.value("id")}};
+    auto readGenerated = readCode; readGenerated.insert("generated", true);
+    code(call("edit_trigger_graph", argumentRequest(placed.value("binding").toObject(), {toCode})), "TRIGGER_GRAPH_CODE_UNSUPPORTED");
+    code(call("query_trigger_graph", readCode), "MCP_TRIGGER_GRAPH_CODE_REQUIRED");
+    const auto generated = call("query_trigger_graph", readGenerated);
+    Expect(generated.value("ok").toBool() && generated.value("generated").toBool()
+        && generated.value("text").toString().contains("call StoreInteger(7)"), "code table did not return the code a save would generate");
+    const auto converted = withCode({toCode});
+    const auto told = converted.value("written_code").toArray().first().toObject();
+    Expect(converted.value("ok").toBool() && told.value("name").toString() == "Feature Trigger"
+        && told.value("trigger_variable").toString() == "gg_trg_Feature_Trigger"
+        && told.value("init_function").toString() == "InitTrig_Feature_Trigger" && told.value("init_function_defined").toBool()
+        && !told.contains("note"), "replace_trigger_code did not name the written trigger");
+    Expect(call("query_trigger_graph", readCode).value("text") == generated.value("text"), "the trigger is not the generated code");
+    code(call("query_trigger_graph", readGenerated), "MCP_TRIGGER_GRAPH_CODE_REQUIRED");
+    // 整段换掉；代码语句也能写新代码，一条一行。
+    const auto rewritten = withCode({QJsonObject{{"op", "replace_trigger_code"}, {"trigger", firstTrigger},
+        {"text", "function Helper takes nothing returns nothing\nendfunction\n"}}});
+    const auto warned = rewritten.value("written_code").toArray().first().toObject();
+    Expect(rewritten.value("ok").toBool() && !warned.value("init_function_defined").toBool()
+        && warned.value("note").toString().contains("InitTrig_Feature_Trigger"), "missing InitTrig function was not mentioned");
+    Expect(call("query_trigger_graph", readCode).value("text").toString().startsWith("function Helper"), "the whole code was not replaced");
     Expect(server.Workspace()->Rollback(*argumentEdit.value, revision).Succeeded(), "argument replacement rollback failed");
     server.SetWorkspace(source, ui);
     code(call("query_map_data_page", args), "MAP_DATA_QUERY_STALE");

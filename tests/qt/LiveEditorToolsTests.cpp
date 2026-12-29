@@ -384,6 +384,7 @@ private slots:
     void CustomSettingsShareOriginalUndoAndRejectStaleCas();
     void CustomCodeIdentitySharesProjectUndoAndForge();
     void AuthorCodeIsReadAndPatchedInPlace();
+    void AskedForCodeIsWrittenAndCanGoBack();
     void CustomCodeIdentityFromTriggerDirectory();
     void RemovalCommitsQueryConfirmations();
     void SettingsPageEditsTechnologyThroughSharedService();
@@ -4598,6 +4599,110 @@ void LiveEditorToolsTests::AuthorCodeIsReadAndPatchedInPlace() {
     const auto logged = QString::fromUtf8(reinterpret_cast<const char*>(log.data()), static_cast<qsizetype>(log.size()));
     QVERIFY2(logged.contains(QStringLiteral("TRIGGER_TEXT_PATCH_STALE")), qPrintable(logged));
     QVERIFY2(!logged.contains(QStringLiteral("udg_Rate")), qPrintable(logged));
+}
+
+// 作者明确要求写代码：没带 allow_new_code 照旧拒绝；带上以后先看会生成什么，预览列出代码，再照原样转。
+// 一次撤销退回 T，重做还是那段代码；没再改过的能转回原来的 T，禁用的语句也在。助手实际走的后台那条路结果相同。
+void LiveEditorToolsTests::AskedForCodeIsWrittenAndCanGoBack() {
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+    const auto invoke = [&](const QString& name, const QJsonObject& arguments, bool background) {
+        if (!background) return f.tools->Invoke(name, arguments);
+        QJsonObject out; bool finished = false; QEventLoop loop;
+        QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+        f.tools->InvokeAsync(name, arguments, [&](QJsonObject result) { out = std::move(result); finished = true; loop.quit(); });
+        if (!finished) loop.exec();
+        return out;
+    };
+    const auto edit = [&](const QJsonArray& operations, bool asked, bool dryRun, bool background) {
+        auto request = f.EditRequest(operations);
+        if (asked) request.insert("allow_new_code", true);
+        request.insert("dry_run", dryRun);
+        return invoke("editor_edit_trigger_graph", request, background);
+    };
+    const auto read = [&](const char* table, bool generated, bool background) {
+        auto request = f.Context();
+        request.insert("table", table); request.insert("trigger_id", QString::number(f.trigger));
+        if (generated) request.insert("generated", true);
+        return invoke("editor_query_trigger_graph", request, background);
+    };
+    const auto record = [&]() -> const TriggerRecord& { return *TriggerDocumentEditor::FindTrigger(*f.project.triggerDocument_, f.trigger); };
+    const QJsonObject target{{"kind", "trigger"}, {"id", QString::number(f.trigger)}};
+    const QString body = QStringLiteral("actions:\n    StoreInteger(7)\n    ~DoNothing()\n");
+    const auto written = edit({QJsonObject{{"op", "replace_trigger_text"}, {"trigger", target}, {"text", body}}}, false, false, false);
+    QVERIFY2(written.value("published").toBool(), qPrintable(Explain(written)));
+    QVERIFY(!written.contains("written_code"));
+
+    const QJsonArray convert{QJsonObject{{"op", "replace_trigger_code"}, {"trigger", target}}};
+    for (const bool background : {false, true}) {
+        const int before = f.project.triggerUndoStack_->index();
+        QCOMPARE(ErrorCode(edit(convert, false, false, background)), QString("TRIGGER_GRAPH_CODE_UNSUPPORTED"));
+        const auto generated = read("code", true, background);
+        const auto code = generated.value("text").toString();
+        QVERIFY2(generated.value("generated").toBool() && code.contains("call StoreInteger(7)") && !code.contains("DoNothing"),
+            qPrintable(Explain(generated)));
+
+        const auto preview = edit(convert, true, true, background);
+        const auto diff = preview.value("trigger_diffs").toArray().first().toObject();
+        QVERIFY2(diff.value("diff").toString().contains("+ ") && diff.value("diff").toString().contains("call StoreInteger(7)")
+            && !diff.value("note").toString().isEmpty(), qPrintable(Explain(preview)));
+        QCOMPARE(record().customTextFlag, 0);
+
+        const auto done = edit(convert, true, false, background);
+        QVERIFY2(done.value("published").toBool(), qPrintable(Explain(done)));
+        const auto names = done.value("written_code").toArray().first().toObject();
+        QVERIFY2(names.value("init_function_defined").toBool() && !names.contains("note")
+            && code.contains("function " + names.value("init_function").toString() + " takes nothing returns nothing")
+            && code.contains(names.value("trigger_variable").toString() + " = CreateTrigger()"), qPrintable(Explain(done)));
+        QCOMPARE(record().customTextFlag, 1);
+        QCOMPARE(QString::fromStdString(record().customText.text), code);
+        QCOMPARE(read("code", false, background).value("text").toString(), code);
+        QCOMPARE(f.project.triggerUndoStack_->index(), before + 1);
+
+        const auto kept = [&] {
+            const auto* original = f.project.guiConversionSnapshots_.Find(*f.project.triggerDocument_, *f.project.uiCatalog_, f.trigger);
+            return original && original->ecas.size() == 2 && std::count_if(original->ecas.begin(), original->ecas.end(),
+                [](const auto& eca) { return eca.enabled == 0; }) == 1;
+        };
+        QVERIFY(kept());
+        f.project.triggerUndoStack_->undo();
+        QVERIFY(record().customTextFlag == 0 && !kept());
+        QCOMPARE(read("trigger_text", false, background).value("text").toString(), body);
+        f.project.triggerUndoStack_->redo();
+        QVERIFY(QString::fromStdString(record().customText.text) == code && kept());
+
+        // 整段换掉以后，原来的 T 对不上了；撤销回来又能用。
+        const auto rewritten = edit({QJsonObject{{"op", "replace_trigger_code"}, {"trigger", target},
+            {"text", "function Helper takes nothing returns nothing\nendfunction\n"}}}, true, false, background);
+        const auto warned = rewritten.value("written_code").toArray().first().toObject();
+        QVERIFY2(!warned.value("init_function_defined").toBool() && warned.value("note").toString().contains(names.value("init_function").toString()),
+            qPrintable(Explain(rewritten)));
+        QVERIFY(!kept());
+        f.project.triggerUndoStack_->undo(); QVERIFY(kept());
+        f.project.triggerUndoStack_->undo(); QCOMPARE(f.project.triggerUndoStack_->index(), before);
+    }
+
+    // 同一批里新建又照原样转的：撤销再重做，原来的 T 还在。
+    const auto fresh = edit({QJsonObject{{"op", "apply_feature_text"}, {"category", "Asked"}, {"client_key", "asked"},
+            {"text", QStringLiteral("触发器 Fresh:\n    actions:\n        StoreInteger(3)\n")}},
+        QJsonObject{{"op", "replace_trigger_code"}, {"trigger", QJsonObject{{"kind", "trigger"}, {"client_key", "asked/trigger/Fresh"}}}}}, true, false, false);
+    QVERIFY2(fresh.value("published").toBool(), qPrintable(Explain(fresh)));
+    const auto freshId = fresh.value("written_code").toArray().first().toObject().value("trigger_id").toString().toULongLong();
+    const auto freshKept = [&] {
+        const auto* original = f.project.guiConversionSnapshots_.Find(*f.project.triggerDocument_, *f.project.uiCatalog_, freshId);
+        return original && original->ecas.size() == 1;
+    };
+    QVERIFY(freshKept());
+    for (int round = 0; round < 2; ++round) {
+        f.project.triggerUndoStack_->undo(); QVERIFY(!freshKept());
+        f.project.triggerUndoStack_->redo(); QVERIFY(freshKept());
+    }
+    f.project.triggerUndoStack_->undo();
+
+    // Lua 地图不能写 JASS，保存时生成的也不是 JASS。
+    f.project.luaMapTarget_.emplace();
+    QCOMPARE(ErrorCode(read("code", true, false)), QString("TRIGGER_GRAPH_CODE_LANGUAGE"));
+    QCOMPARE(ErrorCode(edit(convert, true, false, false)), QString("TRIGGER_GRAPH_CODE_LANGUAGE"));
+    QCOMPARE(record().customTextFlag, 0);
 }
 
 void LiveEditorToolsTests::AsyncTriggerToolsRunOffMainThreadAndMatchSyncContract() {

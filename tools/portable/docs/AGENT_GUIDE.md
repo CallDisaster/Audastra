@@ -4,7 +4,7 @@
 
 没有捆绑地图、Warcraft/Blizzard 归档、YDWE UI/编译器或它们的资源。程序可以独立启动；需要这些资源的地图编辑、脚本构建和渲染操作仍须配置合法本机安装。不能据此推断任意地图/模板都可保存，也不能把候选重开当成游戏验收。
 
-**触发器编辑默认使用自然语言 T（传统事件/条件/动作树）。** 作者通常不读代码，新增优化必须保持可在 GUI 中阅读、修改的事件/条件/动作；未得到作者特别授权，禁止转换为 WCT 自定义 JASS/vJass/Lua。既有自定义代码原样保留，编译生成脚本只用于保存。若公开工具缺创建变量、插入子树或事务归档保存等能力，应报告缺口，不能把转码当作优化交付。历史代码实验不能作为默认推荐地图。
+**触发器编辑默认使用自然语言 T（传统事件/条件/动作树）。** 作者通常不读代码，新增优化必须保持可在 GUI 中阅读、修改的事件/条件/动作；未得到作者特别授权，禁止转换为 WCT 自定义 JASS/vJass/Lua；作者明确要求写代码时，照“作者要求写代码时”一节做。既有自定义代码原样保留，编译生成脚本只用于保存。若公开工具缺创建变量、插入子树或事务归档保存等能力，应报告缺口，不能把转码当作优化交付。历史代码实验不能作为默认推荐地图。
 
 ## 1. 入口与目录
 
@@ -283,7 +283,7 @@ actions:
 - 查函数签名用编辑器端口的 `editor_get_ui_catalog`：不给 `kind` 时搜索事件、条件、动作和函数全部种类，签名前缀（`event:`、`condition:`、`action:`、`call:`）标明种类。
 - 不确定某个函数怎么写，用 `{"table": "function_examples", "functions": ["函数名", ...]}` 查地图里现成的写法：每个函数最多返回 `limit` 条（默认 4，上限 16），带触发器名和导出文本行号，可直接照抄后改参数。
 - `?` 是 WE 里“参数未设置”（编辑器里的红色空参数），只能留在禁用的语句里；启用的语句写 `?` 会报 `TRIGGER_GRAPH_ARGUMENT_UNSET`。
-- 代码类参数（如 `CustomScriptCode`、YDWE 局部变量名所在的参数）只接受标识符（如 `loc_u`）或函数库预设；`replace_trigger_text` 可以原样保留该触发器里已有的代码和已有的不规范固定值，但不能改写、新写，也不能挪到别的触发器（报 `TRIGGER_GRAPH_CODE_UNSUPPORTED` 等）。需要新代码时先问作者。
+- 代码类参数（如 `CustomScriptCode`、YDWE 局部变量名所在的参数）只接受标识符（如 `loc_u`）或函数库预设；`replace_trigger_text` 可以原样保留该触发器里已有的代码和已有的不规范固定值，但不能改写、新写，也不能挪到别的触发器（报 `TRIGGER_GRAPH_CODE_UNSUPPORTED` 等）。作者明确要求写代码时才放开，见“作者要求写代码时”。
 
 出错时整段都不写入。名字、参数个数、分支标签这类错误一次全部列出，每条带“第几行第几列”；参数类型错误也会一次列出，并标明是哪一行的第几个参数。语法错误只报第一处。
 
@@ -302,7 +302,7 @@ actions:
 
 ### 改作者已有的代码：code 表与 patch_code
 
-只在作者要求改已有的自定义代码触发器或地图头时使用；新逻辑仍写 T，也不把 T 改成代码。
+只在作者要求改已有的自定义代码触发器或地图头时使用；作者没有要求写代码时，新逻辑仍写 T，也不把 T 改成代码。
 
 1. 找到位置：`{"table": "code"}` 列出每一块代码的名字、行数和字节数，加 `"match": "函数名"` 只留含这段文字的块并给出那些行（最多 128 行）。
 2. 读出正文：`{"table": "code", "trigger_id": "…"}`，地图头写 `{"table": "code", "block_kind": "header"}`。可用 `from_line` / `to_line` 只读一段；一次最多约 128 KB，回执里有 `next_line` 时从那一行接着读。
@@ -317,6 +317,23 @@ actions:
 - 行号和 `expected` 的规则同上一节；换行写 `\n` 即可，没动的行逐字节不变，新写的行沿用原文的换行和编码。
 - 写入前可以用 `code.check` 检查改好的整段代码，用 `editor_check_trigger_graph` 附上同一批 `operations` 检查整张地图。`dry_run: true` 时 `trigger_diffs` 列出改动的行。
 - 触发器的改名与复制用下面“已有自定义代码触发器的改名与复制”的两个操作。
+
+### 作者要求写代码时：allow_new_code 与 replace_trigger_code
+
+只在作者明说要用代码（JASS）写时使用；没有明说就写 T，也不顺手把别的触发器转成代码。这一批带上 `"allow_new_code": true`（和 `operations` 并列），然后有两种写法：
+
+- **T 里加几行代码**：`insert_text`、`patch_trigger_text`、`replace_trigger_text`、`apply_feature_text` 都可以写 `CustomScriptCode("set udg_Count = udg_Count + 1")`。一条动作写一行，多行分成几条；触发器仍是 T。
+- **整个触发器写成代码**：
+
+```json
+{"op": "replace_trigger_code", "trigger": <触发器 ref>, "text": "<整段 JASS>"}
+```
+
+- 不写 `text` 就照它现在的 T 原样转，和编辑器里的“转换为自定义代码”一样；代码没再改过时，作者点“转回 T”能变回来。要在原来的基础上改写，先用 `{"table": "code", "trigger_id": "…", "generated": true}` 读出它保存时会生成的代码。
+- 目标已经是代码时，`text` 换掉全部正文；只改几行用 `patch_code`。
+- 正文里要有 `function InitTrig_<脚本名> takes nothing returns nothing`，在里面 `set gg_trg_<脚本名> = CreateTrigger()` 并登记事件和动作。这两个名字按触发器名换算，回执的 `written_code` 逐个给出（`trigger_variable`、`init_function`）；`init_function_defined` 是 `false` 时，说明没有写这个函数，触发器开局不会建好。
+- 写入前用 `editor_check_trigger_graph` 附上同一批 `operations` 和 `allow_new_code` 检查整张地图，再正式写入。`dry_run: true` 时 `trigger_diffs` 列出新写的代码。
+- Lua 地图不能写 JASS，报 `TRIGGER_GRAPH_CODE_LANGUAGE`。
 
 ### 一个功能一次写完：功能写法
 

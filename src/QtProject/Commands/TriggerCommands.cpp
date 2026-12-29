@@ -2,6 +2,7 @@
 
 #include "EditorProject.h"
 #include "ProjectRemovalCodeAudit.h"
+#include "ProjectTriggerCodeIdentity.h"
 #include "War3MapCore/Trigger/MapObjectReferences.h"
 #include "War3MapCore/Trigger/TriggerGraphEditing.h"
 #include "War3MapCore/Script/TriggerStorageCapabilities.h"
@@ -675,6 +676,16 @@ TriggerGraphSnapshotUndoCommand::TriggerGraphSnapshotUndoCommand(EditorProject& 
       document_(project.triggerDocument_.get()), catalog_(project.uiCatalog_.get()),
       generation_(project.editRevision_.Generation()), scalarReceipt_(std::move(receipt)) {}
 
+void TriggerGraphSnapshotUndoCommand::KeepOriginals(const Trigger::TriggerGraphEditReceipt& receipt) {
+    if (!snapshot_ || *firstPublication_) return;
+    auto& kept = snapshot_->changedSnapshots;
+    for (const auto& [id, original] : receipt.convertedOriginals) {
+        // 同一个触发器只留一条：两条都换一次的话，重做时会互相抵消。
+        std::erase_if(kept, [&](const auto& other) { return other.Id() == id; });
+        kept.push_back(std::move(*original));
+    }
+}
+
 void TriggerGraphSnapshotUndoCommand::TrustFreshBefore(int stackIndex, std::uint64_t revision) {
     if (snapshot_ && !*firstPublication_ && !assets_) freshBefore_ = VerifiedReady{document_, stackIndex, revision};
 }
@@ -833,7 +844,7 @@ void TriggerGraphSnapshotUndoCommand::Apply(bool forward) {
 
 namespace {
 Result<Trigger::TriggerGraphEditReceipt> PublishGraph(EditorProject& project,
-    std::vector<Trigger::GraphEditOperation> operations, const QString& undoLabel,
+    std::vector<Trigger::GraphEditOperation> operations, const QString& undoLabel, bool allowNewCode,
     const std::function<Status()>& beforePublish, const std::function<Status(AssetState&)>& prepareAssets) {
     using Receipt = Trigger::TriggerGraphEditReceipt;
     constexpr const char* kSubsystem = "QtProject.Trigger";
@@ -856,6 +867,7 @@ Result<Trigger::TriggerGraphEditReceipt> PublishGraph(EditorProject& project,
         Trigger::TriggerGraphEditBatch batch;
         batch.expected = *binding.value;
         batch.operations = std::move(operations);
+        batch.allowNewCode = allowNewCode;
         copiedAt = {project.triggerUndoStack_->index(), project.editRevision_.Revision()};
         before.emplace(*project.triggerDocument_);
         candidate.emplace(*before);
@@ -864,6 +876,7 @@ Result<Trigger::TriggerGraphEditReceipt> PublishGraph(EditorProject& project,
             edited = Result<Receipt>::Success(std::move(unchanged));
         } else {
             Trigger::TriggerGraphEditLimits limits;
+            if (allowNewCode) AddProjectCodeContext(project, limits);
             limits.removalPreprocessProvider = LazyRemovalPreprocessProvider(project);
             limits.storageCapabilityProvider = [&](std::span<const std::string> names) {
                 const auto snapshot = project.CaptureCodeCheckSnapshot();
@@ -887,6 +900,7 @@ Result<Trigger::TriggerGraphEditReceipt> PublishGraph(EditorProject& project,
     std::unique_ptr<TriggerGraphSnapshotUndoCommand> command;
     try {
         command = std::make_unique<TriggerGraphSnapshotUndoCommand>(project, std::move(*before), std::move(*candidate), undoLabel);
+        command->KeepOriginals(*edited.value);
         // 复制 before 之后只在副本上应用了批次，没有回调或资源准备能改动当前文档。
         if (!beforePublish && !prepareAssets) command->TrustFreshBefore(copiedAt.first, copiedAt.second);
         if (prepareAssets) {
@@ -910,8 +924,9 @@ Result<Trigger::TriggerGraphEditReceipt> PublishGraph(EditorProject& project,
 } // namespace
 
 Result<Trigger::TriggerGraphEditReceipt> PublishTriggerGraphOperations(EditorProject& project,
-    std::vector<Trigger::GraphEditOperation> operations, const QString& undoLabel, const std::function<Status()>& beforePublish) {
-    return PublishGraph(project, std::move(operations), undoLabel, beforePublish, {});
+    std::vector<Trigger::GraphEditOperation> operations, const QString& undoLabel,
+    const std::function<Status()>& beforePublish, bool allowNewCode) {
+    return PublishGraph(project, std::move(operations), undoLabel, allowNewCode, beforePublish, {});
 }
 
 Result<Trigger::TriggerGraphEditReceipt> PublishTriggerGraphOperationsWithAssets(EditorProject& project,
@@ -919,7 +934,7 @@ Result<Trigger::TriggerGraphEditReceipt> PublishTriggerGraphOperationsWithAssets
     const std::function<Status(AssetState&)>& prepareAssets) {
     if (!prepareAssets) return Result<Trigger::TriggerGraphEditReceipt>::Failure("QtProject.Trigger",
         "TRIGGER_ASSET_PREPARE_INVALID", "关联资源事务缺少候选准备器。");
-    return PublishGraph(project, std::move(operations), undoLabel, {}, prepareAssets);
+    return PublishGraph(project, std::move(operations), undoLabel, false, {}, prepareAssets);
 }
 
 Result<Trigger::TriggerGraphEditReceipt> PublishMapRuntimeSettings(EditorProject& project,

@@ -1290,6 +1290,19 @@ void TriggerModuleTests::GuiConversionUsesSealedConfirmationAndClosureUndo() {
     project.triggerUndoStack_->undo();
     QCOMPARE(Named(project, "Init")->customTextFlag, 1);
     QCOMPARE(Named(project, "Init")->customText.text, generated.value->text);
+    // 助手按作者要求转的和界面转的是同一段代码，转回 T 同样逐字节恢复。
+    project.triggerUndoStack_->undo();
+    QCOMPARE(Named(project, "Init")->customTextFlag, 0);
+    QVERIFY(QtProject::PublishTriggerGraphOperations(project, {Trigger::GraphReplaceTriggerCode{{Trigger::GraphRecordKind::Trigger, id, {}}, std::nullopt}},
+        QStringLiteral("写成代码"), {}, true).Succeeded());
+    QCOMPARE(Named(project, "Init")->customText.text, generated.value->text);
+    QCOMPARE(Named(project, "Init")->runOnInit, 1);
+    QVERIFY(module.Reveal({"triggers", "trigger", "Init", {}}));
+    QVERIFY(module.ConvertCurrentCodeToTrigger());
+    const auto back = Trigger::WtgWctCodec{}.Serialize(*project.triggerDocument_, *project.uiCatalog_);
+    QVERIFY(back.Succeeded() && back.value && back.value->wtg == original.value->wtg && back.value->wct == original.value->wct);
+    project.triggerUndoStack_->undo();
+    QCOMPARE(Named(project, "Init")->customTextFlag, 1);
     // 改成 T 写法以外的代码：拒绝并保持代码不变。
     module.RefreshEditor();
     module.CodeEditor()->appendPlainText(QStringLiteral("function Extra takes nothing returns nothing\nlocal integer x = 1\nendfunction"));

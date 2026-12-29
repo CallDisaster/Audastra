@@ -27,6 +27,8 @@ using GraphNameResolver = std::function<Services::NameResolution(std::string_vie
 [[nodiscard]] QJsonObject WithGraphQueryDefinitions(QJsonObject schema);
 [[nodiscard]] QJsonObject GraphVariableRowJson(const Trigger::VariableRecord& record);
 [[nodiscard]] QJsonObject GraphBindingJson(const Trigger::TriggerGraphBinding& binding);
+// 整个写成代码的触发器：编号、脚本里的名字，和代码里有没有开局要调用的函数。
+[[nodiscard]] QJsonArray WrittenCodeJson(const Trigger::TriggerGraphEditReceipt& receipt);
 [[nodiscard]] QJsonObject GraphRenameCodeAuditSchema();
 [[nodiscard]] QJsonObject GraphRemovalCodeAuditSchema();
 [[nodiscard]] Result<std::vector<Trigger::RemovalCodeConfirmation>> DecodeGraphRemovalCodeAudits(const QJsonArray&);
