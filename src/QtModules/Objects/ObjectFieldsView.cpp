@@ -219,6 +219,8 @@ void ObjectModule::ShowStandardObject(const ObjectViewEntry& entry) {
     if (!project_->standardCatalog_ || !standardFieldModel_ || objectSourceTabs_->currentIndex() != 0) return;
     const auto* object = project_->standardCatalog_->Find(static_cast<ObjectType>(currentObjectType_), entry.id.toStdString());
     if (!object) return;
+    RememberStandardFieldSpot();
+    shownFieldView_.clear();
     objectPreviewName_->setText(showRawFields_->isChecked() ? entry.id : entry.name);
     objectPreviewSource_->setText(tr("%1 · 标准对象").arg(entry.id));
     objectPreviewSource_->setToolTip(entry.iconPath);
@@ -329,6 +331,7 @@ void ObjectModule::ShowStandardObject(const ObjectViewEntry& entry) {
         standardFieldModel_->appendRow({keyItem, valueItem});
     }
     RebuildObjectFieldCategories();
+    RestoreStandardFieldSpot();
     UpdateObjectFieldControls();
     SyncObjectTreeSelection();
 }
@@ -540,39 +543,112 @@ int RowsAbove(const QTableView& view, const QModelIndex& index) {
 }
 } // namespace
 
+QTableView* ObjectModule::StandardFieldTable() const {
+    return objectDetailPages_ ? qobject_cast<QTableView*>(objectDetailPages_->widget(0)) : nullptr;
+}
+
+bool ObjectModule::ShowingMapFields() const {
+    return objectDetailPages_ != nullptr && objectDetailPages_->currentIndex() == 1;
+}
+
+QString ObjectModule::FieldViewKey() const {
+    if (currentObjectType_ < 0 || currentObjectType_ >= 7) return {};
+    const QString category = objectFieldCategory_ ? objectFieldCategory_->currentData().toString() : QString{};
+    const QString filter = objectFieldSearch_ ? objectFieldSearch_->text().trimmed() : QString{};
+    return QStringList{QString::number(currentObjectType_), category, filter}.join(QChar('\n'));
+}
+
+std::string ObjectModule::StandardFieldAt(int proxyRow) const {
+    if (!standardFieldFilter_ || proxyRow < 0 || proxyRow >= standardFieldFilter_->rowCount()) return {};
+    return standardFieldFilter_->index(proxyRow, 0).data(kStandardFieldRole).toString().toStdString();
+}
+
+int ObjectModule::StandardRowOf(std::string_view field) const {
+    if (!standardFieldFilter_ || field.empty()) return -1;
+    const auto rows = standardFieldFilter_->match(standardFieldFilter_->index(0, 0), kStandardFieldRole, U8(field), 1, Qt::MatchExactly);
+    return rows.isEmpty() ? -1 : rows.front().row();
+}
+
+void ObjectModule::RememberActiveFieldSpot() {
+    if (ShowingMapFields()) RememberFieldSpot();
+    else RememberStandardFieldSpot();
+}
+
 void ObjectModule::RememberFieldSpot() {
-    if (shownFieldView_.isEmpty()) return; // 重读分几步走：以第一步之前的为准
+    if (shownFieldView_.isEmpty() || !ShowingMapFields() || !objectFieldView_ || !objectFieldModel_) return; // 重读分几步走，或正从标准表切过来：以第一步之前的为准
     const auto current = objectFieldView_->currentIndex();
-    fieldSpot_ = {.view = shownFieldView_, .current = objectFieldModel_->FieldAt(current.row()), .column = std::max(0, current.column()),
-        .top = TopRow(*objectFieldView_), .above = RowsAbove(*objectFieldView_, current), .focused = HasFocusInside(*objectFieldView_)};
+    fieldSpot_ = {.view = shownFieldView_, .current = objectFieldModel_->FieldAt(current.row()),
+        .valueColumn = current.column() == 3,
+        .top = TopRow(*objectFieldView_), .above = RowsAbove(*objectFieldView_, current),
+        .focused = HasFocusInside(*objectFieldView_)};
     fieldSpot_.anchor = objectFieldModel_->FieldAt(fieldSpot_.top + fieldSpot_.above);
 }
 
+void ObjectModule::RememberStandardFieldSpot() {
+    if (shownFieldView_.isEmpty() || ShowingMapFields()) return;
+    auto* view = StandardFieldTable();
+    if (!view || !standardFieldFilter_) return;
+    const auto current = view->currentIndex();
+    fieldSpot_ = {.view = shownFieldView_, .current = StandardFieldAt(current.row()),
+        .valueColumn = current.column() == 1,
+        .top = TopRow(*view), .above = RowsAbove(*view, current),
+        .focused = HasFocusInside(*view)};
+    fieldSpot_.anchor = StandardFieldAt(fieldSpot_.top + fieldSpot_.above);
+}
+
 ObjectModule::FieldSpot ObjectModule::StandardFieldSpot(const QString& field) const {
-    const auto* view = qobject_cast<const QTableView*>(objectDetailPages_->widget(0));
+    const auto* view = StandardFieldTable();
     const auto rows = standardFieldFilter_->match(standardFieldFilter_->index(0, 0), kStandardFieldRole, field, 1, Qt::MatchExactly);
     const auto text = field.toStdString();
-    return {.current = text, .column = 3, .anchor = text, .above = view && !rows.isEmpty() ? RowsAbove(*view, rows.front()) : 0,
+    return {.view = FieldViewKey(), .current = text, .valueColumn = true, .anchor = text,
+        .above = view && !rows.isEmpty() ? RowsAbove(*view, rows.front()) : 0,
         .focused = view && HasFocusInside(*view)};
 }
 
 void ObjectModule::RestoreFieldSpot() {
+    if (!ShowingMapFields()) return;
     const bool whole = objectFieldModel_->rowCount() > 0 && objectFieldModel_->HasDefinitions();
-    shownFieldView_ = whole ? objectFieldModel_->ViewKey() : QString{};
+    shownFieldView_ = whole ? FieldViewKey() : QString{};
     if (!whole) return;
     if (shownFieldView_ == fieldSpot_.view) PlaceField(fieldSpot_);
-    else objectFieldView_->scrollToTop(); // 滚动条不会随着重置回到开头
+    else objectFieldView_->scrollToTop(); // 换了物体类别或筛选：滚动条不会随着重置回到开头
 }
 
+void ObjectModule::RestoreStandardFieldSpot() {
+    if (ShowingMapFields()) return;
+    auto* view = StandardFieldTable();
+    const bool whole = view && standardFieldFilter_ && standardFieldFilter_->rowCount() > 0 && project_->objectFieldSchema_;
+    shownFieldView_ = whole ? FieldViewKey() : QString{};
+    if (!whole) return;
+    if (shownFieldView_ == fieldSpot_.view) PlaceStandardField(fieldSpot_);
+    else view->scrollToTop();
+}
+
+namespace {
+void ApplyFieldScroll(QTableView& view, int rowCount, int anchorRow, int fallbackTop, int above, bool focused) {
+    view.doItemsLayout(); // 重置后的排版是延后做的；滚动条要先有新的范围
+    const int top = std::max(0, anchorRow < 0 ? fallbackTop : anchorRow - above);
+    view.verticalScrollBar()->setValue(view.verticalScrollMode() == QAbstractItemView::ScrollPerItem
+        ? top : view.verticalHeader()->sectionPosition(std::min(top, rowCount - 1)));
+    if (focused) view.setFocus(); // 编辑框在重置时收掉，焦点会跑到别处；接着按方向键还应当在表里走
+}
+} // namespace
+
 void ObjectModule::PlaceField(const FieldSpot& spot) {
+    if (objectFieldModel_->rowCount() <= 0) return;
     if (const int row = objectFieldModel_->RowOf(spot.current); row >= 0)
-        objectFieldView_->setCurrentIndex(objectFieldModel_->index(row, spot.column));
-    objectFieldView_->doItemsLayout(); // 重置后的排版是延后做的；滚动条要先有新的范围
-    const int anchor = objectFieldModel_->RowOf(spot.anchor);
-    const int top = std::max(0, anchor < 0 ? spot.top : anchor - spot.above);
-    objectFieldView_->verticalScrollBar()->setValue(objectFieldView_->verticalScrollMode() == QAbstractItemView::ScrollPerItem
-        ? top : objectFieldView_->verticalHeader()->sectionPosition(std::min(top, objectFieldModel_->rowCount() - 1)));
-    if (spot.focused) objectFieldView_->setFocus(); // 编辑框在重置时收掉，焦点会跑到别处；接着按方向键还应当在表里走
+        objectFieldView_->setCurrentIndex(objectFieldModel_->index(row, spot.valueColumn ? 3 : 0));
+    ApplyFieldScroll(*objectFieldView_, objectFieldModel_->rowCount(),
+        objectFieldModel_->RowOf(spot.anchor), spot.top, spot.above, spot.focused);
+}
+
+void ObjectModule::PlaceStandardField(const FieldSpot& spot) {
+    auto* view = StandardFieldTable();
+    if (!view || !standardFieldFilter_ || standardFieldFilter_->rowCount() <= 0) return;
+    if (const int row = StandardRowOf(spot.current); row >= 0)
+        view->setCurrentIndex(standardFieldFilter_->index(row, spot.valueColumn ? 1 : 0));
+    ApplyFieldScroll(*view, standardFieldFilter_->rowCount(),
+        StandardRowOf(spot.anchor), spot.top, spot.above, spot.focused);
 }
 
 void ObjectModule::UpdateObjectFieldControls() {

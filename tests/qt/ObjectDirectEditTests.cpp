@@ -44,6 +44,7 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSortFilterProxyModel>
+#include <QStackedWidget>
 #include <QTabWidget>
 #include <QTableView>
 #include <QTemporaryDir>
@@ -182,6 +183,7 @@ private slots:
     void BatchEditUsesOneUndoAndRejectsInvalidTarget();
     void ShiftWritesNumbersBeyondTheRange();
     void FieldTableStaysWhereItWas();
+    void SwitchingSameTypeObjectsAndEditingKeepBothScrollBars();
     void StockTableListsFieldsTheGameLeavesOut();
     void NewObjectsAreNamedLikeInTheWorldEditor();
     void ObjectsAreFoundByTheirOwnNameToo();
@@ -817,16 +819,183 @@ void ObjectDirectEditTests::FieldTableStaysWhereItWas() {
     QCOMPARE(shown(), QStringLiteral("f030:0:0:0"));
     QCOMPARE(above(*view), kept);
 
-    // 换一个物体从头显示。
+    // 同类别换另一个物体：保持在相同的字段与滚动位置，不跳回顶部。
     auto next = *project.objectDocuments_[0];
     QVERIFY(next.AddOriginalObject("hrif").Succeeded());
     module.CommitObjectCreation(0, std::move(next), QStringLiteral("hrif"), QStringLiteral("添加"));
     QCOMPARE(module.CurrentObjectRawcode(), QStringLiteral("hrif"));
-    QCOMPARE(view->verticalScrollBar()->value(), 0);
-    // 筛选变了也从头显示。
+    QCOMPARE(shown(), QStringLiteral("f030:0:0:0"));
+    QCOMPARE(above(*view), kept);
+    // 筛选变了仍从头显示。
     view->verticalScrollBar()->setValue(20);
     module.objectFieldSearch_->setText(QStringLiteral("字段 "));
     QCOMPARE(view->verticalScrollBar()->value(), 0);
+}
+
+// 同类别切换物品时右侧字段表保持滚动位置（标准/地图互切都保持），修改“可以抵押”等字段时左侧目录树滚动条也不往上跳。
+void ObjectDirectEditTests::SwitchingSameTypeObjectsAndEditingKeepBothScrollBars() {
+    QTemporaryDir workspace;
+    QVERIFY(workspace.isValid());
+    War3Map::QtProject::EditorProject project;
+    project.projectRoot_ = std::filesystem::path(workspace.path().toStdWString());
+    project.sourceArchivePath_ = project.projectRoot_ / "synthetic.w3x";
+
+    const auto two = [](int value) { return (value < 10 ? "0" : "") + std::to_string(value); };
+    std::string items = "ID;PWXL\nC;X1;Y1;K\"itemID\"\nC;X2;K\"class\"\nC;X3;K\"pawnable\"\n";
+    for (int f = 1; f <= 39; ++f) items += "C;X" + std::to_string(f + 3) + ";K\"F" + two(f) + "\"\n";
+    for (int i = 1; i <= 40; ++i) {
+        items += "C;X1;Y" + std::to_string(i + 1) + ";K\"i0" + two(i) + "\"\nC;X2;K\"Permanent\"\nC;X3;K1\n";
+        for (int f = 1; f <= 39; ++f) items += "C;X" + std::to_string(f + 3) + ";K" + std::to_string(100 + f) + "\n";
+    }
+    items += "E\n";
+    std::string itemMeta = "ID;PWXL\nC;X1;Y1;K\"ID\"\nC;X2;K\"field\"\nC;X3;K\"slk\"\nC;X4;K\"type\"\n"
+        "C;X5;K\"displayName\"\nC;X6;K\"category\"\nC;X7;K\"minVal\"\nC;X8;K\"maxVal\"\n";
+    for (int f = 1; f <= 39; ++f) {
+        const std::string title = f <= 30 ? (two(f) + " 属性") : ("字属性 " + two(f));
+        itemMeta += "C;X1;Y" + std::to_string(f + 1) + ";K\"f0" + two(f) + "\"\nC;X2;K\"F" + two(f)
+            + "\"\nC;X3;K\"ItemData\"\nC;X4;K\"int\"\nC;X5;K\"" + title
+            + "\"\nC;X6;K\"stats\"\nC;X7;K0\nC;X8;K1000\n";
+    }
+    itemMeta += "C;X1;Y41;K\"ipaw\"\nC;X2;K\"pawnable\"\nC;X3;K\"ItemData\"\nC;X4;K\"bool\"\n"
+        "C;X5;K\"可以抵押\"\nC;X6;K\"stats\"\nC;X7;K0\nC;X8;K1\nE\n";
+    std::string units = "ID;PWXL\nC;X1;Y1;K\"alias\"\nC;X2;K\"HP\"\nC;X1;Y2;K\"hfoo\"\nC;X2;K200\nE\n";
+    std::string unitMeta = "ID;PWXL\nC;X1;Y1;K\"ID\"\nC;X2;K\"field\"\nC;X3;K\"slk\"\nC;X4;K\"type\"\n"
+        "C;X5;K\"displayName\"\nC;X6;K\"category\"\nC;X7;K\"minVal\"\nC;X8;K\"maxVal\"\n"
+        "C;X1;Y2;K\"uhpm\"\nC;X2;K\"HP\"\nC;X3;K\"UnitBalance\"\nC;X4;K\"int\"\n"
+        "C;X5;K\"生命上限\"\nC;X6;K\"stats\"\nC;X7;K0\nC;X8;K1000\nE\n";
+    const std::map<std::string, std::string> files{
+        {"item.slk", items}, {"item-meta.slk", itemMeta}, {"unit.slk", units}, {"unit-meta.slk", unitMeta}};
+    const auto reader = [&files](const std::string& path) {
+        const auto found = files.find(path);
+        return found == files.end()
+            ? War3Map::Result<std::vector<std::byte>>::Failure("test", "missing", path)
+            : War3Map::Result<std::vector<std::byte>>::Success(Bytes(found->second));
+    };
+    CatalogLoadOptions catalogOptions;
+    catalogOptions.sources = {{ObjectType::Unit, {"unit.slk"}, {}}, {ObjectType::Item, {"item.slk"}, {}}};
+    catalogOptions.stringFiles.clear();
+    auto catalog = StandardObjectCatalog::Load(reader, catalogOptions);
+    ObjectFieldSchemaOptions schemaOptions;
+    schemaOptions.sources = {{ObjectType::Unit, "unit-meta.slk"}, {ObjectType::Item, "item-meta.slk"}};
+    schemaOptions.stringFiles.clear();
+    schemaOptions.worldEditDataFile.clear();
+    schemaOptions.unitEditorDataFile.clear();
+    auto schema = ObjectFieldSchema::Load(reader, schemaOptions);
+    QVERIFY(catalog.Succeeded() && schema.Succeeded());
+    QVERIFY(War3Map::Tests::InstallSyntheticGameCatalog(project, *catalog.value));
+    project.objectFieldSchema_ = std::make_unique<ObjectFieldSchema>(std::move(*schema.value));
+
+    const int itemType = static_cast<int>(ObjectType::Item);
+    auto emptyItems = LniObjectCodec(ObjectType::Item).Parse({});
+    QVERIFY(emptyItems.Succeeded() && emptyItems.document);
+    project.objectDocuments_[itemType].reset(dynamic_cast<LniObjectDocument*>(emptyItems.document.release()));
+    auto nativeItems = NativeObjectDocument::CreateEmpty(ObjectType::Item, 2);
+    QVERIFY(nativeItems.Succeeded());
+    project.nativeObjectDocuments_[itemType] = std::make_unique<NativeObjectDocument>(std::move(*nativeItems.value));
+    project.objectUndoStacks_[itemType] = new QUndoStack(&project);
+    project.objectDocuments_[0] = EmptyUnitDocument();
+    auto nativeUnits = NativeObjectDocument::CreateEmpty(ObjectType::Unit, 2);
+    QVERIFY(nativeUnits.Succeeded());
+    project.nativeObjectDocuments_[0] = std::make_unique<NativeObjectDocument>(std::move(*nativeUnits.value));
+    project.objectUndoStacks_[0] = new QUndoStack(&project);
+
+    War3Map::Modules::ObjectModule module(project);
+    auto* page = module.Widget();
+    page->resize(1200, 480);
+    page->show();
+    module.objectFieldModel_->SetContext(project.standardCatalog_.get(), project.objectFieldSchema_.get());
+    module.UpdateObjectReferenceEntries();
+    module.SelectType(itemType);
+    QApplication::processEvents();
+
+    auto* tree = module.objectTree_;
+    auto* treeView = tree->View();
+    auto* stock = page->findChild<QTableView*>(QStringLiteral("standardObjectFields"));
+    auto* mapFields = module.FieldTable();
+    QVERIFY(tree && treeView && stock && mapFields);
+
+    const auto clickTreeItem = [&](const QString& id) {
+        const QModelIndex idx = tree->Find(QStringLiteral("item"), id);
+        QVERIFY(idx.isValid());
+        treeView->setCurrentIndex(idx);
+        QApplication::processEvents();
+    };
+    const auto stockRowOf = [&](const QString& field) {
+        const auto rows = module.standardFieldFilter_->match(
+            module.standardFieldFilter_->index(0, 0), Qt::UserRole + 47, field, 1, Qt::MatchExactly);
+        return rows.isEmpty() ? -1 : rows.front().row();
+    };
+
+    // 1. 先展开目录树，再经用户选中切到 i030 并把它滚到视口顶部附近。
+    tree->Select(QStringLiteral("i029"), false);
+    QApplication::processEvents();
+    clickTreeItem(QStringLiteral("i030"));
+    treeView->scrollTo(treeView->currentIndex(), QAbstractItemView::PositionAtTop);
+    QApplication::processEvents();
+    const int leftScroll = treeView->verticalScrollBar()->value();
+    QVERIFY(leftScroll > 10);
+
+    // 2. 仅拖动右侧滚动条到第 25 行（未选中右侧单元格），切到另一个标准物品 i031：右侧不跳回顶部。
+    QCOMPARE(module.objectSourceTabs_->currentIndex(), 0);
+    QVERIFY(stock->verticalScrollBar()->maximum() >= 25);
+    stock->verticalScrollBar()->setValue(25);
+    QApplication::processEvents();
+    clickTreeItem(QStringLiteral("i031"));
+    QCOMPARE(module.objectSourceTabs_->currentIndex(), 0);
+    QCOMPARE(stock->verticalScrollBar()->value(), 25);
+    QCOMPARE(treeView->verticalScrollBar()->value(), leftScroll);
+
+    // 3. 修改标准物品 i031 的“可以抵押”(ipaw)：首次建立覆盖并重建左侧目录树，左侧滚动条不往上跳，右侧仍停在可以抵押。
+    const int pawnRow = stockRowOf(QStringLiteral("ipaw:0:0:0"));
+    QVERIFY(pawnRow >= 20);
+    stock->setCurrentIndex(module.standardFieldFilter_->index(pawnRow, 1));
+    const int wantedScroll = std::max(0, std::min(stock->verticalScrollBar()->maximum(), pawnRow - 3));
+    QVERIFY(wantedScroll > 10);
+    stock->verticalScrollBar()->setValue(wantedScroll);
+    QApplication::processEvents();
+    const int expectedAbove = pawnRow - stock->rowAt(0);
+    QVERIFY(module.CommitStandardFieldValue(QStringLiteral("i031"), QStringLiteral("ipaw:0:0:0"), QStringLiteral("0")));
+    QApplication::processEvents();
+    QCOMPARE(module.objectSourceTabs_->currentIndex(), 1);
+    QCOMPARE(treeView->verticalScrollBar()->value(), leftScroll);
+    QCOMPARE(QString::fromStdString(module.objectFieldModel_->FieldAt(mapFields->currentIndex().row())), QStringLiteral("ipaw:0:0:0"));
+    QCOMPARE(mapFields->currentIndex().row() - mapFields->rowAt(0), expectedAbove);
+
+    // 4. 再次修改地图物品 i031 的“可以抵押”：左侧滚动条仍不往上跳，右侧不动。
+    const int mapPawnRow = module.objectFieldModel_->RowOf("ipaw:0:0:0");
+    QVERIFY(mapPawnRow >= 0);
+    QVERIFY(module.objectFieldModel_->setData(module.objectFieldModel_->index(mapPawnRow, 3), true, Qt::EditRole));
+    QApplication::processEvents();
+    QCOMPARE(treeView->verticalScrollBar()->value(), leftScroll);
+    QCOMPARE(mapFields->currentIndex().row() - mapFields->rowAt(0), expectedAbove);
+
+    // 5. 地图物品 i031 → 标准物品 i032（Page 1 → Page 0）：右侧停在可以抵押，不回顶部。
+    clickTreeItem(QStringLiteral("i032"));
+    QCOMPARE(module.objectSourceTabs_->currentIndex(), 0);
+    QCOMPARE(stock->currentIndex().siblingAtColumn(0).data(Qt::UserRole + 47).toString(), QStringLiteral("ipaw:0:0:0"));
+    QCOMPARE(stock->currentIndex().row() - stock->rowAt(0), expectedAbove);
+
+    // 6. 标准物品 i032 → 地图物品 i031（Page 0 → Page 1）：右侧仍停在可以抵押，不回顶部。
+    clickTreeItem(QStringLiteral("i031"));
+    QCOMPARE(module.objectSourceTabs_->currentIndex(), 1);
+    QCOMPARE(QString::fromStdString(module.objectFieldModel_->FieldAt(mapFields->currentIndex().row())), QStringLiteral("ipaw:0:0:0"));
+    QCOMPARE(mapFields->currentIndex().row() - mapFields->rowAt(0), expectedAbove);
+
+    // 7. 地图物品 i031 → 另一个地图物品 i032（Page 1 → Page 1）：右侧仍停在可以抵押，不回顶部。
+    clickTreeItem(QStringLiteral("i032"));
+    QVERIFY(module.CommitStandardFieldValue(QStringLiteral("i032"), QStringLiteral("ipaw:0:0:0"), QStringLiteral("0")));
+    QApplication::processEvents();
+    clickTreeItem(QStringLiteral("i031"));
+    QCOMPARE(module.objectSourceTabs_->currentIndex(), 1);
+    QCOMPARE(QString::fromStdString(module.objectFieldModel_->FieldAt(mapFields->currentIndex().row())), QStringLiteral("ipaw:0:0:0"));
+    QCOMPARE(mapFields->currentIndex().row() - mapFields->rowAt(0), expectedAbove);
+
+    // 8. 切换物体类别（物品 → 单位）：右侧字段表回到顶部。
+    module.SelectType(0);
+    QApplication::processEvents();
+    auto* activeTable = qobject_cast<QTableView*>(module.objectDetailPages_->currentWidget());
+    QVERIFY(activeTable != nullptr);
+    QCOMPARE(activeTable->verticalScrollBar()->value(), 0);
 }
 
 // 工具目录里带的技能说明写在属性区头部；自定义技能沿用原型的，没有说明的不占地方。

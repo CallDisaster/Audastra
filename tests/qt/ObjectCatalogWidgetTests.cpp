@@ -13,6 +13,7 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QScreen>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QTest>
 #include <QTreeView>
@@ -114,6 +115,7 @@ private slots:
     void NonModalPopupStaysOnScreenAndOutsideClickPassesThrough();
     void ClassificationFollowsWorldEditor();
     void ObjectTreeGroupsCountsAndSelects();
+    void ObjectTreeKeepsScrollPositionOnRefreshAndToggleIds();
 };
 
 void ObjectCatalogWidgetTests::initTestCase() {
@@ -446,6 +448,70 @@ void ObjectCatalogWidgetTests::ObjectTreeGroupsCountsAndSelects() {
     QVERIFY(!provider.IconForObjectCategory(ObjectType::Destructable, "B").isNull());
     QVERIFY(!provider.IconForObjectCategory(ObjectType::Doodad, "O").isNull());
     QVERIFY(provider.IconForObjectCategory(ObjectType::Destructable, "Q").isNull());
+}
+
+void ObjectCatalogWidgetTests::ObjectTreeKeepsScrollPositionOnRefreshAndToggleIds() {
+    War3Map::QtApp::ObjectTreeBrowser tree(nullptr);
+    tree.resize(320, 220);
+    tree.show();
+    using Object = War3Map::QtApp::ObjectTreeBrowser::Object;
+    std::vector<Object> items;
+    items.reserve(50);
+    for (int i = 0; i < 50; ++i) {
+        const QString suffix = QString::number(i).rightJustified(2, QChar('0'));
+        items.push_back({QStringLiteral("i0%1").arg(suffix), QStringLiteral("示例物品 %1").arg(suffix),
+            {}, {QStringLiteral("永久的")}, false, false, {}});
+    }
+    tree.SetObjects(QStringLiteral("item"), QStringLiteral("标准物品"), QStringLiteral("自定义物品"), items);
+    tree.Select(QStringLiteral("i035"), false);
+    QApplication::processEvents();
+
+    auto* view = tree.View();
+    QVERIFY(view != nullptr);
+    auto* bar = view->verticalScrollBar();
+    QVERIFY(bar->maximum() > 15);
+    const QModelIndex target = view->currentIndex();
+    QVERIFY(target.isValid());
+    // 把当前项摆到视口顶部附近：修改字段触发目录重建时，旧实现会重置滚动条到 0 再把当前项拖到视口底部（表现成滚动条往上跳）。
+    view->scrollTo(target, QAbstractItemView::PositionAtTop);
+    QApplication::processEvents();
+    const int keptScroll = bar->value();
+    const int keptTop = view->visualRect(target).top();
+    QVERIFY(keptScroll > 10);
+
+    // 修改字段后刷新同类别目录（标准物品首次变为已修改，并紧跟着 Select 同步选中）：滚动条和当前项位置不动。
+    items[35].modified = true;
+    tree.SetObjects(QStringLiteral("item"), QStringLiteral("标准物品"), QStringLiteral("自定义物品"), items);
+    tree.Select(QStringLiteral("i035"), false);
+    QApplication::processEvents();
+    QCOMPARE(tree.Current()->first, QStringLiteral("i035"));
+    QCOMPARE(bar->value(), keptScroll);
+    QCOMPARE(view->visualRect(view->currentIndex()).top(), keptTop);
+
+    // 切换“显示 ID”同样保持滚动位置。
+    tree.SetShowIds(true);
+    QApplication::processEvents();
+    QCOMPARE(bar->value(), keptScroll);
+    tree.SetShowIds(false);
+    QApplication::processEvents();
+    QCOMPARE(bar->value(), keptScroll);
+
+    // 手动滚离当前项后再刷新同类别目录：停在用户滚到的位置，不被拉回。
+    const int away = 3;
+    bar->setValue(away);
+    QApplication::processEvents();
+    tree.SetObjects(QStringLiteral("item"), QStringLiteral("标准物品"), QStringLiteral("自定义物品"), items);
+    tree.Select(QStringLiteral("i035"), false);
+    QApplication::processEvents();
+    QCOMPARE(bar->value(), away);
+
+    // 切换到另一个物体类别时从头显示。
+    std::vector<Object> units{
+        {QStringLiteral("hfoo"), QStringLiteral("步兵"), {}, {QStringLiteral("人族"), QStringLiteral("对战"), QStringLiteral("单位")}, false, false, {}}
+    };
+    tree.SetObjects(QStringLiteral("unit"), QStringLiteral("标准单位"), QStringLiteral("自定义单位"), units);
+    QApplication::processEvents();
+    QCOMPARE(bar->value(), 0);
 }
 
 int main(int argc, char** argv) {

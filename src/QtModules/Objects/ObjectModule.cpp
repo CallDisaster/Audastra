@@ -59,6 +59,8 @@ ObjectModule::ObjectModule(QtProject::EditorProject& project)
     selectionReporter_.Bind(this, [this] { return CurrentSelection(); });
     connect(&project, &QtProject::EditorProject::ObjectCatalogAboutToChange, this, [this] {
         if (newObjectPicker_) newObjectPicker_->hide();
+        RememberActiveFieldSpot();
+        shownFieldView_.clear();
         if (objectFieldModel_) objectFieldModel_->SetContext(nullptr, nullptr);
         if (standardFieldModel_) standardFieldModel_->removeRows(0, standardFieldModel_->rowCount());
         referencesBuilt_ = false;
@@ -165,6 +167,8 @@ void ObjectModule::ResetView() {
     referencesBuilt_ = false;
     if (newObjectPicker_) newObjectPicker_->hide();
     DetachDocuments();
+    shownFieldView_.clear();
+    fieldSpot_ = {};
     if (mapObjectSearch_ != nullptr) mapObjectSearch_->clear();
     lastSelectedObject_.fill({});
     currentObjectType_ = 0;
@@ -543,6 +547,9 @@ void ObjectModule::BuildPage() {
         this, &ObjectModule::ShowStandardObject);
     connect(objectCategories_, &QListWidget::currentRowChanged, this, &ObjectModule::ShowObjectType);
     connect(objectSourceTabs_, &QTabWidget::currentChanged, this, [this](int index) {
+        // 切页前先按当前真正显示的表格（objectDetailPages_ 旧页）记住滚动位置，避免中间切换过程把位置冲掉。
+        RememberActiveFieldSpot();
+        shownFieldView_.clear();
         objectDetailPages_->setCurrentIndex(index);
         if (host_ != nullptr) host_->UndoStackChanged("objects");
         if (index == 1) ShowSelectedObject();
@@ -554,6 +561,10 @@ void ObjectModule::BuildPage() {
         this, [this]() { ShowSelectedObject(); });
     connect(objectFieldSearch_, &QLineEdit::textChanged, this, [this](const QString& text) {
         standardFieldFilter_->setFilterFixedString(text);
+        if (!ShowingMapFields()) {
+            if (auto* view = StandardFieldTable()) view->scrollToTop();
+            shownFieldView_ = standardFieldFilter_->rowCount() > 0 && project_->objectFieldSchema_ ? FieldViewKey() : QString{};
+        }
         objectFieldModel_->SetFieldFilter(text);
         UpdateObjectFieldControls();
     });
@@ -561,6 +572,10 @@ void ObjectModule::BuildPage() {
     connect(objectFieldCategory_, &QComboBox::currentIndexChanged, this, [this]() {
         const auto category = objectFieldCategory_->currentData().toString();
         static_cast<StandardFieldFilter*>(standardFieldFilter_)->SetCategory(category);
+        if (!ShowingMapFields()) {
+            if (auto* view = StandardFieldTable()) view->scrollToTop();
+            shownFieldView_ = standardFieldFilter_->rowCount() > 0 && project_->objectFieldSchema_ ? FieldViewKey() : QString{};
+        }
         objectFieldModel_->SetCategoryFilter(category);
         UpdateObjectFieldControls();
     });
@@ -651,6 +666,8 @@ void ObjectModule::ShowObjectType(int index) {
         return;
     }
     RememberSelection();
+    RememberActiveFieldSpot();
+    shownFieldView_.clear();
     currentObjectType_ = index;
     objectFieldModel_->SetUndoStack(project_->objectUndoStacks_[static_cast<std::size_t>(index)]);
     if (host_ != nullptr) host_->UndoStackChanged("objects");

@@ -9,6 +9,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLineEdit>
+#include <QScrollBar>
 #include <QSortFilterProxyModel>
 #include <QStandardItemModel>
 #include <QTreeView>
@@ -112,10 +113,7 @@ ObjectTreeBrowser::ObjectTreeBrowser(IconProvider* icons, QWidget* parent)
         silent_ = false;
     });
     connect(showIds_, &QCheckBox::toggled, this, [this] {
-        const auto current = Current();
-        const auto selected = SelectedObjects();
-        Rebuild();
-        SelectObjects(selected, current);
+        RebuildPreservingView(true);
     });
     connect(view_->selectionModel(), &QItemSelectionModel::currentChanged, this, [this](const QModelIndex& current) {
         if (silent_ || current.data(kKindRole).toInt() != 2) return;
@@ -142,14 +140,49 @@ ObjectTreeBrowser::ObjectTreeBrowser(IconProvider* icons, QWidget* parent)
 void ObjectTreeBrowser::SetObjects(const QString& typeKey, const QString& standardRoot, const QString& customRoot,
     std::vector<Object> objects) {
     const bool sameType = typeKey == typeKey_;
-    const auto current = sameType ? Current() : std::nullopt;
-    const auto selected = sameType ? SelectedObjects() : std::vector<std::pair<QString, bool>>{};
     typeKey_ = typeKey;
     standardRoot_ = standardRoot;
     customRoot_ = customRoot;
     objects_ = std::move(objects);
+    RebuildPreservingView(sameType);
+}
+
+void ObjectTreeBrowser::RebuildPreservingView(bool keepPosition) {
+    const auto current = keepPosition ? Current() : std::nullopt;
+    const auto selected = keepPosition ? SelectedObjects() : std::vector<std::pair<QString, bool>>{};
+    const int prevVertical = keepPosition ? view_->verticalScrollBar()->value() : 0;
+    const int prevHorizontal = keepPosition ? view_->horizontalScrollBar()->value() : 0;
+    const QModelIndex prevCurrent = keepPosition ? view_->currentIndex() : QModelIndex{};
+    const QRect prevRect = prevCurrent.isValid() ? view_->visualRect(prevCurrent) : QRect{};
+    const bool currentWasVisible = prevCurrent.isValid() && prevRect.isValid()
+        && view_->viewport()->rect().intersects(prevRect);
     Rebuild();
-    SelectObjects(selected, current);
+    if (!keepPosition) {
+        ApplySelection(selected, current, true);
+        view_->scrollToTop();
+        view_->horizontalScrollBar()->setValue(0);
+        return;
+    }
+    ApplySelection(selected, current, false);
+    view_->doItemsLayout();
+    view_->verticalScrollBar()->setValue(prevVertical);
+    view_->horizontalScrollBar()->setValue(prevHorizontal);
+    if (currentWasVisible) {
+        const QModelIndex nowCurrent = view_->currentIndex();
+        if (nowCurrent.isValid()) {
+            const QRect nowRect = view_->visualRect(nowCurrent);
+            if (!nowRect.isValid() || nowRect.height() <= 0) {
+                view_->scrollTo(nowCurrent);
+            } else if (nowRect.top() != prevRect.top()) {
+                const int delta = nowRect.top() - prevRect.top();
+                const int step = view_->verticalScrollMode() == QAbstractItemView::ScrollPerItem
+                    ? delta / nowRect.height() : delta;
+                if (step != 0) view_->verticalScrollBar()->setValue(std::max(0, view_->verticalScrollBar()->value() + step));
+                if (!view_->viewport()->rect().intersects(view_->visualRect(nowCurrent)))
+                    view_->scrollTo(nowCurrent);
+            }
+        }
+    }
 }
 
 void ObjectTreeBrowser::Rebuild() {
@@ -275,23 +308,34 @@ QModelIndex ObjectTreeBrowser::Find(const QString& typeKey, const QString& id) c
     return custom.isValid() ? custom : FindProxy(id, false);
 }
 
-void ObjectTreeBrowser::MakeCurrent(const QModelIndex& proxy, bool keepSelection) {
+void ObjectTreeBrowser::MakeCurrent(const QModelIndex& proxy, bool keepSelection, bool scrollTo) {
+    // 无论是否滚动，都确保所在文件夹已展开，避免当前项藏在折叠节点里。
+    std::vector<QModelIndex> parents;
+    for (QModelIndex parent = proxy.parent(); parent.isValid(); parent = parent.parent()) {
+        parents.push_back(parent);
+        expanded_[typeKey_].insert(parent.data(kKeyRole).toString());
+    }
+    for (auto it = parents.rbegin(); it != parents.rend(); ++it) view_->expand(*it);
     // 直接经选择模型设置，不受当时按住的修饰键影响。
     view_->selectionModel()->setCurrentIndex(proxy, keepSelection ? QItemSelectionModel::NoUpdate
         : QItemSelectionModel::ClearAndSelect);
-    view_->scrollTo(proxy); // 会展开所在文件夹
-    for (QModelIndex parent = proxy.parent(); parent.isValid(); parent = parent.parent()) {
-        expanded_[typeKey_].insert(parent.data(kKeyRole).toString());
-    }
+    if (scrollTo) view_->scrollTo(proxy);
 }
 
 void ObjectTreeBrowser::Select(const QString& id, bool custom) {
     const bool previous = silent_;
     silent_ = true;
     const QModelIndex proxy = FindProxy(id, custom);
-    // 已在多选中的项只改当前项，保留多选。
-    if (proxy.isValid()) MakeCurrent(proxy, view_->selectionModel()->isSelected(proxy));
-    else {
+    // 已在多选中的项只改当前项，保留多选；已是当前选中且所在文件夹已展开时不再滚动，避免刷新时拉动滚动条。
+    if (proxy.isValid()) {
+        bool parentsExpanded = true;
+        for (QModelIndex parent = proxy.parent(); parent.isValid(); parent = parent.parent()) {
+            if (!view_->isExpanded(parent)) { parentsExpanded = false; break; }
+        }
+        const bool isSelected = view_->selectionModel()->isSelected(proxy);
+        if (!(view_->currentIndex() == proxy && isSelected && parentsExpanded))
+            MakeCurrent(proxy, isSelected, true);
+    } else {
         view_->selectionModel()->clearCurrentIndex();
         view_->clearSelection();
     }
@@ -300,6 +344,11 @@ void ObjectTreeBrowser::Select(const QString& id, bool custom) {
 
 void ObjectTreeBrowser::SelectObjects(const std::vector<std::pair<QString, bool>>& objects,
     const std::optional<std::pair<QString, bool>>& current) {
+    ApplySelection(objects, current, true);
+}
+
+void ObjectTreeBrowser::ApplySelection(const std::vector<std::pair<QString, bool>>& objects,
+    const std::optional<std::pair<QString, bool>>& current, bool scrollTo) {
     const bool previous = silent_;
     silent_ = true;
     auto* selection = view_->selectionModel();
@@ -311,7 +360,7 @@ void ObjectTreeBrowser::SelectObjects(const std::vector<std::pair<QString, bool>
     }
     if (current) {
         const QModelIndex proxy = FindProxy(current->first, current->second);
-        if (proxy.isValid()) MakeCurrent(proxy, any);
+        if (proxy.isValid()) MakeCurrent(proxy, any, scrollTo);
         else if (!any) selection->clearCurrentIndex();
     }
     silent_ = previous;

@@ -70,12 +70,15 @@ signals:
 
 private:
     void Rebuild();
+    void RebuildPreservingView(bool keepPosition);
     void RememberExpansion();
     void RestoreExpansion();
     void UpdateFolderIcon(const QModelIndex& proxyIndex, bool expanded);
     [[nodiscard]] QString FolderKey(const QStandardItem* item) const;
     [[nodiscard]] QModelIndex FindProxy(const QString& id, bool custom) const;
-    void MakeCurrent(const QModelIndex& proxy, bool keepSelection);
+    void ApplySelection(const std::vector<std::pair<QString, bool>>& objects,
+        const std::optional<std::pair<QString, bool>>& current, bool scrollTo);
+    void MakeCurrent(const QModelIndex& proxy, bool keepSelection, bool scrollTo = true);
 
     IconProvider* icons_ = nullptr;
     QLineEdit* search_ = nullptr;
