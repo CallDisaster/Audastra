@@ -494,9 +494,7 @@ Script::MapScriptInputs ProjectMapScriptInputs(CodeCheckProjectCache::Impl& owne
     inputs.sounds = owned.map->Sounds() ? &*owned.map->Sounds() : nullptr;
     inputs.strings = owned.map->Strings() ? &*owned.map->Strings() : nullptr;
     inputs.terrain = snapshot->terrain; inputs.debug = snapshot->debug;
-    std::error_code error;
-    inputs.nullSafeHandleSet = std::any_of(owned.layout->systemIncludes.begin(), owned.layout->systemIncludes.end(),
-        [&](const auto& directory) { return std::filesystem::exists(directory / "YDTrigger/SaveLoadSystem/HTSystem.j", error); });
+    inputs.nullSafeHandleSet = Script::WrapsHandleStorage(owned.layout->systemIncludes);
     return inputs;
 }
 CodeCheckResult CheckGeneratedMap(CodeCheckProjectCache::Impl& owned, const std::shared_ptr<const CodeCheckProjectSnapshot>& snapshot,

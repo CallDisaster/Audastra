@@ -4,6 +4,7 @@
 #include "TriggerEmitter.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
 
+#include <algorithm>
 #include <exception>
 
 namespace War3Map::Script {
@@ -41,6 +42,13 @@ Result<GuiTriggerSource> Generate(const MapScriptInputs& inputs, StableId trigge
     }
 }
 } // namespace
+
+bool WrapsHandleStorage(const std::vector<std::filesystem::path>& systemIncludes) {
+    return std::any_of(systemIncludes.begin(), systemIncludes.end(), [](const auto& directory) {
+        std::error_code unreadable;
+        return std::filesystem::exists(directory / "YDTrigger" / "SaveLoadSystem" / "HTSystem.j", unreadable);
+    });
+}
 
 Result<GuiTriggerSource> GenerateGuiTriggerSource(const MapScriptInputs& inputs, StableId triggerId) {
     return Generate(inputs, triggerId, nullptr);

@@ -248,6 +248,10 @@ static std::vector<std::string_view> MissingGeneratedHeaders(const Script::Scrip
     return missing;
 }
 
+std::vector<std::filesystem::path> ScriptRebuildCapability::SystemIncludes(const std::filesystem::path& toolRoot) const {
+    return layout ? layout->systemIncludes : std::vector<std::filesystem::path>{toolRoot / "compiler" / "include"};
+}
+
 ScriptRebuildCapability QueryScriptRebuildCapability(
     const std::filesystem::path& toolRoot, const std::filesystem::path& uiRoot) {
     ScriptRebuildCapability capability;

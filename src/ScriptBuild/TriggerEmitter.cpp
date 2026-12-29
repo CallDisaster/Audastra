@@ -310,11 +310,7 @@ bool TriggerEmitter::HasDisableRegister(const Trigger::TriggerRecord& trigger) c
 }
 
 bool TriggerEmitter::HasMapInitEvent(const Trigger::TriggerRecord& trigger) const {
-    for (const auto index : trigger.ecas) {
-        const auto& eca = EcaAt(index);
-        if (eca.type == 0 && Enabled(eca) && eca.name.text == "MapInitializationEvent") return true;
-    }
-    return false;
+    return Trigger::TriggerDocumentEditor::HasMapInitEvent(document_, trigger);
 }
 
 // 外部函数：先递归参数中的调用，为条件 / 代码槽生成独立函数，再递归子块。

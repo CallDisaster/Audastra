@@ -722,12 +722,8 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
     inputs.triggers = request.triggers;
     inputs.debug = request.toolchain.debug;
     if (!luaMode) {
-        std::error_code error;
-        const auto includes = options.layout ? options.layout->systemIncludes
-            : std::vector<std::filesystem::path>{options.toolRoot / "compiler" / "include"};
-        inputs.nullSafeHandleSet = std::any_of(includes.begin(), includes.end(), [&](const auto& include) {
-            return std::filesystem::exists(include / "YDTrigger" / "SaveLoadSystem" / "HTSystem.j", error);
-        });
+        inputs.nullSafeHandleSet = WrapsHandleStorage(options.layout ? options.layout->systemIncludes
+            : std::vector<std::filesystem::path>{options.toolRoot / "compiler" / "include"});
     }
     inputs.catalog = request.catalog;
     inputs.settings = &*settings;

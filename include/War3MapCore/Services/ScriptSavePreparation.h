@@ -69,6 +69,8 @@ struct ScriptRebuildCapability {
     ScriptRebuildCapabilityState state = ScriptRebuildCapabilityState::Unknown;
     std::optional<Script::ScriptToolchainLayout> layout;
     std::vector<Diagnostic> diagnostics;
+    // 函数库的包含目录；认不出布局时按 toolRoot/compiler/include。
+    [[nodiscard]] std::vector<std::filesystem::path> SystemIncludes(const std::filesystem::path& toolRoot) const;
 };
 
 // 只读查询布局与独立 UI 的重建资格；不创建工作目录、不执行脚本、不取得保存许可。

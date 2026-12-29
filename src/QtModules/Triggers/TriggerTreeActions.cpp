@@ -398,8 +398,7 @@ void TriggerModule::EnsureScriptCapability(const std::filesystem::path& toolRoot
         const auto capability = Services::QueryScriptRebuildCapability(toolRoot, project_.activeUiDataRoot_);
         scriptCapabilityToolRoot_ = toolRoot; scriptCapabilityUiRoot_ = project_.activeUiDataRoot_;
         scriptCapabilityCached_ = true;
-        scriptCapabilityIncludes_ = capability.layout ? capability.layout->systemIncludes
-            : std::vector<std::filesystem::path>{toolRoot / "compiler" / "include"};
+        scriptCapabilityIncludes_ = capability.SystemIncludes(toolRoot);
         switch (capability.state) {
         case Services::ScriptRebuildCapabilityState::Ready: scriptCapabilityNotice_.clear(); break;
         case Services::ScriptRebuildCapabilityState::Unsupported:

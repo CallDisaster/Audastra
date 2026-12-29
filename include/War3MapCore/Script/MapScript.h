@@ -158,6 +158,9 @@ struct MapScriptResult {
 
 [[nodiscard]] MapScriptResult GenerateMapScript(const MapScriptInputs& inputs);
 
+// 这些包含目录里的 YDTrigger 是不是把句柄存储包成了库函数，见 MapScriptInputs::nullSafeHandleSet。
+[[nodiscard]] bool WrapsHandleStorage(const std::vector<std::filesystem::path>& systemIncludes);
+
 struct GuiTriggerSource {
     std::string text;
     std::string triggerVariable;

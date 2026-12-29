@@ -903,6 +903,14 @@ Status TriggerDocumentEditor::SetGlobalCustomCode(TriggerDocument& document, std
     return Status::Ok();
 }
 
+bool TriggerDocumentEditor::HasMapInitEvent(const TriggerDocument& document, const TriggerRecord& trigger) {
+    return std::any_of(trigger.ecas.begin(), trigger.ecas.end(), [&](const std::uint32_t index) {
+        if (index >= document.ecaNodes.size()) return false;
+        const auto& eca = document.ecaNodes[index];
+        return eca.type == 0 && eca.enabled != 0 && eca.name.text == "MapInitializationEvent";
+    });
+}
+
 Status TriggerDocumentEditor::ConvertToCustomText(TriggerDocument& document, StableId triggerId, std::string text) {
     const auto* trigger = FindTrigger(document, triggerId);
     if (!trigger || trigger->customTextFlag != 0 || trigger->type != 0)

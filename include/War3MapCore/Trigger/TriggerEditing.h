@@ -148,6 +148,8 @@ public:
     [[nodiscard]] static Status SetGlobalCustomCode(TriggerDocument& document, std::string text);
     // 显式转换才移除 GUI 闭包；调用方必须先核对完整原树，整个操作进入同一编辑事务。
     [[nodiscard]] static Status ConvertToCustomText(TriggerDocument& document, StableId triggerId, std::string text);
+    // 有没有启用着的“地图初始化”事件；写成代码以后没有这个事件，要改记在 runOnInit 上。
+    [[nodiscard]] static bool HasMapInitEvent(const TriggerDocument& document, const TriggerRecord& trigger);
 
     // 删除 ECA 子树的完整回执：压实重排所需的旧索引与撤销重挂所需的全部数据。
     struct EcaRemoveReceipt {

@@ -379,13 +379,8 @@ bool TriggerModule::ConvertCurrentTriggerToCustomCode() {
 
 Script::MapScriptInputs TriggerModule::CodeConversionInputs() {
     Script::MapScriptInputs inputs; inputs.triggers = project_.triggerDocument_.get(); inputs.catalog = project_.uiCatalog_.get();
-    const auto toolRoot = project_.ScriptToolRoot();
-    if (!toolRoot.empty()) {
-        for (const auto& directory : ScriptSystemIncludes(toolRoot)) {
-            std::error_code error;
-            if (std::filesystem::exists(directory / "YDTrigger" / "SaveLoadSystem" / "HTSystem.j", error)) inputs.nullSafeHandleSet = true;
-        }
-    }
+    if (const auto toolRoot = project_.ScriptToolRoot(); !toolRoot.empty())
+        inputs.nullSafeHandleSet = Script::WrapsHandleStorage(ScriptSystemIncludes(toolRoot));
     return inputs;
 }
 
