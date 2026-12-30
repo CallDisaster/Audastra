@@ -1,6 +1,8 @@
 #include "Widgets/ObjectCatalogWidgets.h"
 
 #include <QApplication>
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QLabel>
 #include <QListView>
 #include <QListWidget>
@@ -60,6 +62,7 @@ class ObjectOrderedPickerTests final : public QObject {
 private slots:
     void InlineCatalogEditsOneOrderedValueAtATime();
     void UnknownAndWrongTypeStayVisibleAndReadOnlyStopsEdits();
+    void CopyIdWorksInEditableReadOnlyAndCandidateViews();
 };
 
 void ObjectOrderedPickerTests::InlineCatalogEditsOneOrderedValueAtATime() {
@@ -145,6 +148,73 @@ void ObjectOrderedPickerTests::UnknownAndWrongTypeStayVisibleAndReadOnlyStopsEdi
     widget.SetIds(original);
     QCOMPARE(widget.Ids(), original);
     QCOMPARE(changes.count(), 0);
+}
+
+void ObjectOrderedPickerTests::CopyIdWorksInEditableReadOnlyAndCandidateViews() {
+    OrderedObjectListWidget widget(nullptr);
+    const QVector<ObjectViewEntry> buffs{
+        {QStringLiteral("buff"), QStringLiteral("B001"), QStringLiteral("冰霜减速"), {},
+            QStringLiteral("魔法效果"), QStringLiteral("人族"), {}, {}, true},
+        {QStringLiteral("buff"), QStringLiteral("B002"), QStringLiteral("火焰灼烧"), {},
+            QStringLiteral("魔法效果"), QStringLiteral("人族"), {}, {}, true},
+        {QStringLiteral("buff"), QStringLiteral("B003"), QStringLiteral("雷霆眩晕"), {},
+            QStringLiteral("魔法效果"), QStringLiteral("人族"), {}, {}, true}
+    };
+    widget.SetEntries(buffs);
+    widget.SetKnownEntries(buffs);
+    widget.SetKindFilter(QStringLiteral("buff"));
+    const QStringList original{QStringLiteral("B001"), QStringLiteral("B002"), QStringLiteral("B099")};
+    widget.SetIds(original);
+    widget.SetInlineCatalogEnabled(true);
+    widget.resize(860, 500);
+    widget.show();
+    QApplication::processEvents();
+
+    auto* copyButton = widget.findChild<QPushButton*>(QStringLiteral("orderedObjectCopyId"));
+    auto* selected = widget.findChild<QListWidget*>(QStringLiteral("orderedObjectSelection"));
+    auto* catalog = widget.findChild<ObjectCatalogWidget*>(QStringLiteral("orderedObjectCatalog"));
+    auto* grid = catalog ? catalog->findChild<QListView*>(QStringLiteral("objectCatalogGrid")) : nullptr;
+    QVERIFY(copyButton);
+    QVERIFY(selected);
+    QVERIFY(catalog);
+    QVERIFY(grid);
+    QSignalSpy changes(&widget, &OrderedObjectListWidget::IdsChanged);
+
+    // 1. 按钮复制当前选中的魔法效果 ID，不改列表内容。
+    selected->setCurrentRow(0);
+    QVERIFY(copyButton->isEnabled());
+    QTest::mouseClick(copyButton, Qt::LeftButton);
+    QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("B001"));
+    QCOMPARE(widget.Ids(), original);
+    QCOMPARE(changes.count(), 0);
+
+    // 2. Ctrl+C 复制当前选中项 ID。
+    selected->setCurrentRow(1);
+    selected->setFocus();
+    QTest::keyClick(selected, Qt::Key_C, Qt::ControlModifier);
+    QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("B002"));
+
+    // 3. 只读模式与未解析引用同样允许复制原始 ID。
+    selected->setCurrentRow(2);
+    widget.SetReadOnly(true);
+    QVERIFY(copyButton->isEnabled());
+    QTest::mouseClick(copyButton, Qt::LeftButton);
+    QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("B099"));
+    QCOMPARE(widget.Ids(), original);
+    QCOMPARE(changes.count(), 0);
+
+    // 4. 右侧候选目录按 Ctrl+C 复制候选对象 ID，不把该项误添进已选列表。
+    widget.SetReadOnly(false);
+    catalog->SetCurrentId(QStringLiteral("B003"));
+    grid->setFocus();
+    QTest::keyClick(grid, Qt::Key_C, Qt::ControlModifier);
+    QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("B003"));
+    QCOMPARE(widget.Ids(), original);
+    QCOMPARE(changes.count(), 0);
+
+    // 5. 空列表时禁用“复制 ID”按钮。
+    widget.SetIds({});
+    QVERIFY(!copyButton->isEnabled());
 }
 
 QTEST_MAIN(ObjectOrderedPickerTests)

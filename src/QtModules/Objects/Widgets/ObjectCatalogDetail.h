@@ -6,7 +6,9 @@
 #include "Icons/IconProvider.h"
 
 #include <QAbstractListModel>
+#include <QAction>
 #include <QApplication>
+#include <QClipboard>
 #include <QComboBox>
 #include <QFontMetrics>
 #include <QGuiApplication>
@@ -14,10 +16,12 @@
 #include <QHideEvent>
 #include <QItemSelectionModel>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
 #include <QListWidget>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>

@@ -151,6 +151,23 @@ ObjectCatalogWidget::ObjectCatalogWidget(IconProvider* icons, QWidget* parent) :
         }
     });
     connect(view_, &QListView::clicked, this, [this] { ChooseCurrent(); });
+    view_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(view_, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        const auto index = view_->indexAt(pos);
+        if (!index.isValid()) {
+            return;
+        }
+        view_->setCurrentIndex(index);
+        const auto entry = CurrentEntry();
+        if (!entry || entry->id.isEmpty()) {
+            return;
+        }
+        QMenu menu(this);
+        auto* copyAction = menu.addAction(QStringLiteral("复制 ID（%1）").arg(entry->id));
+        if (menu.exec(view_->viewport()->mapToGlobal(pos)) == copyAction) {
+            CopyCurrentId();
+        }
+    });
     RebuildFilters();
     UpdateStatus();
 }
@@ -293,9 +310,24 @@ void ObjectCatalogWidget::ChooseCurrent() {
     }
 }
 
+void ObjectCatalogWidget::CopyCurrentId() {
+    const auto entry = CurrentEntry();
+    if (!entry || entry->id.isEmpty()) {
+        return;
+    }
+    if (auto* clipboard = QGuiApplication::clipboard()) {
+        clipboard->setText(entry->id);
+        status_->setText(QStringLiteral("已复制 ID：%1").arg(entry->id));
+    }
+}
+
 bool ObjectCatalogWidget::eventFilter(QObject* watched, QEvent* event) {
     if ((watched == view_ || watched == search_) && event->type() == QEvent::KeyPress) {
         const auto* key = static_cast<QKeyEvent*>(event);
+        if (watched == view_ && key->matches(QKeySequence::Copy)) {
+            CopyCurrentId();
+            return true;
+        }
         if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
             if (watched == search_ && filter_->rowCount() == 1) {
                 view_->setCurrentIndex(filter_->index(0, 0));

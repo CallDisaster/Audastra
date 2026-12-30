@@ -142,7 +142,10 @@ OrderedObjectListWidget::OrderedObjectListWidget(IconProvider* icons, QWidget* p
     remove_ = new QPushButton(QStringLiteral("删除"), this);
     up_ = new QPushButton(QStringLiteral("上移"), this);
     down_ = new QPushButton(QStringLiteral("下移"), this);
-    for (auto* button : {add_, replace_, remove_, up_, down_}) {
+    copyId_ = new QPushButton(QStringLiteral("复制 ID"), this);
+    copyId_->setObjectName(QStringLiteral("orderedObjectCopyId"));
+    copyId_->setToolTip(QStringLiteral("复制当前选中对象的原始编号（Ctrl+C）"));
+    for (auto* button : {add_, replace_, remove_, up_, down_, copyId_}) {
         actions->addWidget(button);
     }
     actions->addStretch();
@@ -168,6 +171,33 @@ OrderedObjectListWidget::OrderedObjectListWidget(IconProvider* icons, QWidget* p
     connect(remove_, &QPushButton::clicked, this, &OrderedObjectListWidget::RemoveCurrent);
     connect(up_, &QPushButton::clicked, this, [this] { MoveCurrent(-1); });
     connect(down_, &QPushButton::clicked, this, [this] { MoveCurrent(1); });
+    connect(copyId_, &QPushButton::clicked, this, &OrderedObjectListWidget::CopyCurrentId);
+    list_->installEventFilter(this);
+    list_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(list_, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        if (auto* item = list_->itemAt(pos)) {
+            list_->setCurrentItem(item);
+        }
+        const int row = list_->currentRow();
+        const bool selected = row >= 0 && row < ids_.size();
+        if (!selected && ids_.isEmpty()) {
+            return;
+        }
+        QMenu menu(this);
+        QAction* copyOne = selected && !ids_[row].isEmpty()
+            ? menu.addAction(QStringLiteral("复制 ID（%1）").arg(ids_[row])) : nullptr;
+        QAction* copyAll = ids_.size() > 1
+            ? menu.addAction(QStringLiteral("复制全部 ID（%1 项）").arg(ids_.size())) : nullptr;
+        if (!copyOne && !copyAll) {
+            return;
+        }
+        auto* chosen = menu.exec(list_->viewport()->mapToGlobal(pos));
+        if (chosen && chosen == copyOne) {
+            CopyCurrentId();
+        } else if (chosen && chosen == copyAll) {
+            CopyAllIds();
+        }
+    });
     connect(list_, &QListWidget::currentRowChanged, this, [this] { UpdateActions(); });
     connect(list_, &QListWidget::itemDoubleClicked, this, [this] {
         const int row = list_->currentRow();
@@ -328,6 +358,7 @@ void OrderedObjectListWidget::UpdateActions() {
     remove_->setEnabled(!readOnly_ && selected);
     up_->setEnabled(!readOnly_ && selected && row > 0);
     down_->setEnabled(!readOnly_ && selected && row + 1 < ids_.size());
+    copyId_->setEnabled(selected && !ids_[row].isEmpty());
 }
 
 void OrderedObjectListWidget::OpenPicker(bool replace) {
@@ -423,6 +454,38 @@ void OrderedObjectListWidget::MoveCurrent(int direction) {
     pickerBaseline_ = ids_;
     if (inlineMode_) inlineMode_->setText(QStringLiteral("候选对象 · 点击添加"));
     emit IdsChanged(ids_);
+}
+
+void OrderedObjectListWidget::CopyCurrentId() {
+    const int row = list_->currentRow();
+    if (row < 0 || row >= ids_.size() || ids_[row].isEmpty()) {
+        return;
+    }
+    if (auto* clipboard = QGuiApplication::clipboard()) {
+        clipboard->setText(ids_[row]);
+        status_->setText(QStringLiteral("已复制 ID：%1").arg(ids_[row]));
+    }
+}
+
+void OrderedObjectListWidget::CopyAllIds() {
+    if (ids_.isEmpty()) {
+        return;
+    }
+    if (auto* clipboard = QGuiApplication::clipboard()) {
+        clipboard->setText(ids_.join(QChar(',')));
+        status_->setText(QStringLiteral("已复制全部 %1 个 ID").arg(ids_.size()));
+    }
+}
+
+bool OrderedObjectListWidget::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == list_ && event->type() == QEvent::KeyPress) {
+        const auto* key = static_cast<QKeyEvent*>(event);
+        if (key->matches(QKeySequence::Copy)) {
+            CopyCurrentId();
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 

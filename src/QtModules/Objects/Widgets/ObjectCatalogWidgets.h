@@ -73,6 +73,7 @@ private:
     void ApplyFilters();
     void UpdateStatus();
     void ChooseCurrent();
+    void CopyCurrentId();
 
     ObjectEntryModel* entries_ = nullptr;
     ObjectEntryFilter* filter_ = nullptr;
@@ -142,6 +143,9 @@ signals:
     void IdsChanged(const QStringList& ids);
     void EntryOpenRequested(const War3Map::QtApp::ObjectViewEntry& entry);
 
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private:
     void RebuildList(int selectedRow = -1);
     void UpdateActions();
@@ -149,6 +153,8 @@ private:
     void AcceptEntry(const ObjectViewEntry& entry);
     void RemoveCurrent();
     void MoveCurrent(int direction);
+    void CopyCurrentId();
+    void CopyAllIds();
     [[nodiscard]] const ObjectViewEntry* Resolve(const QString& id) const;
 
     IconProvider* icons_ = nullptr; // 生命周期由主窗口管理，长于控件。
@@ -166,6 +172,7 @@ private:
     QPushButton* remove_ = nullptr;
     QPushButton* up_ = nullptr;
     QPushButton* down_ = nullptr;
+    QPushButton* copyId_ = nullptr;
     ObjectPickerPopup* picker_ = nullptr;
     int replacementRow_ = -1;
     QStringList pickerBaseline_;
