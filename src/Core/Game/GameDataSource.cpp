@@ -76,6 +76,35 @@ Result<std::filesystem::path> ResolveArchivePath(
     return PathResult::Success({});
 }
 
+std::string DescribeArchiveOpenFailure(const Diagnostic& diag) {
+    if (diag.code == "OPEN_FAILED") {
+        // OPEN_FAILED 原始消息带本机完整路径，面向界面与反馈摘要只保留 Win32 错误号。
+        const auto pos = diag.message.rfind("(Win32=");
+        const auto end = pos == std::string::npos ? std::string::npos : diag.message.find(')', pos);
+        const std::string win32 = (pos != std::string::npos && end != std::string::npos)
+            ? "，" + diag.message.substr(pos + 1, end - pos - 1) : std::string{};
+        return "无法读取文件，可能被其他程序独占占用或权限不足" + win32;
+    }
+    if (diag.code == "SIGNATURE_NOT_FOUND") {
+        return "未找到 MPQ 文件头，文件可能为空、损坏或不是 MPQ 归档";
+    }
+    if (diag.code == "FORMAT_UNSUPPORTED") {
+        return "MPQ 格式版本不受支持，仅支持经典 v0 格式（" + diag.message + "）";
+    }
+    if (diag.code == "ARCHIVE_BOUNDS_INVALID") {
+        return "MPQ 归档头声明大小超出文件实际长度，文件可能不完整或已截断";
+    }
+    if (diag.code == "BLOCK_OVERLAP_INVALID" || diag.code == "BLOCK_TABLE_OVERLAP_INVALID" ||
+        diag.code == "BLOCK_BOUNDS_INVALID") {
+        return "MPQ 块表或数据区结构异常（" + diag.message + "）";
+    }
+    if (diag.code == "TABLE_COUNT_INVALID" || diag.code == "TABLE_BOUNDS_INVALID" ||
+        diag.code == "TABLE_OVERLAP_INVALID") {
+        return "MPQ 哈希表或块表结构异常（" + diag.message + "）";
+    }
+    return diag.message;
+}
+
 } // namespace
 
 std::span<const std::string_view> GameDataSource::CoreArchiveNames() noexcept {
@@ -101,6 +130,13 @@ std::string GameRootValidation::Summary() const {
             result += "缺失";
         } else if (!info.opened) {
             result += "存在但无法作为 MPQ 打开";
+            if (!info.errorCode.empty()) {
+                result += "（" + info.errorCode;
+                if (!info.errorMessage.empty()) {
+                    result += "：" + info.errorMessage;
+                }
+                result += "）";
+            }
         } else {
             result += "OK (" + std::to_string(info.fileCount) + " 块)";
         }
@@ -132,6 +168,21 @@ GameRootValidation GameDataSource::Validate(const std::filesystem::path& war3Roo
         if (opened.Succeeded() && opened.value.has_value()) {
             info.opened = true;
             info.fileCount = opened.value->FileCount();
+        } else {
+            const Diagnostic* primary = nullptr;
+            for (const auto& diagnostic : opened.diagnostics) {
+                if (diagnostic.severity == DiagnosticSeverity::Error) {
+                    primary = &diagnostic;
+                    break;
+                }
+            }
+            if (primary == nullptr && !opened.diagnostics.empty()) {
+                primary = &opened.diagnostics.front();
+            }
+            if (primary != nullptr) {
+                info.errorCode = primary->code;
+                info.errorMessage = DescribeArchiveOpenFailure(*primary);
+            }
         }
         validation.archives.push_back(std::move(info));
     }

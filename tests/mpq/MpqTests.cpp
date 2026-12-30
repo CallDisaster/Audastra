@@ -1735,6 +1735,91 @@ void TestGameLocalArchiveStrictBoundary() {
         "sharing-denied local archive remains an error instead of a lower-layer fallback");
 }
 
+void TestGameRootValidationFailureDetails() {
+    using War3Map::Game::GameDataSource;
+    using namespace War3Map::Mpq;
+    TempDirectory temp;
+    const std::vector<MpqBuildFile> files{{"same.bin", TextBytes("base"), false}};
+    Require(WriteMpqArchive(temp.Path() / "war3.mpq", files).Succeeded(), "write valid war3.mpq fixture");
+    const auto expansion = temp.Path() / "war3x.mpq";
+
+    const auto findExpansion = [](const War3Map::Game::GameRootValidation& validation) {
+        const auto it = std::find_if(validation.archives.begin(), validation.archives.end(),
+            [](const auto& info) { return info.fileName == "war3x.mpq"; });
+        Require(it != validation.archives.end(), "war3x.mpq entry must be present in validation result");
+        return *it;
+    };
+
+    // 1. 非 MPQ 文件：报告 SIGNATURE_NOT_FOUND 与简明原因。
+    WriteAll(expansion, TextBytes("not an mpq archive at all"));
+    {
+        const auto validation = GameDataSource::Validate(temp.Path());
+        const auto info = findExpansion(validation);
+        const auto summary = validation.Summary();
+        Require(!validation.Usable() && info.present && !info.opened
+            && info.errorCode == "SIGNATURE_NOT_FOUND" && !info.errorMessage.empty(),
+            "corrupt non-MPQ war3x.mpq must record SIGNATURE_NOT_FOUND");
+        Require(summary.find("SIGNATURE_NOT_FOUND") != std::string::npos
+            && summary.find("存在但无法作为 MPQ 打开") != std::string::npos,
+            "summary must include failure code for non-MPQ war3x.mpq");
+    }
+
+    // 2. 非 v0 格式 MPQ 头：报告 FORMAT_UNSUPPORTED。
+    std::filesystem::remove(expansion);
+    Require(WriteMpqArchive(expansion, files).Succeeded(), "write baseline war3x.mpq");
+    auto validBytes = ReadAll(expansion);
+    {
+        auto v1Bytes = validBytes;
+        v1Bytes[0x0C] = std::byte{1};
+        v1Bytes[0x0D] = std::byte{0};
+        WriteAll(expansion, v1Bytes);
+        const auto validation = GameDataSource::Validate(temp.Path());
+        const auto info = findExpansion(validation);
+        const auto summary = validation.Summary();
+        Require(!validation.Usable() && info.present && !info.opened
+            && info.errorCode == "FORMAT_UNSUPPORTED" && summary.find("FORMAT_UNSUPPORTED") != std::string::npos,
+            "MPQ v1 war3x.mpq must report FORMAT_UNSUPPORTED in validation summary");
+    }
+
+    // 3. 截断文件：报告 ARCHIVE_BOUNDS_INVALID。
+    {
+        auto truncated = validBytes;
+        truncated.resize(validBytes.size() / 2);
+        WriteAll(expansion, truncated);
+        const auto validation = GameDataSource::Validate(temp.Path());
+        const auto info = findExpansion(validation);
+        const auto summary = validation.Summary();
+        Require(!validation.Usable() && info.present && !info.opened
+            && info.errorCode == "ARCHIVE_BOUNDS_INVALID"
+            && summary.find("ARCHIVE_BOUNDS_INVALID") != std::string::npos,
+            "truncated war3x.mpq must report ARCHIVE_BOUNDS_INVALID in validation summary");
+    }
+
+    // 4. 文件被其他程序独占打开：报告 OPEN_FAILED 与 Win32=32，且摘要不泄漏本机路径。
+    WriteAll(expansion, validBytes);
+    {
+        const auto exclusive = CreateFileW(expansion.c_str(), GENERIC_READ, 0, nullptr,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        Require(exclusive != INVALID_HANDLE_VALUE, "open war3x.mpq exclusively");
+        struct HandleGuard {
+            HANDLE h;
+            ~HandleGuard() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
+        } guard{exclusive};
+
+        const auto validation = GameDataSource::Validate(temp.Path());
+        const auto info = findExpansion(validation);
+        const auto summary = validation.Summary();
+        Require(!validation.Usable() && info.present && !info.opened
+            && info.errorCode == "OPEN_FAILED"
+            && info.errorMessage.find("Win32=32") != std::string::npos,
+            "locked war3x.mpq must report OPEN_FAILED with Win32=32");
+        Require(summary.find("OPEN_FAILED") != std::string::npos
+            && summary.find("Win32=32") != std::string::npos
+            && summary.find(temp.Path().filename().string()) == std::string::npos,
+            "OPEN_FAILED summary must expose Win32 code without leaking local path");
+    }
+}
+
 void TestGameStrictMount() {
     using War3Map::Game::GameDataSource;
     TempDirectory temp;
@@ -2383,6 +2468,7 @@ int main() {
         TestGameBoundedReadPriority();
         TestGameCoreArchivePrecedence();
         TestGameLocalArchiveStrictBoundary();
+        TestGameRootValidationFailureDetails();
         TestGameStrictMount();
         TestOwnedTilesetArchive();
         TestGameExtractTilesetCommand();

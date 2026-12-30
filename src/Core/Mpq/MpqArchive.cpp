@@ -456,8 +456,10 @@ Result<MpqArchive> MpqArchive::OpenReadOnly(const std::filesystem::path& archive
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (handle == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
         return Result<MpqArchive>::Failure(
-            "Mpq", "OPEN_FAILED", "cannot open archive: " + IO::PathUtf8(archivePath));
+            "Mpq", "OPEN_FAILED",
+            "cannot open archive: " + IO::PathUtf8(archivePath) + " (Win32=" + std::to_string(error) + ")");
     }
     auto result = OpenReadOnlyHandle(handle, archivePath);
     CloseHandle(handle);

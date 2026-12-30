@@ -16,10 +16,12 @@ namespace War3Map::Game {
 // 魔兽争霸3 安装目录下的核心 MPQ，按加载优先级从低到高排列。
 // 仅描述经典 1.27a 归档层的 patch 至 base 顺序，不代表原版完整来源搜索。
 struct GameArchiveInfo {
-    std::string fileName;   // 如 "war3.mpq"
-    bool present = false;   // 文件是否存在
-    bool opened = false;    // 是否成功作为 MPQ 打开
+    std::string fileName;     // 如 "war3.mpq"
+    bool present = false;     // 文件是否存在
+    bool opened = false;      // 是否成功作为 MPQ 打开
     std::size_t fileCount = 0;
+    std::string errorCode;    // 打开失败时的诊断码（不含本机路径）
+    std::string errorMessage; // 打开失败时的简明原因（不含本机路径）
 };
 
 // 校验结果：报告每个已知 MPQ 的状态。
