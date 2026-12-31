@@ -464,6 +464,7 @@ private:
     void AddHowTestEnded(const MapTestSlot& slot, QJsonObject& result); // 等收尾做完，不是正常退出时写进 game_ended
     void AuthorTookShownTest(); // 屏幕上这一格换成了作者自己开的一局
     QJsonObject MapTestSteps(const QJsonObject& arguments);
+    std::optional<QJsonObject> LuaTestNotReady(const QElapsedTimer& clock, int wait);
     QJsonObject MapTestScenarioResult(const QJsonObject& arguments);
     QJsonObject MapTestCapture(const QJsonObject& arguments);
     QJsonObject MapTestCaptureBurst(MapTestSlot& slot, int frames, int interval);

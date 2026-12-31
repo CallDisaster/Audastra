@@ -386,6 +386,24 @@ QJsonObject MainWindow::MapTestCaptureBurst(MapTestSlot& slot, int frames, int i
     return result;
 }
 
+// 游戏载入期间运行时还不接收代码：在等待时间内等它就绪。就绪了返回空，否则是要交回的失败。
+std::optional<QJsonObject> MainWindow::LuaTestNotReady(const QElapsedTimer& clock, int wait) {
+    for (;;) {
+        // 等的时候界面照常响应，这一局可能中途就结束了。
+        if (!luaTestLease_ || !luaTestLease_->IsActive() || !luaRuntimeMailbox_) return Failure("MAP_TEST_NOT_RUNNING", tr("本局测试游戏已退出。"));
+        const auto current = Services::QueryLuaTestReload(*luaRuntimeMailbox_);
+        if (!current.Succeeded() || !current.value) return Failure(current.diagnostics, "MAP_TEST_STEPS_FAILED");
+        if (const auto state = current.value->state; state != Services::LuaTestReloadState::Starting) {
+            if (state == Services::LuaTestReloadState::Stopped || !current.value->processActive)
+                return Failure("MAP_TEST_NOT_RUNNING", tr("本局测试游戏已退出。"));
+            if (state == Services::LuaTestReloadState::Idle || state == Services::LuaTestReloadState::Complete) return std::nullopt;
+            return Failure("MAP_TEST_BUSY", tr("上一段代码还没有执行完。"));
+        }
+        if (clock.elapsed() >= wait) return Failure("MAP_TEST_NOT_READY", tr("游戏还在载入，测试运行时尚未就绪；稍后再试或加大 wait_ms。"));
+        Pause(100);
+    }
+}
+
 QJsonObject MainWindow::MapTestSteps(const QJsonObject& arguments) {
     const bool started = luaTestLease_ && luaTestLease_->IsActive() && luaRuntimeMailbox_;
     if (project_->luaMapTarget_ && !started) return Failure("MAP_TEST_NOT_RUNNING", tr("请先用 map_test_start 启动本图测试。"));
@@ -394,19 +412,7 @@ QJsonObject MainWindow::MapTestSteps(const QJsonObject& arguments) {
     if (project_->savingMap_) return Failure("MAP_TEST_BUSY", tr("保存或测试准备正在进行，请稍后再试。"));
     const int wait = std::clamp(arguments.value("wait_ms").toInt(10000), 0, 60000);
     QElapsedTimer clock; clock.start();
-    // 游戏载入期间运行时还不接收代码；在等待时间内等它就绪。
-    for (;;) {
-        const auto current = Services::QueryLuaTestReload(*luaRuntimeMailbox_);
-        if (!current.Succeeded() || !current.value) return Failure(current.diagnostics, "MAP_TEST_STEPS_FAILED");
-        if (current.value->state == Services::LuaTestReloadState::Stopped || !current.value->processActive)
-            return Failure("MAP_TEST_NOT_RUNNING", tr("本局测试游戏已退出。"));
-        if (current.value->state == Services::LuaTestReloadState::Idle
-            || current.value->state == Services::LuaTestReloadState::Complete) break;
-        if (current.value->state != Services::LuaTestReloadState::Starting)
-            return Failure("MAP_TEST_BUSY", tr("上一段代码还没有执行完。"));
-        if (clock.elapsed() >= wait) return Failure("MAP_TEST_NOT_READY", tr("游戏还在载入，测试运行时尚未就绪；稍后再试或加大 wait_ms。"));
-        Pause(100);
-    }
+    if (auto failure = LuaTestNotReady(clock, wait)) return std::move(*failure);
     Services::LuaTestEvalRequest request;
     request.actions = arguments.value("actions").toString().toStdString();
     for (const auto& read : arguments.value("reads").toArray()) request.reads.push_back(read.toString().toStdString());

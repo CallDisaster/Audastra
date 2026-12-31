@@ -4862,7 +4862,17 @@ void NativeWorkbenchTests::AuthorsTestAndTheAssistantsRunSideBySide() {
     // 热重载连着它时一次只能开一局。
     window.luaTestLease_ = unseen.lease;
     QVERIFY(!window.RunningMapTest(false, false).isEmpty());
+    // 游戏还在载入时送步骤：等它就绪，等不到就说还在载入，不能说已经退出。
+    auto loading = War3Map::Services::CreateLuaTestMailboxSession(std::string(64, 'a')); QVERIFY(loading.Succeeded() && loading.value);
+    window.luaRuntimeMailbox_ = *loading.value;
+    QElapsedTimer clock; clock.start();
+    const auto notReady = window.LuaTestNotReady(clock, 250);
+    QVERIFY(notReady && clock.elapsed() >= 250);
+    QCOMPARE(notReady->value("code").toString(), QString("MAP_TEST_NOT_READY"));
+    window.luaRuntimeMailbox_.reset();
     window.luaTestLease_.reset();
+    const auto gone = window.LuaTestNotReady(clock, 0);
+    QCOMPARE(gone ? gone->value("code").toString() : QString(), QString("MAP_TEST_NOT_RUNNING"));
     watch(unseen, "helper");
 
     // 两局都开着：各自都不能再开；工具不点名时说的是助手自己那一局。
