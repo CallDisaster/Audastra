@@ -8,6 +8,7 @@
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Text/SlkCells.h"
 #include "../MapDataFixtures.h"
+#include "../support/PlacedArchive.h"
 
 #include <windows.h>
 
@@ -87,13 +88,15 @@ int main(int argc, char** argv) {
         auto units = ObjectData::NativeObjectDocument::CreateEmpty(ObjectType::Unit); Success(units, "create unit fixture");
         Require(units.value->AddCustomObject("H001", "hfoo").Succeeded(), "custom unit");
         Add(*units.value, ObjectType::Unit, "H001", {"uhpm"}, NativeValueType::Int32, std::int32_t{1234});
-        Add(*units.value, ObjectType::Unit, "H001", {"unam"}, NativeValueType::String, std::string("TRIGSTR_042"));
+        Add(*units.value, ObjectType::Unit, "H001", {"unam"}, NativeValueType::String, std::string("TRIGSTR_046"));
         Add(*units.value, ObjectType::Unit, "H001", {"utub"}, NativeValueType::String, std::string("Strong, fast"));
         Require(units.value->AddCustomObject("E001", "Ecen").Succeeded(), "custom hero");
         Add(*units.value, ObjectType::Unit, "E001", {"utub"}, NativeValueType::String, std::string{});
         // 作者对原版物体的修改不进表，原样留在物编文件。
         Require(units.value->AddOriginalObject("hfoo").Succeeded(), "original unit override");
         Add(*units.value, ObjectType::Unit, "hfoo", {"uhpm"}, NativeValueType::Int32, std::int32_t{777});
+        Add(*units.value, ObjectType::Unit, "hfoo", {"unam"}, NativeValueType::String, std::string("TRIGSTR_043"));
+        Add(*units.value, ObjectType::Unit, "hfoo", {"utub"}, NativeValueType::String, std::string("TRIGSTR_045"));
         const auto unitBytes = ObjectData::NativeObjectCodec(ObjectType::Unit).Serialize(*units.value); Success(unitBytes, "encode units");
 
         auto destructables = ObjectData::NativeObjectDocument::CreateEmpty(ObjectType::Destructable); Success(destructables, "create destructable fixture");
@@ -109,7 +112,8 @@ int main(int argc, char** argv) {
         auto settings = MapDataFixtures::FullMapSettingsV25();
         const std::vector<MapArchiveMember> members{{"war3map.w3i", settings.bytes}, {"war3map.w3u", *unitBytes.value},
             {"war3map.w3b", *destructableBytes.value}, {"war3map.w3a", *abilityBytes.value},
-            {"war3map.j", Bytes("// unchanged source JASS\n")}, {"war3map.wts", Bytes("STRING 42\r\n{\r\nFixture Footman\r\n}\r\n")},
+            {"war3map.j", Bytes("// unchanged source JASS\ncall F(\"TRIGSTR_043\")\n")}, {"war3map.wts", Bytes("STRING 42\r\n{\r\nName of the map\r\n}\r\nSTRING 46\r\n{\r\nFixture Footman\r\n}\r\n"
+                "STRING 43\r\n{\r\nAlso in the script\r\n}\r\nSTRING 44\r\n{\r\nNobody knows\r\n}\r\nSTRING 45\r\n{\r\nTip\r\n}\r\n")},
             {"tiara.ai", Bytes("opaque-ai-byte-fixture")}, {"war3map.wtg", Bytes("opaque-author-trigger-byte-fixture")},
             {"opaque/resource.bin", {std::byte{19}, std::byte{0}, std::byte{99}}}};
         const auto source = WriteVerifiedArchive(temp.root / "source.w3x", members); Success(source, "write original map fixture");
@@ -136,7 +140,6 @@ int main(int argc, char** argv) {
         const auto profile = AsText(*unitProfile.value);
         Require(ProfileValue(profile, "H001", "Name") == std::optional<std::string>("Fixture Footman"), "TRIGSTR name resolved into profile");
         Require(ProfileValue(profile, "H001", "Ubertip") == std::optional<std::string>("\"Strong, fast\""), "comma text quoted as one item");
-        Require(ProfileValue(profile, "E001", "Ubertip") == std::optional<std::string>(""), "explicit empty author tooltip kept");
         Require(final.value->HasMember("Units\\DestructableData.slk"), "destructable table generated");
         const auto destructableData = final.value->ReadMember("Units\\DestructableData.slk"); Success(destructableData, "read destructable table");
         Require(SlkHasRow(AsText(*destructableData.value), "D001"), "custom destructable becomes a table row");
@@ -150,13 +153,24 @@ int main(int argc, char** argv) {
         const auto* residualDocument = dynamic_cast<const ObjectData::NativeObjectDocument*>(residual.document.get());
         Require(residualDocument != nullptr, "residual document type");
         Require(residualDocument->FindObject({ObjectType::Unit, "H001"}) == nullptr, "converted custom unit leaves the object file");
-        Require(residualDocument->FindObject({ObjectType::Unit, "E001"}) == nullptr, "new single-item profile list fully converts the hero");
-        Require(residualDocument->FindObject({ObjectType::Unit, "hfoo"}) != nullptr, "author override of the original unit stays");
+        const auto textOf = [&](const char* id, std::string_view field) -> std::optional<std::string> {
+            if (const auto* record = residualDocument->FindObject({ObjectType::Unit, id}))
+                for (const auto& modification : record->modifications)
+                    if (const auto* text = modification.key.fieldId == field ? std::get_if<std::string>(&modification.value) : nullptr) return *text;
+            return std::nullopt;
+        };
+        Require(textOf("E001", "utub") == std::optional<std::string>(""), "the tooltip the author emptied stays empty in the object file");
+        Require(textOf("hfoo", "unam") == std::optional<std::string>("Also in the script") && textOf("hfoo", "utub") == std::optional<std::string>("Tip"),
+            "author override of the original unit stays, its texts are written out");
+        // 地图信息里用着的 42、脚本里也用着的 43 留着；只给物编用的 46 和 45、没有地方用的 44 去掉了。
+        const auto strings = final.value->ReadMember("war3map.wts"); Success(strings, "read the string table");
+        Require(AsText(*strings.value) == "STRING 42\r\n{\r\nName of the map\r\n}\r\n\r\nSTRING 43\r\n{\r\nAlso in the script\r\n}\r\n\r\n",
+            "the string table keeps what is still used");
 
         for (const auto& member : members) {
-            if (member.name.starts_with("war3map.w3") && member.name != "war3map.w3i") continue;
+            if ((member.name.starts_with("war3map.w3") && member.name != "war3map.w3i") || member.name == "war3map.wts") continue;
             const auto bytes = final.value->ReadMember(member.name); Success(bytes, "unrelated member retained");
-            Require(*bytes.value == member.data, "JASS, WTS, WTG, imports and opaque runtime bytes preserved");
+            Require(*bytes.value == member.data, "JASS, WTG, imports and opaque runtime bytes preserved");
         }
         Require(*Sha256File(source.value->path).value == source.value->sha256, "source map byte identity retained");
 
@@ -183,6 +197,39 @@ int main(int argc, char** argv) {
             const auto table = result.value->ReadMember(balance); Success(table, "read the written table");
             Require(SlkCell(AsText(*table.value), "hkni", "HP") == stock(set == 1 ? customBalance.c_str() : balance.c_str()),
                 "the written tables hold the values this map uses");
+        }
+
+        // 脚本自己拼编号的地图：说不准会用到哪几条，字符串表原样留着。
+        {
+            Temp computedTemp;
+            auto computed = members; computed[4].data = Bytes("call F(\"TRIGSTR_\" + I2S(i))\n");
+            const auto map = WriteVerifiedArchive(computedTemp.root / "source.w3x", computed); Success(map, "write the map that computes its references");
+            Services::MapTestSlkRequest written{map.value->path, map.value->path.parent_path() / "tables.w3x", game, map.value->path.parent_path(), map.value->sha256};
+            Success(Script::OptimizeMapTestSlk(written), "write the tables");
+            const auto result = MapArchiveSession::Open(written.outputMap); Success(result, "open the result");
+            const auto table = result.value->ReadMember("war3map.wts"); Success(table, "read the string table");
+            Require(computed[5].name == "war3map.wts" && *table.value == computed[5].data, "the string table is left alone");
+        }
+
+        // 有的文件认不出名字：里面用没用到 44 看不出来，留着；只给物编用的照样去掉。
+        {
+            Temp namelessTemp;
+            std::vector<PlacedArchive::Placed> files;
+            std::string listed;
+            for (const auto& member : members) {
+                files.push_back({member.name, member.data});
+                if (member.name != "opaque/resource.bin") listed += member.name + "\r\n";
+            }
+            files.push_back({"(listfile)", Bytes(listed)}); files.push_back({"#hash", {}}); files.push_back({"#blocks", {}});
+            const auto map = PlacedArchive::PlaceArchive(namelessTemp.root / "source.w3x", files);
+            Services::MapTestSlkRequest written{map, map.parent_path() / "tables.w3x", game, map.parent_path(), *Sha256File(map).value};
+            const auto made = Script::OptimizeMapTestSlk(written); Success(made, "write the tables");
+            const auto result = MapArchiveSession::Open(written.outputMap); Success(result, "open the result");
+            Require(result.value->OpaqueMemberCount() == 1, "the file without a name is still there");
+            const auto table = result.value->ReadMember("war3map.wts"); Success(table, "read the string table");
+            const auto text = AsText(*table.value);
+            Require(text.find("STRING 44\r\n") != std::string::npos && text.find("STRING 45\r\n") == std::string::npos, "a string nobody is seen using stays");
+            Require(std::ranges::any_of(made.diagnostics, [](const auto& note) { return note.message.find("说不准用没用到的 1 条") != std::string::npos; }), "the note says so");
         }
 
         // 拒绝路径：缺游戏目录、地图含 LNI 物编。均不写出地图。

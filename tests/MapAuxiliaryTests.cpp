@@ -467,6 +467,33 @@ void StringsEditPreservesTriviaAndAllocatesIds() {
 
 } // namespace
 
+// 去掉几条：留下的编号、正文和次序照旧，BOM 照旧；引用按 TRIGSTR_ 后面的数字算，补没补零都一样。
+void StringsAreDroppedByNumber() {
+    const std::string bom = "\xef\xbb\xbf";
+    const auto table = ParseWts(bom + "// note\r\nSTRING 1\r\n{\r\none\r\n}\r\n\r\nSTRING 7\r\n// Units: h001\r\n{\r\ntwo\r\nlines \\} \r\n}\r\nstray\r\nSTRING 3\r\n{\r\nthree\r\n}\r\n");
+    Require(table.Succeeded() && table.value->entries.size() == 3, "three strings");
+    const auto written = [&](const std::set<std::uint32_t>& dropped) {
+        const auto bytes = table.value->SerializeWithout(dropped);
+        Require(bytes.Succeeded(), "write the table without some strings");
+        return std::string(reinterpret_cast<const char*>(bytes.value->data()), bytes.value->size());
+    };
+    Require(written({1, 3, 99}) == bom + "STRING 7\r\n{\r\ntwo\r\nlines \\} \r\n}\r\n\r\n", "only the string that is left");
+    Require(written({7}) == bom + "STRING 1\r\n{\r\none\r\n}\r\n\r\nSTRING 3\r\n{\r\nthree\r\n}\r\n\r\n", "the others keep their order");
+    Require(written({1, 3, 7}) == bom, "an empty table is still a file");
+    Require(table.value->entries.size() == 3 && table.value->Serialize().Succeeded(), "the author's table is not changed");
+
+    StringReferences used;
+    used.Read("call F(\"TRIGSTR_007\") // TRIGSTR_12,trigstr_3x _9 STR_5 TRIGSTR_7");
+    Require(used.ids == std::set<std::uint32_t>{3, 7, 12} && !used.computed, "every number behind the name, once");
+    used.Read("TRIGSTR_4");
+    Require(used.ids.size() == 4 && !used.computed, "several texts are counted together");
+    for (const std::string_view text : {"set s = \"TRIGSTR_\" + I2S(i)", "TRIGSTR_", "TRIGSTR_99999999999"}) {
+        StringReferences unknown;
+        unknown.Read(text);
+        Require(unknown.computed && unknown.ids.empty(), "a number nobody can know");
+    }
+}
+
 int main() {
     try {
         RegionsAreComplete();
@@ -483,6 +510,7 @@ int main() {
         StringsAreReadLikeTheGame();
         NewStringsUseTheLineEndingTheGameNeeds();
         StringsEditPreservesTriviaAndAllocatesIds();
+        StringsAreDroppedByNumber();
         std::cout << "Map auxiliary parser tests passed\n";
         return 0;
     } catch (const std::exception& exception) {

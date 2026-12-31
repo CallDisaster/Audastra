@@ -3,13 +3,17 @@
 #include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/MapData/GameDataFolder.h"
+#include "War3MapCore/MapData/MapAuxiliary.h"
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
 #include "War3MapCore/ObjectData/SlkOptimizer.h"
 #include "War3MapCore/Services/MapTestWorkspace.h"
 #include "War3MapCore/VerifiedFile.h"
 
 #include <algorithm>
+#include <array>
 #include <map>
+#include <set>
+#include <span>
 
 namespace War3Map::Script {
 namespace {
@@ -36,6 +40,50 @@ Result<std::map<std::string, std::vector<std::byte>>> CaptureMembers(const MapAr
     for (auto& member : *captured.value)
         if (member.present) members.emplace(Key(member.name), std::move(member.bytes));
     return Result<std::map<std::string, std::vector<std::byte>>>::Success(std::move(members));
+}
+
+// 游戏会不会照着这个文件去查字符串表：模型、贴图、声音和程序里没有编号，触发器的两个文件只有编辑器读；
+// .ai 里是什么不管，只照原样带着。
+bool MayNameStrings(const std::string& name) {
+    static constexpr std::array<std::string_view, 10> others{".mdx", ".blp", ".tga", ".dds", ".mp3", ".wav", ".dll", ".ai", ".wtg", ".wct"};
+    const auto key = Key(name);
+    return std::ranges::none_of(others, [&](const auto extension) { return key.ends_with(extension); });
+}
+
+// 测试副本里去掉没有文件在用的文字：物编用的已经写进表和物编文件了，删掉的触发器和物体留下的本来就没人用。
+// 游戏每读一类物编就把整张字符串表重装一遍，装的时候每多几十条又把前面的整个搬一次：一万条要装两分多钟，
+// 几百条几乎不花时间。返回写进说明里的一句话。
+std::string DropUnusedStrings(const MapArchiveSession& map, const std::set<std::uint32_t>& written, std::vector<MemberReplacement>& replacements) {
+    const auto members = map.Members();
+    const auto table = std::ranges::find_if(members, [](const auto& member) { return Key(member.name) == "war3map.wts"; });
+    if (table == members.end()) return {};
+    const auto strings = MapData::ParseStringTable(table->data);
+    if (!strings.Succeeded()) return {};
+    // 按测试副本里最后的样子看，换过的文件看新的。
+    MapData::StringReferences used;
+    std::set<std::string> replaced;
+    const auto read = [&used](const std::string& name, std::span<const std::byte> data) {
+        if (MayNameStrings(name)) used.Read({reinterpret_cast<const char*>(data.data()), data.size()});
+    };
+    for (const auto& file : replacements) { replaced.insert(Key(file.name)); read(file.name, file.data); }
+    for (const auto& member : members)
+        if (member.name != table->name && !replaced.contains(Key(member.name))) read(member.name, member.data);
+    if (used.computed) return "图里有运行时才拼出来的字符串编号（TRIGSTR_ 后面不是数字），字符串表没有精简，载入会慢一些。";
+    // 有的文件认不出名字，看不了里面：那就只去掉原来给物编用的，别的留着。
+    std::set<std::uint32_t> dropped;
+    std::size_t unsure = 0;
+    for (const auto& entry : strings.value->entries) {
+        if (used.ids.contains(entry.id)) continue;
+        if (map.HasOpaqueMembers() && !written.contains(entry.id)) ++unsure;
+        else dropped.insert(entry.id);
+    }
+    if (dropped.empty()) return {};
+    auto kept = strings.value->SerializeWithout(dropped);
+    if (!kept.Succeeded()) return "字符串表里有写法特别的内容，没有精简，载入会慢一些。";
+    replacements.push_back({table->name, std::move(*kept.value)});
+    return "字符串表去掉 " + std::to_string(dropped.size()) + " 条没有地方用的文字，原来一共 "
+        + std::to_string(strings.value->entries.size()) + " 条。"
+        + (unsure == 0 ? "" : "图里有认不出名字的文件，说不准用没用到的 " + std::to_string(unsure) + " 条都留着。");
 }
 
 Status Info(Status status, std::string code, std::string message) {
@@ -85,6 +133,8 @@ Status OptimizeMapTestSlk(const Services::MapTestSlkRequest& request) {
     std::vector<MemberReplacement> replacements;
     replacements.reserve(optimized.value->replacements.size());
     for (const auto& replacement : optimized.value->replacements) replacements.push_back({replacement.name, replacement.bytes});
+    if (auto strings = DropUnusedStrings(*source.value, optimized.value->writtenStrings, replacements); !strings.empty())
+        optimized.value->notes.insert(optimized.value->notes.begin(), std::move(strings));
     // 没有可转换物体时也写出候选，测试流程始终从本次独占目录的产物启动。
     // 测试目录被清理租约锁着，不能直接在里面保存归档；先在目录外保存回读，再复制进来核对 SHA。
     auto saved = Services::SaveMapTestCopyOutside(*source.value, replacements, request.outputMap,

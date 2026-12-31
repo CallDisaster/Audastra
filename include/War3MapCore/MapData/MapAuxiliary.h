@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -145,9 +146,18 @@ struct StringTableDocument {
     // 原有文字只能改内容；新增的接在后面，编号不能与已有的重复。
     [[nodiscard]] Result<std::vector<std::byte>> Serialize() const;
     [[nodiscard]] Result<std::uint32_t> AddString(std::string value);
+    // 去掉这些编号的条目再写出；留下的次序和正文照旧，不属于任何一条的内容（注释之类）不带。给测试副本用，不改作者的表。
+    [[nodiscard]] Result<std::vector<std::byte>> SerializeWithout(const std::set<std::uint32_t>& ids) const;
 
     // 仅解析完整的 TRIGSTR_<十进制ID>，不替换句中内容、不递归、不猜测缺失或重复ID。
     [[nodiscard]] Result<std::string> Resolve(std::string_view value) const;
+};
+
+// 一段内容里引用了字符串表的哪些编号（TRIGSTR_<数字>，不分大小写）。可以接着读几段，合在一起算。
+struct StringReferences {
+    std::set<std::uint32_t> ids;
+    bool computed = false; // 有的后面不是数字：编号是运行时拼出来的，说不准会用到哪几条
+    void Read(std::string_view content);
 };
 
 [[nodiscard]] Result<RegionsDocument> ParseRegions(std::span<const std::byte> bytes);

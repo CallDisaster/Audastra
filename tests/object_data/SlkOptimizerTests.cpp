@@ -222,7 +222,7 @@ void UnitsAndAbilities() {
         Check(sections.contains("h001") && sections.at("h001").at("buttonpos") == "2,0", "button x replaced, y inherited");
         Check(sections.contains("h001") && sections.at("h001").at("ubertip") == "\"Basic, sturdy unit.\"", "multi-line tooltip not written; parent value inherited");
         Check(sections.contains("h002") && sections.at("h002").at("name") == "Swordsman", "trigger string expanded");
-        Check(sections.contains("h002") && sections.at("h002").at("ubertip").empty(), "explicit empty tooltip");
+        Check(sections.contains("h002") && sections.at("h002").at("ubertip") == "\"Basic, sturdy unit.\"", "an emptied tooltip is not written; the game would take it for a missing one");
         Check(Text(profile->bytes).find("[H003]") != std::string::npos, "hero section written even without profile source");
     } else Check(false, "campaign unit strings written");
     if (const auto* objects = Find(*result.value, "war3map.w3u")) {
@@ -234,7 +234,10 @@ void UnitsAndAbilities() {
             Check(override && !override->parentRawcode && override->modifications.size() == 1, "original override kept");
             const auto* residual = document->FindObject(knight);
             Check(residual && !residual->parentRawcode && residual->modifications.size() == 3, "knight residual: tooltip, suffix, undefined field");
-            Check(document->FindObject(named) == nullptr, "fully converted object leaves no entry");
+            const auto* emptied = document->FindObject(named);
+            Check(emptied && !emptied->parentRawcode && emptied->modifications.size() == 1 && emptied->modifications.front().key.fieldId == "utub"
+                && emptied->modifications.front().value == Value{std::string{}}, "the emptied tooltip stays empty in the object file");
+            Check(document->FindObject({ObjectType::Unit, "H003"}) == nullptr, "fully converted object leaves no entry");
             const auto* kept = document->FindObject({ObjectType::Unit, "h004"});
             Check(kept && kept->parentRawcode == "zzzz", "unconvertible custom object kept");
         }
@@ -300,6 +303,59 @@ void EmptiedText() {
     }), "both stay as empty texts");
 }
 
+// 引用字符串表的文字：写进表的、留在物编文件里的都换成原文，不再引用的编号交给调用方从字符串表里去掉。
+// 太长的、编号没有或重复的照旧引用；同一个字段写了两遍的也不动。
+void ReferencedText() {
+    Fixture fixture;
+    if (!fixture.schema) return;
+    fixture.map["war3map.wts"] = Bytes("STRING 1\r\n{\r\nSwordsman\r\n}\r\nSTRING 2\r\n{\r\nTwo\r\nlines\r\n}\r\nSTRING 3\r\n{\r\nChanged footman\r\n}\r\n"
+        "STRING 4\r\n{\r\n" + std::string(1023, 'a') + "\r\n}\r\nSTRING 5\r\n{\r\n" + std::string(1024, 'b') + "\r\n}\r\n"
+        "STRING 6\r\n{\r\nx\r\n}\r\nSTRING 6\r\n{\r\ny\r\n}\r\nSTRING 7\r\n{\r\nKept unit\r\n}\r\nSTRING 8\r\n{\r\nNobody\r\n}\r\n");
+    auto units = NativeObjectDocument::CreateEmpty(ObjectType::Unit);
+    const auto text = [&](const char* id, const char* field, std::string value) {
+        Check(units.value->AddModification({ObjectType::Unit, id}, {field}, NativeValueType::String, std::move(value)).Succeeded(), "a text of the map");
+    };
+    Check(units.value->AddOriginalObject("hfoo").Succeeded() && units.value->AddOriginalObject("Hpal").Succeeded(), "changed stock units");
+    text("hfoo", "unam", "TRIGSTR_003"); text("hfoo", "utub", "TRIGSTR_004");
+    text("Hpal", "unam", "TRIGSTR_006"); text("Hpal", "utub", "TRIGSTR_005"); text("Hpal", "usuf", "TRIGSTR_099");
+    Check(units.value->AddCustomObject("h001", "hfoo").Succeeded(), "custom unit");
+    text("h001", "unam", "TRIGSTR_001"); text("h001", "utub", "TRIGSTR_002");
+    Check(units.value->AddCustomObject("h004", "zzzz").Succeeded(), "a custom unit that stays in the object file");
+    text("h004", "unam", "TRIGSTR_007");
+    fixture.map["war3map.w3u"] = Encode(ObjectType::Unit, *units.value);
+    const auto result = OptimizeObjectDataToSlk(fixture.Input());
+    if (!result.Succeeded()) for (const auto& diagnostic : result.diagnostics) std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+    Check(result.Succeeded() && result.value->convertedObjects == 1, "one unit converted");
+    if (!result.Succeeded()) return;
+    Check(result.value->writtenStrings == std::set<std::uint32_t>{1, 2, 3, 4, 7}, "the numbers the object files do not use any more");
+    const auto parsed = NativeObjectCodec(ObjectType::Unit).Parse(Find(*result.value, "war3map.w3u")->bytes);
+    const auto* document = dynamic_cast<const NativeObjectDocument*>(parsed.document.get());
+    Check(document != nullptr, "the object file is read back");
+    const auto value = [&](const char* id, std::string_view field) -> std::string {
+        const auto* record = document ? document->FindObject({ObjectType::Unit, id}) : nullptr;
+        if (record) for (const auto& modification : record->modifications)
+            if (const auto* found = modification.key.fieldId == field ? std::get_if<std::string>(&modification.value) : nullptr) return *found;
+        return "?";
+    };
+    Check(value("hfoo", "unam") == "Changed footman" && value("hfoo", "utub") == std::string(1023, 'a') && value("h001", "utub") == "Two\r\nlines"
+        && value("h004", "unam") == "Kept unit", "texts written out in the object file");
+    Check(value("Hpal", "unam") == "TRIGSTR_006" && value("Hpal", "utub") == "TRIGSTR_005" && value("Hpal", "usuf") == "TRIGSTR_099",
+        "too long, defined twice or missing: still a reference");
+    const auto* profile = Find(*result.value, "Units\\CampaignUnitStrings.txt");
+    Check(profile && War3Map::Text::ParseProfile(Text(profile->bytes)).at("h001").at("name") == "Swordsman", "the name is in the profile");
+
+    // 一个自定义物体都没有时，也把改过的原版物体的文字写出来。
+    Fixture stock;
+    stock.map["war3map.wts"] = fixture.map["war3map.wts"];
+    auto changed = NativeObjectDocument::CreateEmpty(ObjectType::Unit);
+    Check(changed.value->AddOriginalObject("hfoo").Succeeded()
+        && changed.value->AddModification({ObjectType::Unit, "hfoo"}, {"unam"}, NativeValueType::String, std::string("TRIGSTR_003")).Succeeded(), "only a stock unit");
+    stock.map["war3map.w3u"] = Encode(ObjectType::Unit, *changed.value);
+    const auto only = OptimizeObjectDataToSlk(stock.Input());
+    Check(only.Succeeded() && only.value->convertedObjects == 0 && only.value->replacements.size() == 1
+        && only.value->writtenStrings == std::set<std::uint32_t>{3}, "the text of a stock unit is written out without any custom object");
+}
+
 // 几个文件都写了同一个键：抄给自定义物体的必须是游戏先读到的那一份，节写在哪一类的文件里、大小写如何都一样。
 void FirstDefinitionIsInherited() {
     Fixture fixture;
@@ -323,6 +379,7 @@ void FirstDefinitionIsInherited() {
 int main() {
     UnitsAndAbilities();
     EmptiedText();
+    ReferencedText();
     FirstDefinitionIsInherited();
     LniRejected();
     NothingToConvert();

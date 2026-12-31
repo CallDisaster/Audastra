@@ -1,6 +1,9 @@
 #include "War3MapCore/MapData/MapAuxiliary.h"
 
+#include "War3MapCore/Text/TextUtil.h"
+
 #include <algorithm>
+#include <charconv>
 #include <limits>
 #include <new>
 #include <optional>
@@ -148,6 +151,36 @@ Result<std::vector<std::byte>> StringTableDocument::Serialize() const {
         return Failure("WTS_ALLOCATION_FAILED", "字符串表写出内存分配失败");
     } catch (const std::length_error&) {
         return Failure("WTS_BUDGET_EXCEEDED", "字符串表超过输出容量");
+    }
+}
+
+Result<std::vector<std::byte>> StringTableDocument::SerializeWithout(const std::set<std::uint32_t>& ids) const {
+    const auto source = Text(originalBytes);
+    std::string output = source.starts_with("\xef\xbb\xbf") ? "\xef\xbb\xbf" : "";
+    std::vector<StringTableEntry> kept;
+    for (const auto& entry : entries) {
+        if (ids.contains(entry.id)) continue;
+        output += "STRING " + std::to_string(entry.id) + "\r\n{\r\n" + entry.value + "\r\n}\r\n\r\n";
+        kept.push_back(entry);
+    }
+    if (output.empty()) output = "\xef\xbb\xbf"; // 一条不剩也留一个能读的文件
+    const auto* first = reinterpret_cast<const std::byte*>(output.data());
+    std::vector<std::byte> bytes(first, first + output.size());
+    const auto reparsed = ParseStringTable(bytes);
+    if (!reparsed.Succeeded() || !SameEntries(kept, reparsed.value->entries))
+        return Failure("WTS_OUTPUT_INVALID", "写出的字符串表不能按目标内容重新解析");
+    return Result<std::vector<std::byte>>::Success(std::move(bytes));
+}
+
+void StringReferences::Read(std::string_view content) {
+    constexpr std::string_view name = "trigstr";
+    for (auto at = content.find('_'); at != std::string_view::npos; at = content.find('_', at + 1)) {
+        if (at < name.size() || War3Map::Text::LowerAscii(content.substr(at - name.size(), name.size())) != name) continue;
+        const auto* begin = content.data() + at + 1;
+        const auto* end = content.data() + content.size();
+        std::uint32_t id = 0;
+        if (std::from_chars(begin, end, id).ec == std::errc{}) ids.insert(id);
+        else computed = true;
     }
 }
 

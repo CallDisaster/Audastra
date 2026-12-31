@@ -12,9 +12,12 @@
 #include <charconv>
 #include <cstdlib>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <set>
+#include <tuple>
+#include <unordered_map>
 
 namespace War3Map::ObjectData {
 namespace {
@@ -245,24 +248,50 @@ ObjectFieldContext ContextOf(ObjectType type, const std::string& rawcode, const 
     return context;
 }
 
-// 字符串修改值：完整 TRIGSTR 引用按地图字符串表展开；其他嵌入引用无法确定，返回空。
-std::optional<std::string> ResolvedText(const ObjectModification& modification, const MapData::StringTableDocument* strings) {
-    const auto* text = std::get_if<std::string>(&modification.value);
-    if (!text) return std::nullopt;
-    if (text->find("TRIGSTR_") == std::string::npos) return *text;
-    if (!strings) return std::nullopt;
-    auto resolved = strings->Resolve(*text);
-    if (!resolved.Succeeded() || resolved.value->find("TRIGSTR_") != std::string::npos) return std::nullopt;
-    return *resolved.value;
+// 物编里的文字：完整的 TRIGSTR 引用按地图字符串表展开，每条引用只查一次；夹在文字中间的引用无法确定，返回空。
+class ObjectTexts {
+public:
+    explicit ObjectTexts(const MapData::StringTableDocument* strings) : strings_(strings) {}
+    std::optional<std::string> operator()(const Value& value) const {
+        const auto* text = std::get_if<std::string>(&value);
+        if (!text) return std::nullopt;
+        if (text->find("TRIGSTR_") == std::string::npos) return *text;
+        if (!strings_) return std::nullopt;
+        const auto [at, added] = resolved_.try_emplace(*text);
+        if (added)
+            if (auto resolved = strings_->Resolve(*text); resolved.Succeeded() && resolved.value->find("TRIGSTR_") == std::string::npos)
+                at->second = std::move(*resolved.value);
+        return at->second;
+    }
+
+private:
+    const MapData::StringTableDocument* strings_;
+    mutable std::unordered_map<std::string, std::optional<std::string>> resolved_;
+};
+
+// 物编文件里引用字符串表的文字直接写成原文，返回有没有改动。游戏给一项文字留 1024 个字节（含结尾的 0），放不下的照旧引用。
+Result<bool> WriteTexts(NativeObjectDocument& document, const ObjectTexts& texts) {
+    constexpr std::size_t maximum = 1023;
+    std::vector<std::tuple<ObjectKey, ModificationKey, std::string>> changes;
+    for (const auto& record : document.Objects()) for (const auto& modification : record.modifications) {
+        const auto* text = std::get_if<std::string>(&modification.value);
+        if (!text || !text->starts_with("TRIGSTR_")) continue;
+        // 同一个字段写了两遍的，只按字段说不清改的是哪一个。
+        if (std::ranges::count(record.modifications, modification.key, &ObjectModification::key) != 1) continue;
+        if (auto written = texts(modification.value); written && written->size() <= maximum)
+            changes.emplace_back(record.key, modification.key, std::move(*written));
+    }
+    for (auto& [object, key, text] : changes)
+        if (auto status = document.SetModification(object, key, std::move(text)); !status.Succeeded()) return {std::nullopt, std::move(status.diagnostics)};
+    return Result<bool>::Success(!changes.empty());
 }
 
-Normal ModificationValue(const ObjectModification& modification, std::optional<NativeValueType> type,
-    const MapData::StringTableDocument* strings) {
+Normal ModificationValue(const ObjectModification& modification, std::optional<NativeValueType> type, const ObjectTexts& texts) {
     if (const auto* value = std::get_if<std::int32_t>(&modification.value)) return Normalize(std::to_string(*value), NativeValueType::Int32);
     if (const auto* value = std::get_if<float>(&modification.value))
         return {true, "f" + std::to_string(std::bit_cast<std::uint32_t>(*value))};
     if (const auto* value = std::get_if<std::string>(&modification.value)) {
-        const auto resolved = ResolvedText(modification, strings);
+        const auto resolved = texts(modification.value);
         return Normalize(resolved ? *resolved : *value, type == NativeValueType::String ? type : NativeValueType::String);
     }
     return {true, "opaque:" + ValueToDisplayString(modification.value)};
@@ -333,7 +362,7 @@ bool HasEmptyCells(const RawSlkTable& table, int column) {
 
 struct Planner {
     const SlkOptimizerInput& input;
-    const MapData::StringTableDocument* strings;
+    const ObjectTexts& texts;
 
     // 返回空表示该修改写入了表/节；否则说明为什么留在物编文件里。
     std::optional<std::string> Apply(const FamilyData& family, Promotion& promotion, const NativeObjectDocument& document,
@@ -352,12 +381,14 @@ struct Planner {
             text = FloatToken(*real);
             if (text.empty()) return "实数无法精确写成文本";
         } else if (std::holds_alternative<std::string>(modification.value)) {
-            const auto resolved = ResolvedText(modification, strings);
+            const auto resolved = texts(modification.value);
             if (!resolved) return "字符串引用无法展开";
             text = *resolved;
             isString = true;
         } else return "值类型不支持";
 
+        // 清空了的名字写成“Name=”，游戏当成没有名字，显示成 Default string；留在物编文件里才是空的。
+        if (isString && text.empty() && IsProfileField(*definition)) return "清空了的文字";
         if (IsProfileField(*definition)) {
             if (promotion.section.id.empty()) return "该类型没有 profile";
             auto found = profileIndex.find(match.sourceKey);
@@ -406,7 +437,7 @@ struct Planner {
         if (!table || !promotion.hasRow[*table]) return "表中没有对应列或行";
         const auto& target = family.tables[*table].second;
         const auto column = target.columns.at(match.sourceKey);
-        if (isString && text.empty() && !HasEmptyCells(target, column)) return "这一列在原版表里从来不空";
+        if (isString && text.empty() && !HasEmptyCells(target, column)) return "清空了的文字";
         std::string token;
         if (isString) {
             const auto quoted = StringToken(text);
@@ -470,14 +501,15 @@ Result<SlkOptimizerResult> OptimizeObjectDataToSlk(const SlkOptimizerInput& inpu
         auto parsed = MapData::ParseStringTable(*wts);
         if (parsed.Succeeded()) strings = std::move(*parsed.value);
     }
-    const auto* stringTable = strings ? &*strings : nullptr;
-    const Planner planner{input, stringTable};
+    const ObjectTexts texts(strings ? &*strings : nullptr);
+    const Planner planner{input, texts};
 
     SlkOptimizerResult result;
     Profiles beforeProfiles(before);
     std::map<ObjectType, FamilyData> families;
-    std::map<ObjectType, std::unique_ptr<NativeObjectDocument>> documents;
     std::map<ObjectType, std::vector<Promotion>> promotions;
+    std::vector<std::pair<ObjectType, const char*>> rewritten; // 重新写过的物编文件
+    MapData::StringReferences stringsBefore, stringsAfter;
     std::set<std::string> promotedLower;
     std::map<std::string, std::vector<ProfileSection>> appendedSections; // 小写路径 → 节
     std::map<std::string, std::string> profilePaths;                     // 小写路径 → 原路径
@@ -490,18 +522,38 @@ Result<SlkOptimizerResult> OptimizeObjectDataToSlk(const SlkOptimizerInput& inpu
     for (const auto& [type, objectFile] : kObjectFiles) {
         const auto bytes = before.Member(objectFile);
         if (!bytes) continue;
+        stringsBefore.Read(TextOf(*bytes));
         auto parsed = NativeObjectCodec(type).Parse(*bytes);
         auto* parsedDocument = dynamic_cast<NativeObjectDocument*>(parsed.document.get());
         if (!parsed.Succeeded() || !parsedDocument || !parsedDocument->IsStructurallySafe())
             return Fail<SlkOptimizerResult>("SLK_OBJECT_INVALID", std::string(objectFile) + " 无法完整解析，不能做 SLK 优化。");
         std::unique_ptr<NativeObjectDocument> document(static_cast<NativeObjectDocument*>(parsed.document.release()));
+        // 第 3 版地图的外观字段另存在 war3mapSkin.*，只搬走一半会让物体丢名字和图标，因此整类保留。
+        const bool editable = document->Version() != 3 && document->IsEditable();
+        bool textsWritten = false;
+        if (editable) {
+            auto written = WriteTexts(*document, texts);
+            if (!written.Succeeded()) return {std::nullopt, std::move(written.diagnostics)};
+            textsWritten = *written.value;
+        }
         std::vector<const ObjectRecord*> customs;
         for (const auto& record : document->Objects()) if (record.parentRawcode) customs.push_back(&record);
-        if (customs.empty()) continue;
-        // 第 3 版地图的外观字段另存在 war3mapSkin.*，只搬走一半会让物体丢名字和图标，因此整类保留。
-        if (document->Version() == 3 || !document->IsEditable()) {
+        if (!editable) {
+            if (customs.empty()) continue;
             result.keptCustomObjects += customs.size();
             result.notes.push_back(std::string(objectFile) + " 的格式版本不支持结构修改，" + std::to_string(customs.size()) + " 个自定义物体保留在物编文件里。");
+            continue;
+        }
+        const auto writeObjectFile = [&]() -> Status {
+            auto encoded = NativeObjectCodec(type).Serialize(*document);
+            if (!encoded.Succeeded()) return {std::move(encoded.diagnostics)};
+            result.replacements.push_back({objectFile, std::move(*encoded.value)});
+            rewritten.emplace_back(type, objectFile);
+            return Status::Ok();
+        };
+        if (customs.empty()) {
+            if (textsWritten)
+                if (auto status = writeObjectFile(); !status.Succeeded()) return {std::nullopt, std::move(status.diagnostics)};
             continue;
         }
         const auto spec = std::find_if(specs.begin(), specs.end(), [type](const auto& item) { return item.type == type; });
@@ -572,7 +624,11 @@ Result<SlkOptimizerResult> OptimizeObjectDataToSlk(const SlkOptimizerInput& inpu
             promotedLower.insert(LowerAscii(id));
             promotions[type].push_back(std::move(promotion));
         }
-        if (promotions[type].empty()) continue;
+        if (promotions[type].empty()) {
+            if (textsWritten)
+                if (auto status = writeObjectFile(); !status.Succeeded()) return {std::nullopt, std::move(status.diagnostics)};
+            continue;
+        }
         // 物编文件：删除已转换的自定义物体；写不进表的修改改挂在同 ID 的原版覆盖下。
         for (const auto& promotion : promotions[type]) {
             auto removed = document->DeleteCustomObject({type, promotion.id});
@@ -588,9 +644,7 @@ Result<SlkOptimizerResult> OptimizeObjectDataToSlk(const SlkOptimizerInput& inpu
             result.residualFields += promotion.residual.size();
         }
         result.convertedObjects += promotions[type].size();
-        auto encoded = NativeObjectCodec(type).Serialize(*document);
-        if (!encoded.Succeeded()) { Result<SlkOptimizerResult> failed; failed.diagnostics = encoded.diagnostics; return failed; }
-        result.replacements.push_back({objectFile, std::move(*encoded.value)});
+        if (auto status = writeObjectFile(); !status.Succeeded()) return {std::nullopt, std::move(status.diagnostics)};
         for (std::size_t index = 0; index < tables.size(); ++index) {
             std::vector<std::map<int, std::string>> rows;
             for (const auto& promotion : promotions[type]) if (promotion.hasRow[index]) rows.push_back(promotion.rows[index]);
@@ -604,7 +658,6 @@ Result<SlkOptimizerResult> OptimizeObjectDataToSlk(const SlkOptimizerInput& inpu
             for (const auto& promotion : promotions[type]) appendedSections[Lower(profileOutput)].push_back(promotion.section);
         }
         families.emplace(type, std::move(*family.value));
-        documents.emplace(type, std::move(document));
     }
     for (const auto& [reason, tally] : residualReasons)
         result.notes.push_back("留在物编文件的修改（" + reason + "）：" + std::to_string(tally.first) + " 项，例如 " + tally.second + "。");
@@ -613,7 +666,7 @@ Result<SlkOptimizerResult> OptimizeObjectDataToSlk(const SlkOptimizerInput& inpu
         if (!file) return Fail<SlkOptimizerResult>("SLK_PROFILE_MISSING", "无法读取 " + profilePaths.at(lowerPath) + "，不能写入自定义物体说明。");
         result.replacements.push_back({profilePaths.at(lowerPath), BytesOf(AppendProfileSections(*file, sections))});
     }
-    if (result.convertedObjects == 0) return Result<SlkOptimizerResult>::Success(std::move(result));
+    if (result.replacements.empty()) return Result<SlkOptimizerResult>::Success(std::move(result));
 
     // 回读：以写出结果覆盖地图成员，按同一规则重新装载，逐字段比较每个被转换物体。
     std::map<std::string, std::vector<std::byte>> overlay;
@@ -631,18 +684,14 @@ Result<SlkOptimizerResult> OptimizeObjectDataToSlk(const SlkOptimizerInput& inpu
             }))
             return Fail<SlkOptimizerResult>("SLK_VERIFY_ORIGINAL_PROFILE", "SLK 优化改变了 " + path + " 的已有内容。");
     }
-    for (const auto& [type, family] : families) {
-        auto reloaded = LoadFamily(after, family.spec, afterProfiles);
-        if (!reloaded.Succeeded()) { Result<SlkOptimizerResult> failed; failed.diagnostics = reloaded.diagnostics; return failed; }
-        if (auto rows = VerifyRows(family, *reloaded.value); !rows.Succeeded()) { Result<SlkOptimizerResult> failed; failed.diagnostics = rows.diagnostics; return failed; }
-        const auto objectFile = std::find_if(kObjectFiles.begin(), kObjectFiles.end(), [type = type](const auto& item) { return item.first == type; })->second;
+    for (const auto& [type, objectFile] : rewritten) {
         const auto bytes = after.Member(objectFile);
         auto parsed = NativeObjectCodec(type).Parse(*bytes);
         const auto* afterDocument = dynamic_cast<const NativeObjectDocument*>(parsed.document.get());
         if (!parsed.Succeeded() || !afterDocument) return Fail<SlkOptimizerResult>("SLK_VERIFY_OBJECT", std::string(objectFile) + " 回读失败。");
-        // 未转换的物体：父物体与全部修改逐项不变。
+        // 未转换的物体：父物体与全部修改逐项不变，引用字符串表的文字换成了原文。
         std::set<std::string> promotedIds;
-        for (const auto& promotion : promotions.at(type)) promotedIds.insert(promotion.id);
+        for (const auto& promotion : promotions[type]) promotedIds.insert(promotion.id);
         const auto originalBytes = before.Member(objectFile);
         auto originalParsed = NativeObjectCodec(type).Parse(*originalBytes);
         const auto* originalDocument = dynamic_cast<const NativeObjectDocument*>(originalParsed.document.get());
@@ -653,9 +702,15 @@ Result<SlkOptimizerResult> OptimizeObjectDataToSlk(const SlkOptimizerInput& inpu
                 if (candidate.key == record.key && candidate.parentRawcode == record.parentRawcode) now = &candidate;
             if (!now || now->modifications.size() != record.modifications.size()
                 || !std::equal(record.modifications.begin(), record.modifications.end(), now->modifications.begin(),
-                    [](const auto& a, const auto& b) { return a.key == b.key && a.value == b.value; }))
+                    [&](const auto& a, const auto& b) { return a.key == b.key && (a.value == b.value || (texts(a.value) && texts(a.value) == texts(b.value))); }))
                 return Fail<SlkOptimizerResult>("SLK_VERIFY_UNCHANGED_OBJECT", record.key.rawcode + " 的物编修改在优化后不一致。");
         }
+        const auto converted = families.find(type);
+        if (converted == families.end()) continue;
+        const auto& family = converted->second;
+        auto reloaded = LoadFamily(after, family.spec, afterProfiles);
+        if (!reloaded.Succeeded()) { Result<SlkOptimizerResult> failed; failed.diagnostics = reloaded.diagnostics; return failed; }
+        if (auto rows = VerifyRows(family, *reloaded.value); !rows.Succeeded()) { Result<SlkOptimizerResult> failed; failed.diagnostics = rows.diagnostics; return failed; }
         for (const auto& promotion : promotions.at(type)) {
             const ObjectRecord* residual = nullptr;
             for (const auto& candidate : afterDocument->Objects())
@@ -678,9 +733,9 @@ Result<SlkOptimizerResult> OptimizeObjectDataToSlk(const SlkOptimizerInput& inpu
                 const auto oldMod = beforeMods.find(text);
                 const auto newMod = afterMods.find(text);
                 const std::optional<NativeValueType> storedType = definition ? definition->nativeValueType : std::optional<NativeValueType>{};
-                const Normal left = oldMod != beforeMods.end() ? ModificationValue(*oldMod->second, storedType, stringTable)
+                const Normal left = oldMod != beforeMods.end() ? ModificationValue(*oldMod->second, storedType, texts)
                     : definition && match.definition ? SourceValue(family, beforeSource, *definition, match) : Normal{};
-                const Normal right = newMod != afterMods.end() ? ModificationValue(*newMod->second, storedType, stringTable)
+                const Normal right = newMod != afterMods.end() ? ModificationValue(*newMod->second, storedType, texts)
                     : definition && match.definition ? SourceValue(*reloaded.value, afterSource, *definition, match) : Normal{};
                 ++result.verifiedValues;
                 if (left == right) return std::nullopt;
@@ -701,6 +756,8 @@ Result<SlkOptimizerResult> OptimizeObjectDataToSlk(const SlkOptimizerInput& inpu
                     return Fail<SlkOptimizerResult>("SLK_VERIFY_VALUE", "SLK 优化回读不一致，已停止：" + *difference);
         }
     }
+    for (const auto& [type, objectFile] : kObjectFiles) if (const auto bytes = after.Member(objectFile)) stringsAfter.Read(TextOf(*bytes));
+    std::ranges::set_difference(stringsBefore.ids, stringsAfter.ids, std::inserter(result.writtenStrings, result.writtenStrings.end()));
     return Result<SlkOptimizerResult>::Success(std::move(result));
 }
 
