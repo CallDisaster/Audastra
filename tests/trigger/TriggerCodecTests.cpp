@@ -468,6 +468,38 @@ void TestNaturalLanguagePresentation(const UiCatalog& catalog) {
         "missing definition did not fall back to the raw WTG function name");
 }
 
+// 有的工具写一段代码时不写结束符；原版编辑器照样读得进来，这里也一样，保存时补上。
+void TestWctWithoutTerminators(const UiCatalog& catalog) {
+    const WtgWctCodec codec;
+    const auto custom = MakeWtg(); // 两个触发器都是自定义代码
+    const auto make = [](bool header, bool first, bool second, std::string_view text) {
+        BinaryWriter writer;
+        const auto sized = [&](std::string_view value, bool terminated) {
+            if (terminated) { writer.SizedText(value); return; }
+            writer.I32(static_cast<std::int32_t>(value.size())); writer.Ascii(value);
+        };
+        writer.I32(1); writer.CString("note"); sized("// header", header); writer.I32(2);
+        sized(text, first); sized("// two", second);
+        return writer.Take();
+    };
+    const auto noted = [](const auto& parsed) { return std::ranges::count(parsed.diagnostics, std::string("wct.terminator-missing"), &War3Map::Diagnostic::code) == 1; };
+    const auto whole = make(true, true, true, "// one");
+    for (const auto& [header, first, second] : {std::array{false, true, true}, std::array{true, false, true}, std::array{true, true, false}, std::array{false, false, false}}) {
+        const auto parsed = codec.Parse(custom, make(header, first, second, "// one"), catalog);
+        Expect(parsed.Succeeded() && noted(parsed), "a WCT text without its terminator opens");
+        Expect(parsed.value->wct.customCode.text == "// header" && parsed.value->triggers[0].customText.text == "// one"
+            && parsed.value->triggers[1].customText.text == "// two", "nothing of the text is lost");
+        const auto written = codec.Serialize(*parsed.value, catalog);
+        Expect(written.Succeeded() && written.value->wtg == custom && written.value->wct == whole, "the terminators are written again");
+    }
+    Expect(!noted(codec.Parse(custom, whole, catalog)), "a complete file says nothing");
+    for (const bool terminated : {false, true}) {
+        const auto parsed = codec.Parse(custom, make(true, terminated, true, std::string_view("// o\0ne", 7)), catalog);
+        Expect(!parsed.Succeeded() && parsed.diagnostics.back().message.find("第 1 个触发器") != std::string::npos,
+            "text hidden behind an embedded NUL is never dropped");
+    }
+}
+
 // 有的工具只写了个数，没写后面的空记录；世界编辑器照样打得开。丢了自定义代码的、断在一条记录中间的不能当没事。
 void TestShortWct(const UiCatalog& catalog) {
     const WtgWctCodec codec;
@@ -500,9 +532,9 @@ void TestShortWct(const UiCatalog& catalog) {
     Expect(refused(plain, make(0x7fffffff, {}), "unreasonable"), "a senseless count");
     auto cut = make(2, {"one", "two"});
     cut.pop_back();
-    Expect(refused(plain, cut, "trigger slot 1"), "cut inside a text");
+    Expect(refused(plain, cut, "第 2 个触发器的代码"), "cut inside a text");
     cut.resize(cut.size() - 5);
-    Expect(refused(plain, cut, "trigger slot 1 size"), "cut inside a size");
+    Expect(refused(plain, cut, "第 2 个触发器的代码的长度"), "cut inside a size");
 }
 
 void TestTriggerCodec(const UiCatalog& catalog) {
@@ -2045,6 +2077,7 @@ int wmain(int argc, wchar_t** argv) {
         TestNaturalLanguagePresentation(*loaded.value);
         TestTriggerCodec(*loaded.value);
         TestShortWct(*loaded.value);
+        TestWctWithoutTerminators(*loaded.value);
         TestAmbiguousGb18030(*loaded.value);
         TestWtgSource(*loaded.value, MakeWtg(), MakeWct());
         TestLibraryNodesEditable(*loaded.value);

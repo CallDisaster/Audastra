@@ -313,24 +313,27 @@ private:
     ByteVector data_;
 };
 
-RawText ReadSizedText(Reader& reader, std::string_view field, bool& emptyTerminated) {
-    emptyTerminated = false;
-    const std::int32_t signedSize = reader.ReadI32(std::string(field) + " size");
+// 一段的写法：没有正文时可以只写一个结束符；有的工具不写结束符，原版编辑器照样读得进来。
+struct SizedTextShape {
+    bool emptyTerminated = false, unterminated = false;
+};
+RawText ReadSizedText(Reader& reader, const std::string& field, SizedTextShape& shape) {
+    shape = {};
+    const std::int32_t signedSize = reader.ReadI32(field + "的长度");
     if (signedSize < 0) {
-        throw FormatError(std::string(field) + " has a negative size");
+        throw FormatError("war3map.wct 里" + field + "的长度是负数，读不出来。");
     }
     if (signedSize == 0) {
         return {};
     }
     const auto bytes = reader.ReadExact(static_cast<std::size_t>(signedSize), field);
-    if (bytes.back() != std::byte{0}) {
-        throw FormatError(std::string(field) + " is not NUL terminated");
+    shape.unterminated = bytes.back() != std::byte{0};
+    const auto text = shape.unterminated ? bytes : bytes.first(bytes.size() - 1);
+    if (std::find(text.begin(), text.end(), std::byte{0}) != text.end()) {
+        throw FormatError("war3map.wct 里" + field + "中间夹着空字节，后面的内容编辑器显示不出来，不能当没有。");
     }
-    if (std::find(bytes.begin(), bytes.end() - 1, std::byte{0}) != bytes.end() - 1) {
-        throw FormatError(std::string(field) + " contains an embedded NUL");
-    }
-    emptyTerminated = signedSize == 1;
-    return MakeRawText(bytes.first(bytes.size() - 1));
+    shape.emptyTerminated = text.empty();
+    return MakeRawText(text);
 }
 
 void WriteSizedText(Writer& writer, const RawText& value, bool preserveEmptyTerminator) {
@@ -364,6 +367,7 @@ struct ParsedWct {
     std::size_t written = 0;
     bool globalEmptyTerminated = false;
     std::vector<std::size_t> emptyTerminatedSlots;
+    std::vector<std::string> unterminated; // 结尾少了结束符的几段
 };
 
 // mostTriggers：配套的 WTG 最多装得下多少个触发器，写着的个数不可能比它多。
@@ -377,7 +381,10 @@ ParsedWct ParseWct(std::span<const std::byte> data, std::size_t mostTriggers) {
     }
     if (result.header.version == kWctVersion) {
         result.header.customComment = reader.ReadCString("custom comment");
-        result.header.customCode = ReadSizedText(reader, "custom code", result.globalEmptyTerminated);
+        SizedTextShape shape;
+        result.header.customCode = ReadSizedText(reader, "地图脚本代码", shape);
+        result.globalEmptyTerminated = shape.emptyTerminated;
+        if (shape.unterminated) result.unterminated.push_back("地图脚本代码");
     }
     const std::size_t count = reader.ReadCount("trigger slot count", 0);
     if (count > mostTriggers && count > reader.Remaining() / 4) {
@@ -386,11 +393,13 @@ ParsedWct ParseWct(std::span<const std::byte> data, std::size_t mostTriggers) {
     // 有的工具只写了个数，没写后面的空记录；世界编辑器照样打得开。断在一条记录中间的不算。
     result.slots.reserve(count);
     for (std::size_t index = 0; index < count && reader.Remaining(); ++index) {
-        bool emptyTerminated = false;
-        result.slots.push_back(ReadSizedText(reader, "trigger slot " + std::to_string(index), emptyTerminated));
-        if (emptyTerminated) {
+        SizedTextShape shape;
+        const auto field = "第 " + std::to_string(index + 1) + " 个触发器的代码";
+        result.slots.push_back(ReadSizedText(reader, field, shape));
+        if (shape.emptyTerminated) {
             result.emptyTerminatedSlots.push_back(index);
         }
+        if (shape.unterminated) result.unterminated.push_back(field);
     }
     result.written = result.slots.size();
     result.slots.resize(count);
@@ -798,6 +807,11 @@ Result<TriggerDocument> WtgWctCodec::Parse(
             result.diagnostics.push_back(MakeDiagnostic(DiagnosticSeverity::Info, "wct.slots-missing",
                 "war3map.wct 没写完，少了后面 " + std::to_string(document.triggers.size() - written)
                     + " 个触发器的记录。它们都不是自定义代码，按空的读，没有丢东西。"));
+        if (!parsedWct.unterminated.empty())
+            result.diagnostics.push_back(MakeDiagnostic(DiagnosticSeverity::Info, "wct.terminator-missing",
+                "war3map.wct 里有 " + std::to_string(parsedWct.unterminated.size()) + " 段代码少了结尾的结束符（"
+                    + parsedWct.unterminated.front() + (parsedWct.unterminated.size() > 1 ? "等" : "")
+                    + "）。内容照样读进来了，没有丢东西；保存触发器时会补上。"));
         ResolveAmbiguousGb18030(document);
         auto sourceSeal = std::make_shared<TriggerDocument::SourceSeal>();
         const auto wtgHash = Sha256(wtg);

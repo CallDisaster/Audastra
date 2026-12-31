@@ -92,8 +92,8 @@ public:
     std::span<const std::byte> ReadExact(std::size_t size, std::string_view field) {
         if (size > Remaining()) {
             throw FormatError(source_ + "@" + std::to_string(offset_) + ": " +
-                std::string(field) + " requires " + std::to_string(size) +
-                " bytes; only " + std::to_string(Remaining()) + " remain");
+                std::string(field) + " 要 " + std::to_string(size) +
+                " 个字节，后面只剩 " + std::to_string(Remaining()) + " 个：文件断在这里，或者前面的内容不对。");
         }
         const auto result = data_.subspan(offset_, size);
         offset_ += size;
@@ -144,8 +144,8 @@ public:
 
     void ExpectEof() const {
         if (Remaining() != 0) {
-            throw FormatError(source_ + "@" + std::to_string(offset_) + ": " +
-                std::to_string(Remaining()) + " trailing bytes remain");
+            throw FormatError(source_ + "@" + std::to_string(offset_) + ": 读完以后还多出 " +
+                std::to_string(Remaining()) + " 个字节。");
         }
     }
 
