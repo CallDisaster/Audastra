@@ -4,6 +4,7 @@
 #include "SaveProgressStage.h"
 #include "War3MapCore/Services/TerrainShadowBake.h"
 #include "War3MapCore/Services/TerrainPathingSave.h"
+#include "War3MapCore/Services/TerrainMinimapMarkers.h"
 #include "War3MapCore/Services/TerrainMinimapMarkersSave.h"
 #include "MapEditSaveValidation.h"
 
@@ -878,7 +879,15 @@ static Result<MapEditSaveReceipt> SaveMapEditCandidateImpl(const MapEditSaveRequ
         if (markerRequest) {
             auto state = MinimapMarkerEdits::Read(source);
             if (!state.Succeeded() || !state.value) return Forward(std::move(state.diagnostics));
-            auto staged = state.value->Apply(request.minimapMarkerRevision, request.minimapMarkerEdits);
+            std::shared_ptr<const TerrainMinimapMarkers> automatic;
+            if (std::any_of(request.minimapMarkerEdits.begin(), request.minimapMarkerEdits.end(),
+                    [](const auto& edit) { return edit.operation == MinimapMarkerOperation::Reset; })) {
+                auto made = TerrainMinimapMarkers::Capture(source, request.gameRoot);
+                if (!made.Succeeded() || !made.value) return Forward(std::move(made.diagnostics));
+                automatic = std::move(*made.value);
+            }
+            auto staged = state.value->Apply(request.minimapMarkerRevision, request.minimapMarkerEdits,
+                automatic ? std::span<const std::byte>(automatic->Bytes()) : std::span<const std::byte>{});
             if (!staged.Succeeded() || !staged.value) return Forward(std::move(staged.diagnostics));
             replacements.push_back({kMinimapMarkerProvenance, std::move(*staged.value)});
         } else if (customRequest) {

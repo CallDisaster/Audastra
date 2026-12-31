@@ -236,6 +236,19 @@ void TestCoefficientBoundsAndSaturation() {
         "大系数 IDCT 必须在取整前饱和到白色");
 }
 
+// 纯色块的每个点都是 DC/8 + 128；正好落在 x.5 时往上进，和游戏、原版编辑器一样。
+void TestFlatBlocksRoundUp() {
+    for (int value = 0; value < 255; ++value) {
+        War3Map::TestFixtures::JpegCoefficientSpec spec;
+        spec.dcDifference = (value - 128) * 8 + 4;
+        for (auto left = std::abs(spec.dcDifference); left != 0; left >>= 1) ++spec.dcCategory;
+        const auto decoded = DecodeBlp(WrapBlp(War3Map::TestFixtures::MakeCoefficientJpeg(spec), 8, 8, 0));
+        Require(decoded.Succeeded(), "纯色块必须可读");
+        for (std::size_t pixel = 0; pixel < 64; ++pixel)
+            Require(std::to_integer<int>(decoded.value->rgba[pixel * 4]) == value + 1, "x.5 往上进");
+    }
+}
+
 void TestJpegDimensionsAndWorkingBudget() {
     using namespace War3Map::Image::detail;
     const auto fixture = War3Map::TestFixtures::MakeTinyGrayJpeg(8, 8);
@@ -321,6 +334,7 @@ int main() {
         TestRejectsUnsupported();
         TestStrictEntropyBoundaries();
         TestCoefficientBoundsAndSaturation();
+        TestFlatBlocksRoundUp();
         TestJpegDimensionsAndWorkingBudget();
         TestPaletteLowBitAlpha();
     } catch (const std::exception& error) {

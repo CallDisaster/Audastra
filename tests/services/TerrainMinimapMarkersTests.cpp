@@ -354,7 +354,7 @@ void RealMetadataAndAbilityInheritance() {
     fixture.units.units.push_back(Unit("It01", 15, 0, 0, 9)); fixture.UpdateUnits();
     Require(fixture.Capture(output)->MarkerCount() == 4, "单位DOO中的标准物品不冒充建筑");
     fixture.units.units.back().rawcode = "Who?"; fixture.UpdateUnits();
-    Rejected(TerrainMinimapMarkers::Capture(*fixture.source, fixture.game, output), "TERRAIN_MMP_OBJECT_UNKNOWN");
+    Require(fixture.Capture(output)->MarkerCount() == 4, "没有定义的摆放没有图标，别的照样有");
 }
 void MissingSourcesBudgetsAndGameWinner() {
     Fixture fixture;
@@ -420,7 +420,10 @@ void AutomaticUnsupportedKeepsOriginalMarkersAndSavesOtherEdits() {
     const auto projection = Take(state.Project(original));
     fixture.members.push_back({"war3map.mmp", original});
     fixture.members.push_back({kMinimapMarkerProvenance, projection.provenance});
-    fixture.units.units.push_back(Unit("Who?", 15, 0, 0, 9)); fixture.UpdateUnits();
+    // 大小写不同的种族文本还不解释。
+    fixture.Member("Units/UnitData.slk") = Slk({"unitID", "race"}, {{"S001", "creeps"}, {"M001", "human"},
+        {"P001", "other"}, {"N001", "Naga"}, {"R001", "unrecognized"}});
+    fixture.Open();
     MapSaveTask task; fixture.Freeze(task);
     const auto native = UnitOverride(NativeValueType::Int32, std::int32_t{0});
     task.replacements.push_back({"war3map.w3u", native}); fixture.PrepareOrdinary(task);
@@ -478,7 +481,9 @@ void AuthorMarkersKeepIdentityThroughRegenerationAndLegacySave() {
     const auto legacy = Take(Take(MinimapMarkerEdits::Read(*fixture.source)).View());
     Require(legacy.legacy && legacy.origins.front() == MinimapMarkerOrigin::Legacy, "unknown legacy row remains inspectable");
     MapSaveTask old;
-    fixture.Freeze(old, "legacy-preserved.w3x"); fixture.PrepareOrdinary(old); MapSaveService::Run(old);
+    fixture.Freeze(old, "legacy-preserved.w3x"); fixture.PrepareOrdinary(old);
+    auto movedUnits = fixture.units; movedUnits.units[2].position[0] += 512;
+    old.replacements.push_back({"war3mapUnits.doo", Take(movedUnits.Serialize())}); MapSaveService::Run(old);
     if (!old.succeeded) Check({old.diagnostics});
     Code(old.diagnostics, "TERRAIN_MMP_PRESERVED_LEGACY");
     Require(Take(Take(MapArchiveSession::Open(old.target)).ReadMember("war3map.mmp")) == legacyBytes,
@@ -647,6 +652,7 @@ void BeforePublishCannotChangeMarkersOrConsumedDependencies() {
     }
 }
 #include "TerrainMinimapMarkerObjectCases.h"
+#include "TerrainMinimapMarkerUpdateCases.h"
 
 // 小地图预览的建筑点（比普通单位大）与 MMP 同一套解释：有效 isbldg 决定建筑，开始位置不是建筑；
 // 解释不了的摆放只影响它自己，按普通单位处理并带回警告，不让整张小地图失败。
@@ -675,7 +681,7 @@ int main() {
         AuthorMarkersKeepIdentityThroughRegenerationAndLegacySave();
         PlanAdmissionUsesCanonicalTerrainAndKeepsRevisionGate(); PlanBudgetPreservesOriginalOutputWithoutPartialInstall();
         AdapterConflictsAndFrozenSourceRemainHardFailures(); BeforePublishCannotChangeMarkersOrConsumedDependencies();
-        MinimapMarkerObjectCoverageCases(); BuildingClassificationSharesMarkerSemantics();
+        MinimapMarkerObjectCoverageCases(); BuildingClassificationSharesMarkerSemantics(); MinimapMarkerUpdateCases();
         std::cout << "Terrain MMP actual capture tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -7,8 +7,8 @@
 #include "War3MapCore/Services/TerrainPathingSave.h"
 #include "War3MapCore/MapData/NativeMinimapMarkers.h"
 #include "War3MapCore/MapData/MapMinimapMarkers.h"
-#include "War3MapCore/Services/MinimapMarkerEdits.h"
 #include "War3MapCore/Services/TerrainMinimapMarkers.h"
+#include "War3MapCore/Services/TerrainMinimapMarkersSave.h"
 #include "War3MapCore/Resources/ImportTable.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/ProjectSaveControl.h"
@@ -346,13 +346,13 @@ Result<MinimapPreview> GenerateCurrentMinimapPreview(const CurrentMinimapPreview
                 DrawMinimapIcon(output.image, *art, icon.positionRaw[0], icon.positionRaw[1], kMinimapIconSize, icon.colorBgra);
             };
             if (input.icons) {
-                const auto pending = std::find_if(input.replacements.begin(), input.replacements.end(), [](const auto& member) {
-                    auto key = Resources::CanonicalImportPath(member.name);
-                    return key.Succeeded() && key.value && *key.value == "AUDASTRA\\MINIMAP-MARKERS.BIN";
-                });
-                if (pending != input.replacements.end()) {
-                    const auto edits = Take(MinimapMarkerEdits::Read(source, pending->data));
-                    for (const auto &icon : Take(edits.View()).records)
+                // 和保存时同一套规划：画的就是现在保存会写进地图的图标。算不出来就画原来的，别的照常显示。
+                const auto planned = PlanMinimapMarkers(source, input.gameRoot, replacements, input.removals);
+                if (!planned.Succeeded())
+                    for (const auto& note : planned.diagnostics)
+                        warnings.push_back({DiagnosticSeverity::Warning, note.subsystem, note.code, note.message});
+                if (planned.Succeeded() && planned.value && planned.value->owner) {
+                    for (const auto& icon : Take(MapData::ParseMapMinimapMarkers(planned.value->owner->Bytes())).records)
                         drawMarker(icon);
                 } else {
                     const std::array<std::string, 1> names{"war3map.mmp"};

@@ -89,10 +89,11 @@ void EditorProjectTests::NativePathingRemoveWaterProjectRoundtripAndSave() {
         for (const auto& member : members) if (member.name != "war3map.w3e" && member.name != "war3map.wpm"
             && member.name != "war3map.mmp")
             QCOMPARE(actual.value->ReadMember(member.name).value, std::optional(member.data));
-        QVERIFY(job->minimapMarkers && job->minimapMarkers->MarkerCount() == 0);
+        // 原来是空文件，头一次保存补上；以后只刷地面，图标不变，不再重写。
+        QVERIFY(phase ? !job->minimapMarkers : job->minimapMarkers && job->minimapMarkers->MarkerCount() == 0);
         QCOMPARE(actual.value->ReadMember("war3map.mmp").value,
             std::optional(std::vector<std::byte>(8, std::byte{0})));
-        QVERIFY(job->minimapMarkers->VerifyReadback(*actual.value).Succeeded());
+        QVERIFY(!job->minimapMarkers || job->minimapMarkers->VerifyReadback(*actual.value).Succeeded());
         QVERIFY(final.CommitMapSave(*job)); QVERIFY(!final.HasUnsavedMapChanges());
         QCOMPARE(final.mapEdits_->SessionIdentity(), session); QCOMPARE(finalUndo.count(), 1);
         QCOMPARE(finalUndo.index(), dry ? 1 : 0);

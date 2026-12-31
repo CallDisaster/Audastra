@@ -3,9 +3,12 @@
 #include "War3MapCore/Hash.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <new>
+#include <optional>
 #include <ranges>
 
 namespace War3Map::Services {
@@ -98,6 +101,44 @@ Rows Join(const Rows& prefix, const Rows& author) {
     rows.insert(rows.end(), author.begin(), author.end());
     return rows;
 }
+// 颜色每个通道差 1 以内算同一个：0.8.4 和更早的版本解码玩家颜色贴图时会差 1。
+bool SameLook(const MapData::MinimapMarkerRecord& left, const MapData::MinimapMarkerRecord& right) {
+    if (left.typeRaw != right.typeRaw) return false;
+    for (std::size_t channel = 0; channel < left.colorBgra.size(); ++channel)
+        if (std::abs(int(left.colorBgra[channel]) - int(right.colorBgra[channel])) > 1) return false;
+    return true;
+}
+// 从 rows 里拿掉 wanted 说的那些，每条最多拿一次，先找正好的位置再往外找 reach 格。
+// 返回值和 wanted 一一对应：真正拿掉的那条；没找到的原样留着。
+Rows TakeOut(Rows& rows, const Rows& wanted, int reach) {
+    if (wanted.empty()) return {};
+    std::multimap<std::array<std::int32_t, 2>, std::size_t> places;
+    for (std::size_t i = 0; i < rows.size(); ++i) places.emplace(rows[i].positionRaw, i);
+    std::vector<bool> taken(rows.size());
+    const auto find = [&](const MapData::MinimapMarkerRecord& row) -> std::optional<std::size_t> {
+        for (int distance = 0; distance <= reach; ++distance)
+            for (int dy = -distance; dy <= distance; ++dy)
+                for (int dx = -distance; dx <= distance; ++dx) {
+                    if (std::max(std::abs(dx), std::abs(dy)) != distance) continue;
+                    const auto [first, last] = places.equal_range({row.positionRaw[0] + dx, row.positionRaw[1] + dy});
+                    for (auto at = first; at != last; ++at)
+                        if (!taken[at->second] && SameLook(rows[at->second], row)) return at->second;
+                }
+        return std::nullopt;
+    };
+    Rows result;
+    result.reserve(wanted.size());
+    for (const auto& row : wanted) {
+        const auto index = find(row);
+        if (index) taken[*index] = true;
+        result.push_back(index ? rows[*index] : row);
+    }
+    Rows left;
+    left.reserve(rows.size());
+    for (std::size_t i = 0; i < rows.size(); ++i) if (!taken[i]) left.push_back(rows[i]);
+    rows = std::move(left);
+    return result;
+}
 bool ValidPosition(const MapData::MinimapMarkerRecord& value) {
     return std::ranges::all_of(value.positionRaw, [](auto coordinate) { return coordinate >= 0 && coordinate <= 255; });
 }
@@ -117,6 +158,8 @@ Result<MinimapMarkerEdits> MinimapMarkerEdits::Read(const MapArchiveSession& arc
         // nonempty member must still pass the native codec before any edit.
         auto original = native.present && !native.bytes.empty() ? ParseMmp(native.bytes) : Rows{};
         MinimapMarkerEdits output;
+        output.member_ = native.present && !native.bytes.empty(); // 空文件和没有一样，保存时补上
+        output.original_ = original;
         output.archiveIdentity_ = archive.SourceSha256();
         output.sourceIdentity_ = Take(Sha256(native.bytes));
         Document state{original.empty(), output.sourceIdentity_, std::move(original), {}, {}};
@@ -130,7 +173,8 @@ Result<MinimapMarkerEdits> MinimapMarkerEdits::Read(const MapArchiveSession& arc
         }
         if (!pending.empty()) {
             auto staged = Decode(pending, true);
-            if (staged.identity != state.identity || staged.managed != state.managed)
+            // 作者点过“恢复自动图标”以后，暂存的一份会比地图里的多一个“自动”。
+            if (staged.identity != state.identity || (state.managed && !staged.managed))
                 Fail("MINIMAP_MARKER_STALE", "图标编辑来源已变化，请重新读取。");
             state = std::move(staged);
             output.pending_ = true;
@@ -157,8 +201,44 @@ Result<MinimapMarkerView> MinimapMarkerEdits::View() const {
     });
 }
 
+bool MinimapMarkerEdits::Adopt(std::span<const std::byte> generated) {
+    if (managed_) return true;
+    auto parsed = MapData::ParseMapMinimapMarkers(generated, {kMmpBytes, kMaximumRows});
+    if (!parsed.Succeeded() || !parsed.value) return false;
+    auto rows = std::move(parsed.value->records);
+    const auto same = [](const auto& left, const auto& right) {
+        return left.positionRaw == right.positionRaw && SameLook(left, right);
+    };
+    if (!stored_ && !std::ranges::equal(rows, original_, same)) return false;
+    // 以前存过归属、旧图标又一个不剩：看不出原来是不是自动的，就当作者不要自动图标。
+    if (stored_ && visibleGenerated_.empty()) return false;
+    // 列着的旧图标都是自动的，少掉的就是作者挪走、删掉的。
+    const auto total = rows.size();
+    (void)TakeOut(rows, visibleGenerated_, 0);
+    if (total - rows.size() != visibleGenerated_.size()) return false;
+    suppressed_ = std::move(rows);
+    managed_ = true;
+    return true;
+}
+
+void MinimapMarkerEdits::Reframe(const MapData::NativeMinimapMarkerFrame& from,
+    const MapData::NativeMinimapMarkerFrame& to) {
+    if (from == to) return;
+    for (auto* rows : {&visibleGenerated_, &author_, &suppressed_})
+        for (auto& row : *rows) row.positionRaw = MapData::MoveNativeMinimapMarker(from, to, row.positionRaw);
+    double scale = 1;
+    for (std::size_t axis = 0; axis < 2; ++axis) {
+        const auto pixelsPerWorld = [axis](const MapData::NativeMinimapMarkerFrame& frame) {
+            return (frame.pixelRectangle[axis + 2] - frame.pixelRectangle[axis])
+                / (double(frame.worldRectangle[axis + 2]) - frame.worldRectangle[axis]);
+        };
+        scale = std::max(scale, pixelsPerWorld(to) / pixelsPerWorld(from));
+    }
+    reach_ = std::isfinite(scale) ? static_cast<int>(std::clamp(std::ceil(scale / 2), 1.0, 16.0)) : 1;
+}
+
 Result<std::vector<std::byte>> MinimapMarkerEdits::Apply(std::string_view revision,
-    std::span<const MinimapMarkerEdit> edits) const {
+    std::span<const MinimapMarkerEdit> edits, std::span<const std::byte> generated) const {
     return Checked<Bytes>([&] {
         if (Take(View()).revision != revision)
             Fail("MINIMAP_MARKER_STALE", "图标行已变化，请重新读取。");
@@ -179,7 +259,7 @@ Result<std::vector<std::byte>> MinimapMarkerEdits::Apply(std::string_view revisi
                     auto position = result.visible.begin() + edit.row;
                     auto moved = *position;
                     if (move && moved.positionRaw == edit.value.positionRaw) continue;
-                    if (managed_) result.suppressed.push_back(moved);
+                    if (result.managed) result.suppressed.push_back(moved);
                     result.visible.erase(position);
                     if (move) {
                         moved.positionRaw = edit.value.positionRaw;
@@ -190,6 +270,12 @@ Result<std::vector<std::byte>> MinimapMarkerEdits::Apply(std::string_view revisi
                     if (move) position->positionRaw = edit.value.positionRaw;
                     else result.author.erase(position);
                 }
+            } else if (edit.operation == MinimapMarkerOperation::Reset) {
+                if (generated.empty()) Fail("MINIMAP_MARKER_VALUE", "没有按单位算出来的图标，恢复不了。");
+                result.managed = true;
+                result.visible = ParseMmp(generated);
+                result.author.clear();
+                result.suppressed.clear();
             } else {
                 Fail("MINIMAP_MARKER_VALUE", "未知图标操作。");
             }
@@ -202,20 +288,12 @@ Result<std::vector<std::byte>> MinimapMarkerEdits::Apply(std::string_view revisi
 
 Result<MinimapMarkerProjection> MinimapMarkerEdits::Project(std::span<const std::byte> generated) const {
     return Checked<MinimapMarkerProjection>([&] {
-        auto prefix = managed_ && !generated.empty() ? ParseMmp(generated) : visibleGenerated_;
-        if (managed_ && !generated.empty()) {
-            std::map<MapData::MinimapMarkerRecord, std::size_t> counts;
-            for (const auto& row : suppressed_) ++counts[row];
-            std::erase_if(prefix, [&](const auto& row) {
-                const auto found = counts.find(row);
-                if (found == counts.end() || found->second == 0) return false;
-                --found->second;
-                return true;
-            });
-        }
+        const bool automatic = managed_ && !generated.empty();
+        auto prefix = automatic ? ParseMmp(generated) : visibleGenerated_;
+        auto hidden = automatic ? TakeOut(prefix, suppressed_, reach_) : suppressed_;
         const auto rows = Join(prefix, author_);
         auto markers = Mmp(rows);
-        auto sidecar = Encode({managed_, Take(Sha256(markers)), std::move(prefix), author_, suppressed_}, false);
+        auto sidecar = Encode({managed_, Take(Sha256(markers)), std::move(prefix), author_, std::move(hidden)}, false);
         return MinimapMarkerProjection{std::move(markers), std::move(sidecar), rows.size()};
     });
 }

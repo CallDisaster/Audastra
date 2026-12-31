@@ -3642,12 +3642,13 @@ private:
                         {"legacy_preserved", view.value->legacy}, {"marker_revision", QString::fromStdString(view.value->revision)}};
                 });
             auto editMarkers = IdentityProperties();
-            editMarkers.insert("operation", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"add", "move", "remove"}}});
+            editMarkers.insert("operation", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"add", "move", "remove", "reset"}},
+                {"description", "reset 丢掉手动图标，全部改回按单位自动生成；不用填行号和坐标。"}});
             editMarkers.insert("marker_revision", QJsonObject{{"type", "string"}, {"minLength", 64}, {"maxLength", 64}});
             for (auto key : {"row", "type", "x", "y"}) editMarkers.insert(key, QJsonObject{{"type", "integer"}, {"minimum", 0}});
             editMarkers.insert("bgra", QJsonObject{{"type", "array"}, {"minItems", 4}, {"maxItems", 4},
                 {"items", QJsonObject{{"type", "integer"}, {"minimum", 0}, {"maximum", 255}}}});
-            AddTool("editor_edit_minimap_marker", "按查询所得图标修订增删移一个图标，使用编辑器的资源撤销栈。",
+            AddTool("editor_edit_minimap_marker", "按查询所得图标修订增删移一个图标，或者全部恢复成自动图标，使用编辑器的资源撤销栈。",
                 Mcp::ToolPermission::Edit, Schema(editMarkers, {"project_identity", "expected_revision", "marker_revision", "operation"}),
                 [this](const QJsonObject& arguments) {
                     return Write(arguments, false, [&]() -> QJsonObject {
@@ -3658,6 +3659,7 @@ private:
                         if (operation == "add") edit.operation = MinimapMarkerOperation::Add;
                         else if (operation == "move" && row >= 0) edit.operation = MinimapMarkerOperation::Move;
                         else if (operation == "remove" && row >= 0) edit.operation = MinimapMarkerOperation::Remove;
+                        else if (operation == "reset") edit.operation = MinimapMarkerOperation::Reset;
                         else return Mcp::Failure("MINIMAP_MARKER_VALUE", "操作不明或缺少有效行号。");
                         edit.row = row < 0 ? 0 : static_cast<std::size_t>(row);
                         edit.value.typeRaw = arguments.value("type").toInt(-1);

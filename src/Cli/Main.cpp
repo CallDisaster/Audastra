@@ -201,7 +201,7 @@ void PrintUsage() {
         << "war3-map-cli campaign-list <source.w3n>\n"
         << "war3-map-cli campaign-remove <source.w3n> <source-sha256> <candidate.w3n> <map|button> <id>...\n"
         << "war3-map-cli minimap-marker-list <source.w3x>\n"
-        << "war3-map-cli minimap-marker-edit <source.w3x> <source-sha256> <marker-revision> <ydwe-root> <war3-root> <candidate.w3x> <add type x y bgra-hex | move row x y | remove row>\n"
+        << "war3-map-cli minimap-marker-edit <source.w3x> <source-sha256> <marker-revision> <ydwe-root> <war3-root> <candidate.w3x> <add type x y bgra-hex | move row x y | remove row | reset>\n"
         << "war3-map-cli mpq-extract <archive> <internal\\path> <out-file>\n"
         << "war3-map-cli blp-decode <in.blp> <out.ppm>\n"
         << "war3-map-cli mdx-inspect <in.mdx>\n"
@@ -281,12 +281,16 @@ int RunMinimapMarkers(int argc, wchar_t** argv) {
         }
         return 0;
     }
-    if (argc < 10) return 2;
+    if (argc < 9) return 2;
     const std::wstring_view action = argv[8];
     MinimapMarkerEdit edit{};
-    const auto first = ParseUnsignedArgument(argv[9]);
+    const bool reset = action == L"reset" && argc == 9;
+    if (!reset && argc < 10) return 2;
+    const auto first = reset ? std::optional<std::uint64_t>{0} : ParseUnsignedArgument(argv[9]);
     if (!first || *first > 65535) return 2;
-    if (action == L"remove" && argc == 10) {
+    if (reset) {
+        edit.operation = MinimapMarkerOperation::Reset;
+    } else if (action == L"remove" && argc == 10) {
         edit.operation = MinimapMarkerOperation::Remove;
         edit.row = static_cast<std::size_t>(*first);
     } else if ((action == L"add" && argc == 13) || (action == L"move" && argc == 12)) {

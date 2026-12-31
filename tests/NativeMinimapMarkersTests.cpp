@@ -42,6 +42,26 @@ void CoordinatesAndWire() {
     Require(bytes.size() == 88 && bytes[4] == std::byte{5}, "MMP v0头和五条16字节记录");
     Require(decoded.records[2].colorBgra == std::array<std::uint8_t, 4>{1, 2, 3, 255}, "BGRA逐字往返");
 }
+// 换了范围以后，换算出来的位置和重新计算的最多差一格；放大（裁剪）时按放大的倍数算。
+void MovingToAnotherFrameKeepsThePlaceInTheWorld() {
+    const NativeMinimapMarkerFrame small{{-4096, -4096, 4096, 4096}, {0, 0, 256, 256}};
+    const NativeMinimapMarkerFrame wide{{-4096, -4096, 12288, 4096}, {0, 64, 256, 192}};
+    const NativeMinimapMarkerFrame part{{0, 0, 2048, 2048}, {0, 0, 256, 256}};
+    std::vector<NativeMinimapMarkerCandidate> units;
+    for (int x = -4090; x < 4096; x += 411) for (int y = -4090; y < 4096; y += 377)
+        units.push_back({0, {static_cast<float>(x), static_cast<float>(y)}, {255, 255, 255, 255}});
+    const auto before = Take(BuildNativeMinimapMarkers(small, units)).records;
+    const auto check = [&](const NativeMinimapMarkerFrame& to, int most) {
+        const auto after = Take(BuildNativeMinimapMarkers(to, units)).records;
+        for (std::size_t i = 0; i < units.size(); ++i) {
+            const auto moved = MoveNativeMinimapMarker(small, to, before[i].positionRaw);
+            for (std::size_t axis = 0; axis < 2; ++axis)
+                Require(std::abs(moved[axis] - after[i].positionRaw[axis]) <= most, "换算和重新计算差得太多");
+            Require(MoveNativeMinimapMarker(small, small, before[i].positionRaw) == before[i].positionRaw, "范围没变就不动");
+        }
+    };
+    check(wide, 1); check(part, 2);
+}
 void InvalidInputAndBudgets() {
     NativeMinimapMarkerFrame frame{{0, 0, 128, 128}};
     std::vector<NativeMinimapMarkerCandidate> candidates{{0, {64, 64}, {255, 255, 255, 255}}};
@@ -109,6 +129,7 @@ void PlayableRectangleAndAspect() {
 int main() {
     try {
         CoordinatesAndWire(); InvalidInputAndBudgets(); ActualTeamColorAverage(); PlayableRectangleAndAspect();
+        MovingToAnotherFrameKeepsThePlaceInTheWorld();
         std::cout << "Native MMP computation tests passed\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

@@ -132,6 +132,7 @@ private:
     // 但允许源图已有非空 BLP，输出会精确替换该成员；不改变 WPM/SHD/MMP 资格。
     [[nodiscard]] Status AdmitGeneratedMinimap(const MapDataEditSession& edits, std::vector<std::byte> generatedBytes);
     [[nodiscard]] Status AdmitGeneratedMarkers(const MapDataEditSession& edits, std::vector<std::byte> generatedBytes);
+    void KeepMarkers(); // 图标已经核对过、这次不写：不再提醒“没有重建”
     [[nodiscard]] Status AdmitGeneratedShadow(const MapDataEditSession& edits, std::span<const std::byte> generatedBytes);
     [[nodiscard]] static Result<TerrainSavePlan> Complete(TerrainSavePlan plan,
         const MapDataEditSession& edits, const TerrainSavePlanLimits& limits, std::size_t sourceBytes,

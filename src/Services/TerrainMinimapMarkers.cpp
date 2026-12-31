@@ -272,13 +272,16 @@ public:
             }, options));
         }
     }
+    // 单位表和物品表里都找不到的摆放：随机单位的占位，或者物编已经删掉的残留。
+    bool Undefined(std::string_view rawcode) {
+        LoadItems();
+        return !data_.rows.contains(rawcode) && !items_->rows.contains(rawcode)
+            && !Record(units_.get(), ObjectType::Unit, rawcode) && !Record(nativeItems_.get(), ObjectType::Item, rawcode);
+    }
     // 摆放的是不是建筑（有效isbldg）；开始位置和单位表里存的物品返回空。MMP图标与小地图点大小共用这一解释。
     std::optional<bool> Building(const UnitPlacement& placement) {
         if (placement.rawcode == "sloc") return std::nullopt;
-        if (!items_) {
-            items_ = ReadTable(context_, "Units/ItemData.slk");
-            nativeItems_ = Native(context_, "war3map.w3t", ObjectType::Item);
-        }
+        LoadItems();
         const auto* item = Record(nativeItems_.get(), ObjectType::Item, placement.rawcode);
         const bool isUnit = data_.rows.contains(placement.rawcode) || Record(units_.get(), ObjectType::Unit, placement.rawcode);
         const bool isItem = items_->rows.contains(placement.rawcode) || item;
@@ -291,9 +294,10 @@ public:
         if (!isUnit) {
             Fail("TERRAIN_MMP_OBJECT_UNKNOWN", "MMP对象既无标准单位/物品定义也无已支持的原生单位父项：" + placement.rawcode);
         }
-        return Integer(Effective(placement.rawcode, "isbldg", "UnitBalance", balance_), placement.rawcode) != 0;
+        return Integer(Effective(placement.rawcode, "isbldg", "UnitBalance", balance_)) != 0;
     }
     std::optional<std::int32_t> Type(const UnitPlacement& placement) {
+        if (Undefined(placement.rawcode)) return std::nullopt; // 没有定义就没有图标，别的照样画
         const auto building = Building(placement);
         if (!building || !*building) return std::nullopt;
         if (GoldMine(placement.rawcode)) return 0;
@@ -307,7 +311,7 @@ public:
             return std::nullopt;
         }
         if (placement.owner != 15) return std::nullopt;
-        return Integer(Effective(placement.rawcode, "nbmmIcon", "UnitUI", ui_), placement.rawcode) ? std::optional<std::int32_t>{1} : std::nullopt;
+        return Integer(Effective(placement.rawcode, "nbmmIcon", "UnitUI", ui_)) ? std::optional<std::int32_t>{1} : std::nullopt;
     }
 private:
     Context& context_;
@@ -316,11 +320,15 @@ private:
     std::unique_ptr<NativeObjectDocument> units_, nativeAbilities_, nativeItems_;
     std::optional<ObjectFieldSchema> schema_;
 
-    static std::int32_t Integer(std::string_view text, std::string_view object) {
+    void LoadItems() {
+        if (items_) return;
+        items_ = ReadTable(context_, "Units/ItemData.slk");
+        nativeItems_ = Native(context_, "war3map.w3t", ObjectType::Item);
+    }
+    // 和原版的整数读法一样：开头的数字算数，没有数字就是 0。游戏自带的表里，法阵、金矿的 nbmmIcon 写的是“-”。
+    static std::int32_t Integer(std::string_view text) {
         std::int32_t value = 0;
-        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-        if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
-            Fail("TERRAIN_MMP_OBJECT_VALUE", "MMP字段不是完整Int32：" + std::string(object));
+        std::from_chars(text.data(), text.data() + text.size(), value);
         return value;
     }
     const ObjectRecord* Record(const NativeObjectDocument* document, ObjectType type, std::string_view id) const {
@@ -424,10 +432,11 @@ private:
             if (token.size() != 4) Fail("TERRAIN_MMP_ABILITY_LIST", "MMP能力列表需要完整四字节ID，不猜测截断或别名。");
             if (token == "Agld" || token == "Abgm" || token == "Aegm") return true;
             auto base = token;
-            if (const auto* object = Record(nativeAbilities_.get(), ObjectType::Ability, token); object && object->parentRawcode) {
+            for (unsigned depth = 0; !abilityData_.rows.contains(base); ++depth) {
+                const auto* object = Record(nativeAbilities_.get(), ObjectType::Ability, base);
+                if (!object || !object->parentRawcode) break;
+                if (depth == 16) Fail("TERRAIN_MMP_INHERITANCE", "技能的来源绕成了圈：" + std::string(token));
                 base = *object->parentRawcode;
-                if (Record(nativeAbilities_.get(), ObjectType::Ability, base))
-                    Fail("TERRAIN_MMP_INHERITANCE", "MMP暂不解释多层自定义能力继承。");
             }
             const auto* code = abilityData_.Field(base, "code");
             if (!code || code->size() != 4)
@@ -519,6 +528,25 @@ const std::vector<std::string>& SemanticFiles() {
     return files;
 }
 
+// 小地图画的是世界里的哪一块、落在图上哪里：只看地形的大小和地图信息里的边距。
+NativeMinimapMarkerFrame ReadFrame(Context& context) {
+    const auto& terrainFile = context.Required("war3map.w3e", false);
+    context.ParseReserve(terrainFile.bytes.size());
+    TerrainReadLimits terrainLimits;
+    terrainLimits.maxBytes = context.limits.maximumFileBytes;
+    terrainLimits.maxDecodedBytes = std::min(terrainLimits.maxDecodedBytes,
+        context.limits.maximumWorkingBytes - context.workingBytes);
+    const auto terrain = Take(ParseMapTerrain(terrainFile.bytes, terrainLimits));
+    const auto grid = terrain.Snapshot();
+    if (!grid || grid->header.version != 11) Fail("TERRAIN_MMP_TERRAIN_LAYOUT", "正式MMP需要经典v11 W3E。");
+    context.tileset = grid->header.mainTileset;
+    const auto& settingsFile = context.Required("war3map.w3i", false);
+    context.ParseReserve(settingsFile.bytes.size());
+    const auto settings = Take(MapSettings::Parse(settingsFile.bytes));
+    const auto playable = Take(NativeMinimapPlayableRectangle(*grid, settings, CameraMargins(context, settings)));
+    return Take(NativeMinimapFrame(*grid, playable));
+}
+
 struct Captured {
     Bytes bytes;
     std::vector<TerrainMinimapMarkerDependency> dependencies;
@@ -531,18 +559,7 @@ Captured CaptureMarkers(const MapArchiveSession& source, const std::filesystem::
     Context context(source, gameRoot, limits, replacements, removals);
     const std::vector<std::string> initial{"war3map.w3e", "war3map.w3i", "war3mapUnits.doo"};
     context.Phase(initial);
-    const auto& terrainFile = context.Required(initial[0], false);
-    context.ParseReserve(terrainFile.bytes.size());
-    TerrainReadLimits terrainLimits;
-    terrainLimits.maxBytes = limits.maximumFileBytes;
-    terrainLimits.maxDecodedBytes = std::min(terrainLimits.maxDecodedBytes, limits.maximumWorkingBytes - context.workingBytes);
-    const auto terrain = Take(ParseMapTerrain(terrainFile.bytes, terrainLimits));
-    const auto grid = terrain.Snapshot();
-    if (!grid || grid->header.version != 11) Fail("TERRAIN_MMP_TERRAIN_LAYOUT", "正式MMP需要经典v11 W3E。");
-    context.tileset = grid->header.mainTileset;
-    const auto& settingsFile = context.Required(initial[1], false);
-    context.ParseReserve(settingsFile.bytes.size());
-    const auto settings = Take(MapSettings::Parse(settingsFile.bytes));
+    const auto frame = ReadFrame(context);
     const auto& unitFile = context.Read(initial[2], false);
     UnitPlacements placements;
     if (unitFile.present) {
@@ -554,8 +571,6 @@ Captured CaptureMarkers(const MapArchiveSession& source, const std::filesystem::
         if (!IsClassicPlacementVersion(placements.version, placements.subversion))
             Fail("TERRAIN_MMP_UNITS_LAYOUT", "正式MMP只消费完整经典无皮肤单位表。");
     }
-    const auto playable = Take(NativeMinimapPlayableRectangle(*grid, settings, CameraMargins(context, settings)));
-    const auto frame = Take(NativeMinimapFrame(*grid, playable));
     std::vector<NativeMinimapMarkerCandidate> candidates;
     Charge(context.workingBytes, placements.units.size(), limits.maximumWorkingBytes, sizeof(NativeMinimapMarkerCandidate));
     candidates.reserve(placements.units.size());
@@ -628,6 +643,22 @@ Result<std::shared_ptr<const TerrainMinimapMarkers>> TerrainMinimapMarkers::Capt
     catch (const std::length_error&) { Result<Output> result; result.diagnostics = AllocationFailure().diagnostics; return result; }
 }
 
+Result<NativeMinimapMarkerFrame> TerrainMinimapMarkers::Frame(const MapArchiveSession& source,
+    const std::filesystem::path& gameRoot, std::span<const MemberReplacement> replacements,
+    std::span<const std::string> removals, const TerrainMinimapMarkerLimits& limits) {
+    try {
+        Validate(limits);
+        Context context(source, gameRoot, limits, replacements, removals);
+        const std::vector<std::string> names{"war3map.w3e", "war3map.w3i"};
+        context.Phase(names);
+        const auto frame = ReadFrame(context);
+        Check(context.guard.Verify());
+        return Result<NativeMinimapMarkerFrame>::Success(frame);
+    } catch (const Failure& failure) { return {{}, failure.diagnostics}; }
+    catch (const std::bad_alloc&) { return {{}, AllocationFailure().diagnostics}; }
+    catch (const std::length_error&) { return {{}, AllocationFailure().diagnostics}; }
+}
+
 Result<std::vector<bool>> ClassifyMinimapBuildings(const MapArchiveSession& source, const std::filesystem::path& gameRoot,
     std::uint8_t tileset, std::span<const MapData::UnitPlacement> units, std::span<const MemberReplacement> replacements,
     std::span<const std::string> removals, const TerrainMinimapMarkerLimits& limits) {
@@ -684,6 +715,21 @@ Result<std::shared_ptr<const TerrainMinimapMarkers>> TerrainMinimapMarkers::Comp
         owner->bytes_ = std::move(result.markers);
         owner->provenance_ = std::move(result.provenance);
         owner->markerCount_ = result.count;
+        return Result<Output>::Success(std::move(owner));
+    } catch (const Failure& failure) { return {{}, failure.diagnostics}; }
+    catch (const std::bad_alloc&) { return {{}, AllocationFailure().diagnostics}; }
+}
+
+Result<std::shared_ptr<const TerrainMinimapMarkers>> TerrainMinimapMarkers::Keep(
+    const MapArchiveSession& source, const MinimapMarkerEdits& edits) {
+    using Output = std::shared_ptr<const TerrainMinimapMarkers>;
+    try {
+        auto rows = Take(edits.Project({}));
+        auto owner = std::shared_ptr<TerrainMinimapMarkers>(new TerrainMinimapMarkers);
+        owner->sourceSha256_ = source.SourceSha256();
+        owner->verifyGeneration_ = false;
+        owner->bytes_ = std::move(rows.markers);
+        owner->markerCount_ = rows.count;
         return Result<Output>::Success(std::move(owner));
     } catch (const Failure& failure) { return {{}, failure.diagnostics}; }
     catch (const std::bad_alloc&) { return {{}, AllocationFailure().diagnostics}; }

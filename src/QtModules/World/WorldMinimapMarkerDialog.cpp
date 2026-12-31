@@ -87,9 +87,11 @@ public:
         const auto row = static_cast<std::size_t>(index.row());
         const auto& style = Style(styles_, view_->records[row].typeRaw);
         if (role == Qt::DecorationRole) return style.icon;
-        if (role == Qt::DisplayRole) return Tr("%1 · %2").arg(style.title, view_->origins[row] == MinimapMarkerOrigin::Generated
-            ? Tr("自动") : view_->origins[row] == MinimapMarkerOrigin::Author ? Tr("手动") : Tr("旧图标"));
-        return {};
+        if (role != Qt::DisplayRole) return {};
+        // 地图里没记来历的，保存时才算得出是不是自动的，这里只写是什么。
+        const auto origin = view_->origins[row];
+        return origin == MinimapMarkerOrigin::Legacy ? style.title
+            : Tr("%1 · %2").arg(style.title, origin == MinimapMarkerOrigin::Generated ? Tr("自动") : Tr("手动"));
     }
 private:
     const MarkerStyles& styles_;
@@ -287,9 +289,13 @@ void OpenMinimapMarkerDialog(QtProject::EditorProject& project, QWidget* parent)
     auto* footer = new QHBoxLayout;
     outer->addLayout(footer);
     auto* message = new QLabel(&dialog);
+    message->setObjectName(QStringLiteral("minimapMarkerMessage"));
     message->setWordWrap(true);
     message->hide();
     footer->addWidget(message, 1);
+    auto* reset = new QPushButton(Tr("恢复自动图标"), &dialog);
+    reset->setObjectName(QStringLiteral("minimapMarkerReset"));
+    footer->addWidget(reset);
     auto* remove = new QPushButton(Tr("删除所选"), &dialog);
     remove->setObjectName(QStringLiteral("minimapMarkerRemove"));
     footer->addWidget(remove);
@@ -320,7 +326,7 @@ void OpenMinimapMarkerDialog(QtProject::EditorProject& project, QWidget* parent)
     };
     const auto report = [&](const auto& diagnostics) {
         project.AddDiagnostics(diagnostics);
-        message->setText(Tr("无法编辑图标。"));
+        message->setText(diagnostics.empty() ? Tr("无法编辑图标。") : QString::fromStdString(diagnostics.front().message));
         message->show();
     };
     const auto refresh = [&] {
@@ -333,6 +339,7 @@ void OpenMinimapMarkerDialog(QtProject::EditorProject& project, QWidget* parent)
             message->hide();
         }
         add->setEnabled(model->View().has_value() && canvas->HasBackground());
+        reset->setEnabled(model->View().has_value());
         updateSelection();
     };
     const auto apply = [&](std::span<const MinimapMarkerEdit> edits) {
@@ -385,6 +392,12 @@ void OpenMinimapMarkerDialog(QtProject::EditorProject& project, QWidget* parent)
         for (auto it = rows.rbegin(); it != rows.rend(); ++it)
             edits.push_back({MinimapMarkerOperation::Remove, static_cast<std::size_t>(*it), {}});
         (void)apply(edits);
+    });
+    QObject::connect(reset, &QPushButton::clicked, &dialog, [&] {
+        const MinimapMarkerEdit edit{MinimapMarkerOperation::Reset, 0, {}};
+        QApplication::setOverrideCursor(Qt::WaitCursor); // 要读单位和技能表，一般不到一秒
+        (void)apply(std::span(&edit, 1));
+        QApplication::restoreOverrideCursor();
     });
     QObject::connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
 

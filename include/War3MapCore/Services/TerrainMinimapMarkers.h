@@ -40,6 +40,13 @@ public:
     [[nodiscard]] static Result<std::shared_ptr<const TerrainMinimapMarkers>> Compose(
         const MapArchiveSession& source, MinimapMarkerEdits edits,
         const std::shared_ptr<const TerrainMinimapMarkers>& generated);
+    // 不归我们生成、只是跟着地面换了位置的图标：只写这些行，不往地图里加归属记录。
+    [[nodiscard]] static Result<std::shared_ptr<const TerrainMinimapMarkers>> Keep(
+        const MapArchiveSession& source, const MinimapMarkerEdits& edits);
+    // 小地图画的是世界里的哪一块、落在图上哪里。地图尺寸或可玩范围一变，它才变。
+    [[nodiscard]] static Result<MapData::NativeMinimapMarkerFrame> Frame(const MapArchiveSession& source,
+        const std::filesystem::path& gameRoot, std::span<const MemberReplacement> replacements = {},
+        std::span<const std::string> removals = {}, const TerrainMinimapMarkerLimits& limits = {});
     [[nodiscard]] const std::vector<std::byte>& Bytes() const noexcept { return bytes_; }
     [[nodiscard]] std::span<const TerrainMinimapMarkerDependency> Dependencies() const noexcept { return inputs_; }
     [[nodiscard]] std::size_t MarkerCount() const noexcept { return markerCount_; }
@@ -47,6 +54,8 @@ public:
     // 保存编排实现；仅将本owner实际生成的正文送入同修订地形计划，不接caller字节。
     [[nodiscard]] Status AdmitToPlan(MapData::TerrainSavePlan& plan,
         const MapData::MapDataEditSession& edits) const;
+    // 这次不写图标时用：该说的已经在图标自己的说明里，地形计划不再提醒“没有重建”。
+    static void KeepInPlan(MapData::TerrainSavePlan& plan);
     // 先确认实际源，再从同一最终视图重建；安装的MMP必须逐字等于owner输出。
     [[nodiscard]] Status VerifyFrozenOutput(const MapArchiveSession& source,
         std::span<const MemberReplacement> replacements, std::span<const std::string> removals = {}) const;

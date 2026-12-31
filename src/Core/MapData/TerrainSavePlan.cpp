@@ -703,6 +703,12 @@ Status TerrainSavePlan::AdmitGeneratedMarkers(const MapDataEditSession& edits, s
     catch (const std::length_error&) { return Reject("TERRAIN_MMP_ALLOCATION", "图标输出容量异常，未返回完整保存计划。"); }
 }
 
+void TerrainSavePlan::KeepMarkers() {
+    members_[3].reasonCode = "TERRAIN_SAVE_KEEP_MARKERS";
+    members_[3].reason = "图标核对过，这次不写，原样保留。";
+    std::erase_if(diagnostics_, [](const auto& diagnostic) { return diagnostic.code == "TERRAIN_SAVE_MARKERS_NOT_REBUILT"; });
+}
+
 Status TerrainSavePlan::AdmitGeneratedShadow(const MapDataEditSession& edits, std::span<const std::byte> generatedBytes) {
     try {
         if (edits.SessionIdentity() != sessionIdentity_ || edits.Revision() != revision_

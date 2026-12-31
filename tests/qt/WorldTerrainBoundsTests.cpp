@@ -146,7 +146,15 @@ void WorldTerrainBoundsTests::AppliesOneTransactionAndUndo() {
     QCOMPARE(F::Take(project.MapEdits()->Snapshot().Doodads()->Serialize()), beforeDoodads);
     const auto afterTerrain = Terrain(project), afterSettings = Settings(project);
     QVERIFY(afterTerrain != beforeTerrain); QVERIFY(afterSettings != beforeSettings);
+    // 图标坐标按存好的那张图算，和没保存的新范围对不上：先不让改，撤销回去就可以。
+    if (archive) {
+        const auto refused = project.QueryMinimapMarkers();
+        QVERIFY(!refused.Succeeded());
+        QCOMPARE(refused.diagnostics.front().code, std::string("MINIMAP_MARKER_UNSAVED_GROUND"));
+        QVERIFY(!project.EditMinimapMarkers({}, {}).Succeeded());
+    }
     project.mapDataUndoStack_->undo(); QCOMPARE(Terrain(project), beforeTerrain); QCOMPARE(Settings(project), beforeSettings);
+    if (archive) QVERIFY(project.QueryMinimapMarkers().Succeeded());
     project.mapDataUndoStack_->redo(); QCOMPARE(Terrain(project), afterTerrain); QCOMPARE(Settings(project), afterSettings);
     c.read->click(); QTRY_VERIFY_WITH_TIMEOUT(!c.Busy(), 15000); QVERIFY2(c.Ready(), qPrintable(c.status->text()));
     QCOMPARE(c.west->value(), 2); QCOMPARE(c.north->value(), 29);

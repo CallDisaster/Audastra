@@ -18,6 +18,7 @@ struct NativeMinimapMarkerFrame {
     std::array<float, 4> worldRectangle{};
     // 西、南、东、北边界，均为0..256；Y在写出时按原版翻转。
     std::array<std::int32_t, 4> pixelRectangle{0, 0, 256, 256};
+    [[nodiscard]] bool operator==(const NativeMinimapMarkerFrame&) const = default;
 };
 
 // BLP与MMP同用5E7140的可玩区：CameraMargins按左、右、下、上排列，单位为地块。
@@ -34,6 +35,11 @@ struct NativeMinimapMarkerFrame {
 [[nodiscard]] Result<MinimapMarkersSnapshot> BuildNativeMinimapMarkers(
     const NativeMinimapMarkerFrame& frame, std::span<const NativeMinimapMarkerCandidate> candidates,
     const MinimapMarkerLimits& limits = {});
+
+// 地图尺寸或可玩范围变了，图标在世界里的地方不变，算出它在新小地图上的位置。
+// 图标坐标是截断得来的，按那一格的中间换算，结果和重新计算最多差一两格。
+[[nodiscard]] std::array<std::int32_t, 2> MoveNativeMinimapMarker(const NativeMinimapMarkerFrame& from,
+    const NativeMinimapMarkerFrame& to, const std::array<std::int32_t, 2>& position) noexcept;
 
 // 原版开始位置用实际TeamColor贴图的整图RGB整数均色，忽略源alpha，输出alpha固定FF。
 // 输入是完整RGBA像素；不内置玩家颜色表，不把颜色采样冒充成来源认证。

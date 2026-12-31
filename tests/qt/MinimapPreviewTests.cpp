@@ -102,7 +102,71 @@ private slots:
     void OwnedImportUsesFrozenPayloadAndRejectsDiskSource();
     void AuthoredMarkersUseOneUndoStepAndRejectStaleRows();
     void MarkerDialogPlacesDragsAndRemovesBatch();
+    void MarkerDialogBringsAutomaticIconsBack_data();
+    void MarkerDialogBringsAutomaticIconsBack();
 };
+
+void MinimapPreviewTests::MarkerDialogBringsAutomaticIconsBack_data() {
+    QTest::addColumn<bool>("complete");
+    QTest::newRow("tables") << true;
+    QTest::newRow("missing-table") << false;
+}
+// 手动摆的图标一键换成按单位算出来的，撤销能回去；算不出来就说明白，现有的不动。
+void MinimapPreviewTests::MarkerDialogBringsAutomaticIconsBack() try {
+    QFETCH(bool, complete);
+    F::Fixture fixture;
+    auto members = fixture.members;
+    std::erase_if(members, [](const auto& member) {
+        return member.name == "war3map.mmp" || member.name == "war3mapMap.blp" || member.name == "war3mapUnits.doo";
+    });
+    MapData::UnitPlacements units;
+    MapData::UnitPlacement shop; shop.rawcode = "S001"; shop.owner = 15; shop.creationId = 1;
+    shop.position = {2048, 2048, 0}; shop.scale = {1, 1, 1};
+    units.units.push_back(shop);
+    const MapData::MinimapMarkerRecord handMade{0, {12, 130}, {9, 200, 30, 255}};
+    members.push_back({"war3mapUnits.doo", F::Take(units.Serialize())});
+    members.push_back({"war3map.mmp", F::Take(MapData::SerializeMapMinimapMarkers({0, {handMade}}))});
+    members.push_back({"war3mapMap.blp", ImageBytes()});
+    members.push_back({"Units/UnitData.slk", F::Slk({"unitID", "race"}, {{"S001", "creeps"}})});
+    members.push_back({"Units/UnitBalance.slk", F::Slk({"unitBalanceID", "isbldg"}, {{"S001", "1"}})});
+    if (complete) members.push_back({"Units/UnitUI.slk", F::Slk({"unitUIID", "nbmmIcon"}, {{"S001", "1"}})});
+    members.push_back({"Units/UnitAbilities.slk", F::Slk({"unitAbilID", "abilList"}, {{"S001", "_"}})});
+    members.push_back({"Units/AbilityData.slk", F::Slk({"alias", "code"}, {{"Ab01", "Adef"}})});
+    members.push_back({"Units/ItemData.slk", F::Slk({"itemID", "code"}, {{"It01", "It01"}})});
+    const auto path = F::Take(WriteVerifiedArchive(fixture.root / "marker-reset.w3x", members)).path;
+    QtProject::EditorProject project;
+    Install(project, path, members);
+    const int base = project.assetUndoStack_->index();
+    const auto before = F::Take(project.QueryMinimapMarkers());
+    QVERIFY(before.legacy && before.records == std::vector{handMade});
+    QWidget parent;
+    parent.show();
+    QTimer::singleShot(0, &parent, [&] {
+        auto* dialog = parent.findChild<QDialog*>(QStringLiteral("minimapMarkerDialog"));
+        QVERIFY(dialog);
+        const auto close = qScopeGuard([dialog] { dialog->reject(); });
+        auto* reset = dialog->findChild<QPushButton*>(QStringLiteral("minimapMarkerReset"));
+        auto* message = dialog->findChild<QLabel*>(QStringLiteral("minimapMarkerMessage"));
+        QVERIFY(reset && message && reset->isEnabled());
+        reset->click();
+        QCOMPARE(message->isHidden(), complete);
+        if (!complete) QVERIFY(message->text().contains(QStringLiteral("算不出自动图标")));
+    });
+    Modules::OpenMinimapMarkerDialog(project, &parent);
+    const auto after = F::Take(project.QueryMinimapMarkers());
+    if (!complete) {
+        QCOMPARE(project.assetUndoStack_->index(), base);
+        QVERIFY(after.records == before.records);
+        return;
+    }
+    QCOMPARE(project.assetUndoStack_->index(), base + 1);
+    QCOMPARE(after.records.size(), std::size_t{1});
+    QCOMPARE(after.records[0].typeRaw, 1);
+    QVERIFY(!after.legacy && after.origins[0] == Services::MinimapMarkerOrigin::Generated);
+    project.assetUndoStack_->undo();
+    const auto undone = F::Take(project.QueryMinimapMarkers());
+    QVERIFY(undone.legacy && undone.records == before.records);
+} catch (const std::exception& error) { QFAIL(error.what()); }
 
 void MinimapPreviewTests::MarkerDialogPlacesDragsAndRemovesBatch() try {
     F::Fixture fixture;

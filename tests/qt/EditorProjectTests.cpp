@@ -2918,7 +2918,8 @@ void EditorProjectTests::CheckNativeDoodadNormalSaveAndUndoRedo(const std::vecto
         for (const auto& member : members) if (member.name != "war3map.w3e" && member.name != "war3map.wpm"
             && member.name != "war3map.mmp")
             QCOMPARE(readback.value->ReadMember(member.name).value, std::optional(member.data));
-        QVERIFY(job->minimapMarkers && job->minimapMarkers->MarkerCount() == 0);
+        // 原来是空文件，头一次保存补上；以后只刷地面，图标不变，不再重写。
+        QVERIFY(phase ? !job->minimapMarkers : job->minimapMarkers && job->minimapMarkers->MarkerCount() == 0);
         QCOMPARE(readback.value->ReadMember("war3map.mmp").value,
             std::optional(std::vector<std::byte>(8, std::byte{0})));
         QVERIFY(project.CommitMapSave(*job));
@@ -4189,14 +4190,18 @@ void EditorProjectTests::AutomaticMinimapFinalSettingsDerivedWorkerAndCommit() {
         QVERIFY((job->minimapSave->ClassicManifest()->sourceRectangle == std::array<std::uint32_t, 4>{1, 2, 5, 7}));
         QCOMPARE(job->minimapSave->Manifest().encodedMipCount, 1u);
         QCOMPARE(job->minimapSave->DecodedMip0().width, 256u); QCOMPARE(job->minimapSave->DecodedMip0().height, 256u);
-        QVERIFY(job->minimapMarkers && job->minimapMarkers->MarkerCount() == 1);
         QVERIFY(!HasReadDiagnostic(*job, "TERRAIN_SAVE_MARKERS_NOT_REBUILT"));
-        const auto dependencies = job->minimapMarkers->Dependencies();
-        const auto settingsDependency = std::find_if(dependencies.begin(), dependencies.end(), [](const auto& dependency) {
-            return dependency.name == "WAR3MAP.W3I";
-        });
-        QVERIFY(settingsDependency != dependencies.end());
-        QCOMPARE(std::optional(settingsDependency->sha256), Sha256(*finalSettings.value).value);
+        // 原来是空文件，头一次保存补上；以后只刷地面，图标不变，不再重写。
+        QCOMPARE(job->minimapMarkers != nullptr, phase == 0);
+        if (job->minimapMarkers) {
+            QCOMPARE(job->minimapMarkers->MarkerCount(), std::size_t{1});
+            const auto dependencies = job->minimapMarkers->Dependencies();
+            const auto settingsDependency = std::find_if(dependencies.begin(), dependencies.end(), [](const auto& dependency) {
+                return dependency.name == "WAR3MAP.W3I";
+            });
+            QVERIFY(settingsDependency != dependencies.end());
+            QCOMPARE(std::optional(settingsDependency->sha256), Sha256(*finalSettings.value).value);
+        }
         // worker不能提前修改前台基线；最终三个文件由真实输出归档独立回读。
         QCOMPARE(project.mapEdits_->Revision(), beforeRevision);
         QCOMPARE(project.mapEdits_->TerrainSourceRevision(), beforeSourceRevision);
@@ -4208,7 +4213,7 @@ void EditorProjectTests::AutomaticMinimapFinalSettingsDerivedWorkerAndCommit() {
         const auto generated = job->minimapSave->MinimapReplacement().data;
         QCOMPARE(saved.value->ReadMember("war3mapMap.blp").value, std::optional(generated));
         QVERIFY(job->minimapSave->VerifyReadback(*job, *saved.value).Succeeded());
-        QVERIFY(job->minimapMarkers->VerifyReadback(*saved.value).Succeeded());
+        QVERIFY(!job->minimapMarkers || job->minimapMarkers->VerifyReadback(*saved.value).Succeeded());
         if (phase == 0) firstMinimap = generated;
         else if (phase == 2) QCOMPARE(std::optional(generated), firstMinimap);
         QVERIFY(project.CommitMapSave(*job));

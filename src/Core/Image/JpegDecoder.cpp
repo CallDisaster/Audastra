@@ -204,7 +204,8 @@ void Idct8x8(const int* coeff, std::uint8_t* out, int stride) {
                 sum += cv * tmp[v * 8 + x] * cosTable[v][y];
             }
             // 先在浮点域饱和，避免极端系数在 Windows 的 32 位 long 上越界。
-            const double val = std::clamp(sum * 0.5 + 128.0, 0.0, 255.0);
+            // 纯色块常常正好落在 x.5；浮点算出来差一点点，补上才和游戏、编辑器一样往上进。
+            const double val = std::clamp(sum * 0.5 + 128.0 + 1e-6, 0.0, 255.0);
             const int iv = static_cast<int>(std::lround(val));
             out[y * stride + x] = static_cast<std::uint8_t>(iv);
         }

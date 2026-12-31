@@ -111,6 +111,24 @@ Result<MinimapMarkersSnapshot> BuildNativeMinimapMarkers(const NativeMinimapMark
     }
 }
 
+std::array<std::int32_t, 2> MoveNativeMinimapMarker(const NativeMinimapMarkerFrame& from,
+    const NativeMinimapMarkerFrame& to, const std::array<std::int32_t, 2>& position) noexcept {
+    if (from == to) return position;
+    auto result = position;
+    for (std::size_t axis = 0; axis < 2; ++axis) {
+        const double oldLow = from.worldRectangle[axis], oldSize = double(from.worldRectangle[axis + 2]) - oldLow;
+        const double newLow = to.worldRectangle[axis], newSize = double(to.worldRectangle[axis + 2]) - newLow;
+        const auto &oldPixels = from.pixelRectangle, &newPixels = to.pixelRectangle;
+        // 竖直方向从下往上数。
+        const double inside = axis ? double(oldPixels[3]) - position[1] : double(position[0]) - oldPixels[0];
+        const double world = oldLow + (inside + (inside < 0 ? -0.5 : 0.5)) / (oldPixels[axis + 2] - oldPixels[axis]) * oldSize;
+        const double moved = std::trunc((world - newLow) / newSize * (newPixels[axis + 2] - newPixels[axis]));
+        const double pixel = axis ? newPixels[3] - moved : newPixels[0] + moved;
+        if (std::isfinite(pixel)) result[axis] = static_cast<std::int32_t>(std::clamp(pixel, -1e9, 1e9));
+    }
+    return result;
+}
+
 Result<std::array<std::uint8_t, 4>> AverageNativeMinimapTeamColor(std::span<const std::byte> rgba,
     std::size_t maximumPixels) {
     using Color = std::array<std::uint8_t, 4>;
