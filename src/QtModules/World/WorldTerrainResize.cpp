@@ -4,6 +4,7 @@
 #include "Commands/MapDataCommands.h"
 #include "TerrainResizeEditPreparation.h"
 
+#include <QCheckBox>
 #include <QElapsedTimer>
 #include <QGridLayout>
 #include <QLabel>
@@ -22,7 +23,6 @@ namespace War3Map::Modules {
 namespace {
 constexpr std::size_t kSourceBytes = 64u * 1024u * 1024u;
 using Request = QtProject::TerrainWaterEditRequest;
-using Rectangle = MapData::TerrainCanvasRectangle;
 
 Services::MapDataQueryBinding ResizeDocument(const Request& request) {
     return {"world-resize-" + std::to_string(request.sessionIdentity),
@@ -39,7 +39,7 @@ QWidget* WorldModule::BuildTerrainResizeControls(QWidget* parent) {
     auto* column = new QVBoxLayout(section);
     column->setContentsMargins(0, 12, 0, 0); column->setSpacing(8);
     column->addWidget(WorldUi::SectionLabel(tr("地图尺寸"), section));
-    auto* help = new QLabel(tr("四边相对当前地图西南角，单位为地格；扩西、扩南填负数。保留原可玩区和所有内容的世界位置。"), section);
+    auto* help = new QLabel(tr("四边相对当前地图西南角，单位为地格；扩西、扩南填负数。所有内容的世界位置不变。"), section);
     help->setWordWrap(true); column->addWidget(help);
     auto* grid = new QGridLayout;
     const std::array names{"West", "South", "East", "North"};
@@ -56,6 +56,13 @@ QWidget* WorldModule::BuildTerrainResizeControls(QWidget* parent) {
         });
     }
     column->addLayout(grid);
+    // 原版编辑器扩大地图时可玩范围默认一起变大；不勾就留在原来的地方。
+    terrainResizeFollow_ = new QCheckBox(tr("可玩范围一起变"), section);
+    terrainResizeFollow_->setObjectName(QStringLiteral("worldTerrainResizeFollow"));
+    terrainResizeFollow_->setChecked(true); column->addWidget(terrainResizeFollow_);
+    connect(terrainResizeFollow_, &QCheckBox::toggled, this, [this] {
+        terrainResizeChecked_.reset(); UpdateTerrainResizeControls();
+    });
     terrainResizeRead_ = new QPushButton(tr("读取当前尺寸"), section);
     terrainResizeRead_->setObjectName(QStringLiteral("worldTerrainResizeRead"));
     terrainResizePreview_ = new QPushButton(tr("预览检查"), section);
@@ -82,6 +89,11 @@ void WorldModule::InvalidateTerrainResizeControls() {
     UpdateTerrainResizeControls();
 }
 
+MapData::TerrainResizeIntent WorldModule::TerrainResizeWish() const {
+    return {terrainResizeFollow_->isChecked() ? MapData::kTerrainResizeMovesPlayable : MapData::kTerrainResizeKeepsPlayable,
+        {terrainResizeFields_[0]->value(), terrainResizeFields_[1]->value(), terrainResizeFields_[2]->value(), terrainResizeFields_[3]->value()}};
+}
+
 void WorldModule::UpdateTerrainResizeControls() {
     if (!terrainResizeStatus_) return;
     const auto* edits = project_.MapEdits(); const auto terrain = edits ? edits->Terrain() : nullptr;
@@ -91,20 +103,20 @@ void WorldModule::UpdateTerrainResizeControls() {
     const bool busy = terrainResizeWorker_ || terrainBoundsWorker_;
     const bool current = available && terrainResizeReadRequest_
         && QtProject::TerrainWaterEditRequestCurrent(project_, *terrainResizeReadRequest_, true);
-    const Rectangle rectangle{terrainResizeFields_[0]->value(), terrainResizeFields_[1]->value(),
-        terrainResizeFields_[2]->value(), terrainResizeFields_[3]->value()};
-    const auto width = std::int64_t(rectangle.east) - rectangle.west, height = std::int64_t(rectangle.north) - rectangle.south;
+    const auto wish = TerrainResizeWish();
+    const auto width = std::int64_t(wish.canvas.east) - wish.canvas.west, height = std::int64_t(wish.canvas.north) - wish.canvas.south;
     const auto& rules = terrainResizeDimensions_;
     const bool valid = current && rules.sideStep && width >= rules.minimumSide && height >= rules.minimumSide
         && width <= rules.maximumSide && height <= rules.maximumSide && width > 0 && height > 0
         && width % rules.sideStep == 0 && height % rules.sideStep == 0 && width <= rules.maximumArea / height;
-    const bool checked = valid && terrainResizeChecked_ && *terrainResizeChecked_ == rectangle;
+    const bool checked = valid && terrainResizeChecked_ && *terrainResizeChecked_ == wish;
     for (auto* field : terrainResizeFields_) field->setEnabled(current && !busy);
+    terrainResizeFollow_->setEnabled(current && !busy);
     terrainResizeRead_->setEnabled(available && !busy);
     terrainResizePreview_->setEnabled(valid && !busy); terrainResizeApply_->setEnabled(checked && !busy);
     terrainResizeStatus_->setProperty("busy", busy); terrainResizeStatus_->setProperty("ready", current && !busy);
     if (current && !busy && !checked) terrainResizeStatus_->setText(valid
-        ? tr("待检查：%1 × %2 地格。原可玩区和内容须完整保留。").arg(width).arg(height)
+        ? tr("待检查：%1 × %2 地格。").arg(width).arg(height)
         : tr("实际规则：每轴 %1–%2 地格，%3 格步长，面积不超过 %4。")
             .arg(rules.minimumSide).arg(rules.maximumSide).arg(rules.sideStep).arg(rules.maximumArea));
     if (!available && !busy) terrainResizeStatus_->setText(tr("请打开地形、通行图和来源完整的地图；保存期间不能调整尺寸。"));
@@ -118,8 +130,7 @@ void WorldModule::StartTerrainResizeTask(TerrainResizeAction action) {
         : action == TerrainResizeAction::Preview ? terrainResizePreview_ : terrainResizeApply_;
     if (!button->isEnabled()) return;
     std::optional<MapData::TerrainResizeIntent> intent;
-    if (action != TerrainResizeAction::Read) intent = MapData::TerrainResizeIntent{1,
-        {terrainResizeFields_[0]->value(), terrainResizeFields_[1]->value(), terrainResizeFields_[2]->value(), terrainResizeFields_[3]->value()}};
+    if (action != TerrainResizeAction::Read) intent = TerrainResizeWish();
     QElapsedTimer freezeTimer; freezeTimer.start();
     const MapData::TerrainResizeLimits limits;
     auto request = QtProject::CaptureTerrainWaterEditRequest(project_, true, kSourceBytes, false);
@@ -180,11 +191,14 @@ void WorldModule::StartTerrainResizeTask(TerrainResizeAction action) {
         if (!capture.prepared || !intent) {
             terrainResizeStatus_->setProperty("outcome", "failed"); terrainResizeStatus_->setText(tr("尺寸候选不完整，地图未修改。")); return;
         }
+        const auto& playable = capture.prepared->Plan().AfterPlayable();
+        const auto playableWidth = playable.east - playable.west, playableHeight = playable.north - playable.south;
         if (action == TerrainResizeAction::Preview) {
-            terrainResizeChecked_ = intent->canvas; UpdateTerrainResizeControls();
+            terrainResizeChecked_ = *intent; UpdateTerrainResizeControls();
             terrainResizeStatus_->setProperty("outcome", "previewed");
             terrainResizeStatus_->setText(capture.prepared->Plan().HasChanges()
-                ? tr("检查通过：原可玩区和内容位置保持，可应用后撤销。") : tr("检查通过：当前尺寸相同，无需修改。")); return;
+                ? tr("检查通过：可玩范围 %1 × %2 地格，内容位置不变。").arg(playableWidth).arg(playableHeight)
+                : tr("检查通过：当前尺寸相同，无需修改。")); return;
         }
         const auto before = project_.mapEdits_->Revision();
         std::unique_ptr<QtProject::MapDataEditCommand> undo;
@@ -205,7 +219,9 @@ void WorldModule::StartTerrainResizeTask(TerrainResizeAction action) {
         }
         (void)project_.ObserveMapDataEdit("调整地图尺寸"); project_.mapDataUndoStack_->push(undo.release());
         terrainResizeStatus_->setProperty("outcome", "applied");
-        terrainResizeStatus_->setText(tr("地图尺寸已应用，原可玩区和内容位置保持，可撤销。保存时重建派生文件。"));
+        terrainResizeStatus_->setText(tr("地图尺寸已应用：%1 × %2 地格，可玩范围 %3 × %4，可撤销。")
+            .arg(intent->canvas.east - intent->canvas.west).arg(intent->canvas.north - intent->canvas.south)
+            .arg(playableWidth).arg(playableHeight));
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->start(QThread::LowPriority);

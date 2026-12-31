@@ -164,10 +164,15 @@ std::optional<Services::MapEditTerrainStroke> ParseTerrainStroke(const QJsonObje
         return result;
     }
     if (kind.toString() == "canvas_resize") {
-        if (!OnlyFields(object, {"kind", "west", "south", "east", "north"}, error)) return std::nullopt;
+        if (!OnlyFields(object, {"kind", "west", "south", "east", "north", "keep_playable_area"}, error)) return std::nullopt;
         const auto west = Integer(object, "west", error), south = Integer(object, "south", error),
             east = Integer(object, "east", error), north = Integer(object, "north", error);
         if (!west || !south || !east || !north) return std::nullopt;
+        const auto keeps = object.value("keep_playable_area");
+        if (!keeps.isUndefined() && !keeps.isBool()) {
+            error = Failure("MCP_MAP_EDIT_RESIZE_INVALID", "keep_playable_area 必须是布尔值。");
+            return std::nullopt;
+        }
         const auto inDomain = [](std::int64_t value) {
             return value >= std::numeric_limits<std::int32_t>::min() && value <= std::numeric_limits<std::int32_t>::max();
         };
@@ -177,8 +182,8 @@ std::optional<Services::MapEditTerrainStroke> ParseTerrainStroke(const QJsonObje
             return std::nullopt;
         }
         Services::MapEditTerrainStroke result;
-        result.resize = MapData::TerrainResizeIntent{1, {static_cast<std::int32_t>(*west), static_cast<std::int32_t>(*south),
-            static_cast<std::int32_t>(*east), static_cast<std::int32_t>(*north)}};
+        result.resize = MapData::TerrainResizeIntent{keeps.toBool(false) ? MapData::kTerrainResizeKeepsPlayable : MapData::kTerrainResizeMovesPlayable,
+            {static_cast<std::int32_t>(*west), static_cast<std::int32_t>(*south), static_cast<std::int32_t>(*east), static_cast<std::int32_t>(*north)}};
         return result;
     }
     if (kind.toString() == "playable_bounds") {
@@ -727,9 +732,10 @@ QJsonObject TerrainStrokeSchema() {
     const QJsonObject cell{{"type", "integer"}, {"minimum", 0}, {"maximum", 2048}};
     const QJsonObject signedCell{{"type", "integer"}, {"minimum", -2147483648.0}, {"maximum", 2147483647.0}};
     auto resize = BasicSchema({{"kind", QJsonObject{{"type", "string"}, {"const", "canvas_resize"}}},
-        {"west", signedCell}, {"south", signedCell}, {"east", signedCell}, {"north", signedCell}},
+        {"west", signedCell}, {"south", signedCell}, {"east", signedCell}, {"north", signedCell},
+        {"keep_playable_area", QJsonObject{{"type", "boolean"}}}},
         {"kind", "west", "south", "east", "north"});
-    resize["description"] = "改变地图外矩形；四边相对本笔之前地图西南角，单位地格，东/北不包含。保留原可玩区和所有世界位置；裁及内容、来源不全或规则不支持时整笔拒绝，不接受移动/删除对象或客户端规则。";
+    resize["description"] = "改变地图外矩形；四边相对本笔之前地图西南角，单位地格，东/北不包含。可玩范围和镜头范围默认跟着外边一起变，keep_playable_area=true时留在原处；所有世界位置不变；裁及内容、来源不全或规则不支持时整笔拒绝，不接受移动/删除对象或客户端规则。";
     const auto bounds = BasicSchema({{"kind", QJsonObject{{"type", "string"}, {"const", "playable_bounds"}}},
         {"west", cell}, {"south", cell}, {"east", cell}, {"north", cell}}, {"kind", "west", "south", "east", "north"});
     const QJsonObject pointSchema = BasicSchema({{"x", FloatSchema()}, {"y", FloatSchema()}},
@@ -955,7 +961,8 @@ void RegisterMapEditSaveTool(McpServer& server) {
         "straight_ramp可连接相邻完整一级直坡；与corner_ramp只接受单个规范world落点，不自动吸附，水位限制固定启用；"
         "坡道均须明确set_ramp布尔值，几何和实际规则仍由共用规划器核验。"
         "boundary通过显式value布尔值绘制或清除地形边界；playable_bounds通过整数半开地格矩形设置可玩范围。"
-        "canvas_resize用相对本笔前地图西南角的有符号整数半开地格矩形扩裁外边，固定保留原可玩区和对象世界位置；"
+        "canvas_resize用相对本笔前地图西南角的有符号整数半开地格矩形扩裁外边，对象世界位置不变；"
+        "可玩范围默认跟着外边一起变，keep_playable_area=true时留在原处；"
         "texture_slot_replace/texture_slot_append操作贴图表，槽号从0起，地面最多16槽、悬崖最多15槽；"
         "逐条核对旧rawcode或当前表长；任何命令失败时整批不保存。"
         "裁及内容或来源不完整整笔拒绝，不提供移动或删除选项。"

@@ -7,15 +7,20 @@
 namespace War3Map::MapData {
 
 // 相对本笔before西南角的地格半开矩形；扩西/南为负，原canvas为[0,0,W,H]。
-// 只扩裁外矩形，原可玩世界范围与重叠内容的世界坐标保持不变。
+// 只扩裁外矩形，重叠内容的世界坐标保持不变。
 struct TerrainCanvasRectangle {
     std::int32_t west = 0, south = 0, east = 0, north = 0;
     bool operator==(const TerrainCanvasRectangle&) const = default;
 };
 
+// 外矩形变了，可玩范围怎么办。工程文件里记的就是这两个数。
+inline constexpr std::uint8_t kTerrainResizeKeepsPlayable = 1; // 可玩范围和镜头范围留在原来的世界位置
+inline constexpr std::uint8_t kTerrainResizeMovesPlayable = 2; // 四边的边距不变，两个范围跟着外边走（原版编辑器默认这样）
+
 struct TerrainResizeIntent {
-    std::uint8_t algorithm = 1;
+    std::uint8_t algorithm = kTerrainResizeKeepsPlayable;
     TerrainCanvasRectangle canvas;
+    [[nodiscard]] bool PlayableFollows() const noexcept { return algorithm == kTerrainResizeMovesPlayable; }
     bool operator==(const TerrainResizeIntent&) const = default;
 };
 

@@ -3,6 +3,7 @@
 #include "EditorProject.h"
 #include "Commands/MapDataCommands.h"
 #include "War3MapCore/MapData/TerrainWorkBudget.h"
+#include "War3MapCore/Render/EditorOverlay.h"
 #include "War3MapCore/Services/TerrainBoundsEditService.h"
 #include "War3MapCore/Services/TerrainPathingSave.h"
 #include "War3MapCore/VerifiedFile.h"
@@ -199,13 +200,26 @@ QWidget* WorldModule::BuildTerrainBoundsControls(QWidget* parent) {
     column->addLayout(grid);
     terrainBoundsRead_ = new QPushButton(tr("读取当前范围"), terrainBoundsSection_);
     terrainBoundsRead_->setObjectName(QStringLiteral("worldTerrainBoundsRead"));
+    // 与原版“重设到默认镜头范围”相同：只填数，应用仍由作者点。
+    terrainBoundsDefault_ = new QPushButton(tr("默认范围"), terrainBoundsSection_);
+    terrainBoundsDefault_->setObjectName(QStringLiteral("worldTerrainBoundsDefault"));
     terrainBoundsApply_ = new QPushButton(tr("应用范围"), terrainBoundsSection_);
     terrainBoundsApply_->setObjectName(QStringLiteral("worldTerrainBoundsApply"));
-    column->addWidget(terrainBoundsRead_); column->addWidget(terrainBoundsApply_);
+    column->addWidget(terrainBoundsRead_); column->addWidget(terrainBoundsDefault_); column->addWidget(terrainBoundsApply_);
     terrainBoundsStatus_ = new QLabel(tr("先读取当前范围，再调整边界。"), terrainBoundsSection_);
     terrainBoundsStatus_->setObjectName(QStringLiteral("worldTerrainBoundsStatus"));
     terrainBoundsStatus_->setWordWrap(true); column->addWidget(terrainBoundsStatus_);
     connect(terrainBoundsRead_, &QPushButton::clicked, this, [this] { StartTerrainBoundsTask(false); });
+    connect(terrainBoundsDefault_, &QPushButton::clicked, this, [this] {
+        const auto usual = MapData::DefaultPlayableRectangle(static_cast<std::uint32_t>(terrainBoundsFields_[2]->maximum()),
+            static_cast<std::uint32_t>(terrainBoundsFields_[3]->maximum()));
+        const std::array values{usual.west, usual.south, usual.east, usual.north};
+        for (std::size_t i = 0; i < terrainBoundsFields_.size(); ++i) {
+            const QSignalBlocker blocked(terrainBoundsFields_[i]);
+            terrainBoundsFields_[i]->setValue(static_cast<int>(values[i]));
+        }
+        UpdateTerrainBoundsControls();
+    });
     connect(terrainBoundsApply_, &QPushButton::clicked, this, [this] { StartTerrainBoundsTask(true); });
     UpdateTerrainBoundsControls();
     return terrainBoundsSection_;
@@ -234,11 +248,12 @@ void WorldModule::UpdateTerrainBoundsControls() {
     const bool busy = !terrainBoundsWorker_.isNull() || !terrainResizeWorker_.isNull();
     const bool current = available && terrainBoundsReadRequest_
         && QtProject::TerrainWaterEditRequestCurrent(project_, *terrainBoundsReadRequest_, true);
-    bool valid = false;
+    bool valid = false, enclosed = false;
     if (current) {
         const int width = terrainBoundsFields_[2]->value() - terrainBoundsFields_[0]->value();
         const int height = terrainBoundsFields_[3]->value() - terrainBoundsFields_[1]->value();
-        valid = width > 0 && height > 0 && width - terrainBoundsMargins_[0] - terrainBoundsMargins_[1] >= 1
+        enclosed = width > 0 && height > 0;
+        valid = enclosed && width - terrainBoundsMargins_[0] - terrainBoundsMargins_[1] >= 1
             && height - terrainBoundsMargins_[2] - terrainBoundsMargins_[3] >= 1;
         if (!busy) terrainBoundsStatus_->setText(valid
             ? tr("待应用：%1 × %2 地格。应用后可撤销。").arg(width).arg(height)
@@ -246,10 +261,30 @@ void WorldModule::UpdateTerrainBoundsControls() {
     }
     for (auto* field : terrainBoundsFields_) field->setEnabled(current && !busy);
     terrainBoundsRead_->setEnabled(available && !busy);
+    terrainBoundsDefault_->setEnabled(current && !busy && terrainBoundsFields_[2]->maximum() >= 32 && terrainBoundsFields_[3]->maximum() >= 32);
     terrainBoundsApply_->setEnabled(current && valid && !busy);
     terrainBoundsStatus_->setProperty("busy", busy);
     terrainBoundsStatus_->setProperty("ready", current && !busy);
     if (!available && !busy) terrainBoundsStatus_->setText(tr("请打开地形、通行图与来源完整的地图；保存期间不能调整。"));
+    const bool outline = enclosed && !busy;
+    if (outline || playableOutlineShown_ || (terrain_ && CurrentTool() == Tool::Terrain)) { playableOutlineShown_ = outline; UpdateOverlay(); }
+}
+
+// 在“地形”里把可玩范围画在地面上；读出来以后画的是那四个数，改数字时跟着变。
+void WorldModule::AppendPlayableOutline(std::vector<War3RenderOverlayLineV2>& lines) const {
+    if (!terrain_ || CurrentTool() != Tool::Terrain) return;
+    const auto& header = terrain_->header;
+    std::array<int, 4> edges{}; // 西、南、东、北
+    if (playableOutlineShown_) std::ranges::transform(terrainBoundsFields_, edges.begin(), &QSpinBox::value);
+    else if (const auto* edits = project_.MapEdits(); edits && edits->Snapshot().Settings()) {
+        const auto& margins = edits->Snapshot().Settings()->cameraMargins; // 左、右、下、上
+        edges = {margins[0], margins[2], static_cast<int>(header.width) - 1 - margins[1], static_cast<int>(header.height) - 1 - margins[3]};
+    }
+    if (edges[0] < 0 || edges[1] < 0 || edges[0] >= edges[2] || edges[1] >= edges[3]) return;
+    const auto at = [&](std::size_t edge) {
+        return header.offset[edge % 2] + static_cast<float>(edges[edge]) * MapData::TerrainGridSnapshot::tileSize;
+    };
+    Render::AppendGroundRectangle(lines, terrain_.get(), at(0), at(1), at(2), at(3), {0.38f, 0.66f, 1.0f}, 8.0f);
 }
 
 void WorldModule::StartTerrainBoundsTask(bool apply) {

@@ -953,6 +953,7 @@ private slots:
     void TerrainBlockCancellationKeepsClipboardAndReloadClearsIt();
     void TerrainBoundaryMarksAndRestores_data();
     void TerrainBoundaryMarksAndRestores();
+    void PlayableAreaIsOutlinedInTheTerrainTool();
     void TerrainPathingUsesCellsAndPreservesSource_data();
     void TerrainPathingUsesCellsAndPreservesSource();
     void InspectorEditsPreserveOtherFloatBits();
@@ -5224,12 +5225,16 @@ void WorldModuleTests::TerrainBoundaryMarksAndRestores() {
     QCOMPARE(viewport->HasOverlaySupport(), overlaySupported);
     if (!overlaySupported) QVERIFY(status->text().contains(QStringLiteral("不支持边界标记")));
     QCOMPARE(status->property("boundaryVertexCount").toULongLong(), qulonglong{0});
+    // 改过地形以后，属性里的地图大小也按画面上的重写一遍。
+    auto* extent = page->findChild<QLabel*>("worldSceneTerrain"); QVERIFY(extent);
+    const auto drawn = extent->text(); QVERIFY2(drawn.startsWith(QStringLiteral("3 × 2 ")), qPrintable(drawn)); extent->clear();
     viewport->TerrainStrokeStarted(0, -64); viewport->TerrainStrokeFinished();
     QVERIFY(project.mapEdits_->Terrain()->vertices[1].IsBoundary());
     QCOMPARE(project.mapDataUndoStack_->count(), 1);
     QVERIFY(!project.mapEdits_->VerifyTerrainPathingForSave().Succeeded());
     QTRY_COMPARE(status->property("boundaryMarkerCount").toULongLong(), overlaySupported ? qulonglong{1} : qulonglong{0});
     QTRY_VERIFY(toggle->isEnabled() && toggle->isChecked());
+    QTRY_COMPARE(extent->text(), drawn);
     QCOMPARE(state.overlayLines.size(), overlaySupported ? std::size_t{2} : std::size_t{0});
     project.mapDataUndoStack_->undo();
     QTRY_COMPARE(status->property("boundaryMarkerCount").toULongLong(), qulonglong{0});
@@ -5241,6 +5246,41 @@ void WorldModuleTests::TerrainBoundaryMarksAndRestores() {
     viewport->TerrainStrokeStarted(0, -64); viewport->TerrainStrokeFinished();
     QCOMPARE(*MapData::SerializeMapTerrain(*project.mapEdits_->Terrain()).value, std::vector<std::byte>(bytes.begin(), bytes.end()));
     QTRY_COMPARE(status->property("boundaryMarkerCount").toULongLong(), qulonglong{0});
+}
+
+// “地形”里一直画着可玩范围的框，不用先读一遍；换到别的工具就不画。
+void WorldModuleTests::PlayableAreaIsOutlinedInTheTerrainTool() {
+    auto settings = MapData::MapSettings::Parse(MapDataFixtures::FullMapSettingsV25().bytes); QVERIFY(settings.Succeeded());
+    settings.value->cameraMargins = {0, 1, 0, 0}; // 图一共 2×1 格，右边去掉 1 格
+    const auto information = settings.value->Serialize(); QVERIFY(information.Succeeded());
+    QtProject::EditorProject project;
+    project.mapDocument_ = std::make_unique<MapDocument>(MapDocument::FromMembers(std::vector<MapArchiveMember>{{"war3map.w3i", *information.value}}));
+    project.mapEdits_ = std::make_unique<MapData::MapDataEditSession>(*project.mapDocument_);
+    const auto source = TerrainBytes();
+    QVERIFY(project.mapEdits_->AttachTerrain({reinterpret_cast<const std::byte*>(source.constData()), static_cast<std::size_t>(source.size())}).Succeeded());
+    project.ResetEditTracking();
+    BackendState state; activeBackend = &state;
+    auto api = backend; api.setOverlayLines = BoundaryOverlay;
+    WorldModule module(project, &api); auto* page = module.Widget(); auto* viewport = module.Viewport();
+    state.viewport = viewport; page->resize(900, 600); page->show();
+    QTRY_COMPARE(viewport->VertexCount(), std::size_t{6});
+    // 框的西、南、东、北；没画就是空的。
+    const auto frame = [&state] {
+        std::vector<float> edges;
+        for (const auto& line : state.overlayLines) {
+            if (line.color[2] != 1.0f || line.color[0] != 0.38f) continue;
+            for (const auto* end : {line.from, line.to}) {
+                if (edges.empty()) edges = {end[0], end[1], end[0], end[1]};
+                edges = {std::min(edges[0], end[0]), std::min(edges[1], end[1]), std::max(edges[2], end[0]), std::max(edges[3], end[1])};
+            }
+        }
+        return edges;
+    };
+    auto* terrain = page->findChild<QPushButton*>("worldTerrainToggle"); QVERIFY(terrain && terrain->isEnabled());
+    QVERIFY(frame().empty()); terrain->click();
+    QTRY_COMPARE(frame(), (std::vector<float>{-128, -64, 0, 64}));
+    page->findChild<QPushButton*>("worldSelectTool")->click();
+    QTRY_VERIFY2(frame().empty(), "离开“地形”以后框也收掉");
 }
 
 void WorldModuleTests::TerrainPathingUsesCellsAndPreservesSource_data() {

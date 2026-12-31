@@ -994,7 +994,7 @@ void WorldModule::UpdateToolState() {
     }
     toolTitle_->setText(tool == Tool::Terrain ? tr("地形笔刷") : tool == Tool::Place ? tr("摆放")
         : tool == Tool::Scatter ? tr("散布") : tool == Tool::Region ? tr("新建区域") : tr("场景目录"));
-    if (tool != Tool::Terrain && brushCursor_) { brushCursor_.reset(); UpdateOverlay(); }
+    if (tool != Tool::Terrain && (brushCursor_ || shownTool_ == Tool::Terrain)) { brushCursor_.reset(); UpdateOverlay(); } // 笔刷的圈、可玩范围的框
     if (tool != Tool::Terrain) UpdateBrushHold();
     shownTool_ = tool;
     UpdateToolHint();

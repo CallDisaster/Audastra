@@ -203,7 +203,8 @@ Result<MapDataEditSession::PreparedTerrainResizeEdit> MapDataEditSession::Prepar
     prepared.before_ = terrain_; prepared.beforeResize_ = resizeState_;
     prepared.after_ = std::make_shared<const TerrainGridSnapshot>(std::move(projected.value->terrain));
     prepared.sessionIdentity_ = sessionIdentity_; prepared.revision_ = revision_; prepared.sourceRevision_ = terrainSourceRevision_;
-    prepared.intent_ = intent; prepared.preparationBytes_ = bytes; prepared.preparationWork_ = work;
+    prepared.intent_ = intent; prepared.playable_ = projected.value->playable;
+    prepared.preparationBytes_ = bytes; prepared.preparationWork_ = work;
     const auto& r = intent.canvas;
     if (r.west == 0 && r.south == 0 && r.east == std::int64_t(terrain_->header.width - 1)
         && r.north == std::int64_t(terrain_->header.height - 1)) { prepared.after_ = terrain_; return Output::Success(std::move(prepared)); }

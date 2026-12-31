@@ -4,6 +4,7 @@
 #include "../TerrainCornerRampFixtures.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QLabel>
 #include <QPushButton>
 #include <QSpinBox>
@@ -81,6 +82,7 @@ private slots:
     void RejectsGameResourceWinnerDrift();
     void RejectsNonIntegerCurrentBounds();
     void ResizeControlsUseActualRulesAndSingleUndo();
+    void ResizeMovesThePlayableAreaByDefault();
     void ResizePreviewRejectsClippedContentAndKeepsDraft();
     void ResizeDropsLateResultOnMapSwitch();
 };

@@ -511,6 +511,18 @@ QWidget* WorldModule::Widget() {
 }
 
 // 属性栏“地图”概况：每项一行短句，来源与原因放在悬停说明里。
+void WorldModule::ShowTerrainFacts(const WorldTerrainMesh& mesh, std::size_t vertices, std::size_t triangles,
+    const Render::TerrainGroundMesh* ground) {
+    if (!sceneTerrain_) return;
+    if (ground) {
+        vertices = ground->vertices.size();
+        triangles = (ground->indices.size() + ground->blightIndices.size()) / 3;
+    }
+    sceneTerrain_->setText(tr("%1 × %2 顶点 · %3 三角形%4").arg(mesh.sourceWidth).arg(mesh.sourceHeight).arg(Count(triangles))
+        .arg(mesh.stride > 1 ? tr(" · 每 %1 格取样").arg(mesh.stride) : QString{}));
+    sceneTerrain_->setToolTip(tr("显示 %1 顶点").arg(Count(vertices)));
+}
+
 void WorldModule::ShowSceneFacts(const WorldTerrainLoaded& loaded, const Render::TerrainGroundMesh* ground,
     const QString& missingGround) {
     if (!sceneGround_) return;
@@ -865,12 +877,7 @@ void WorldModule::Refresh() {
         cliffs_ = textured ? result->value->cliffs : nullptr;
         ShowSceneFacts(*result->value, textured ? ground.get() : nullptr,
             ground && !textured ? WorldDiagnosticText(viewport_->LastGroundFailure().diagnostics) : QString{});
-        sceneTerrain_->setText(tr("%1 × %2 顶点 · %3 三角形%4")
-            .arg(mesh.sourceWidth).arg(mesh.sourceHeight)
-            .arg(QLocale().toString(static_cast<qulonglong>(textured ? (ground->indices.size() + ground->blightIndices.size()) / 3 : triangleCount)))
-            .arg(mesh.stride > 1 ? tr(" · 每 %1 格取样").arg(mesh.stride) : QString{}));
-        sceneTerrain_->setToolTip(tr("显示 %1 顶点").arg(QLocale().toString(
-            static_cast<qulonglong>(textured ? ground->vertices.size() : vertexCount))));
+        ShowTerrainFacts(mesh, vertexCount, triangleCount, textured ? ground.get() : nullptr);
         terrainStatus_->setText(tr("地形已就绪%1").arg(mesh.stride > 1 ? tr(" · 大地图按每 %1 格取样显示，不可笔刷").arg(mesh.stride) : QString{}));
         RecordTerrainLoad("prepared", result->diagnostics);
         shownMap_ = MapKey();
@@ -1756,6 +1763,7 @@ bool WorldModule::PresentTerrainRender(WorldTerrainLoaded& loaded, bool preview,
         terrainStatus_->setText(tr("水面帧未切换：当前渲染器没有显示可替换的水面"));
         return false;
     }
+    const auto vertexCount = mesh.vertices.size(), triangleCount = mesh.indices.size() / 3;
     if (!viewport_->ReplaceTerrainPresentation(std::move(mesh.vertices), std::move(mesh.indices), loaded.terrain,
             mesh.stride, ground, ++viewportRevision_,
             loaded.cliffs ? std::span<const Render::BakedModelMesh>(loaded.cliffs->meshes) : std::span<const Render::BakedModelMesh>{}, layered)) {
@@ -1793,6 +1801,7 @@ bool WorldModule::PresentTerrainRender(WorldTerrainLoaded& loaded, bool preview,
         ? tr("水面帧已切换（只改变画面，不修改地图）") : tr("地形已更新")
         + (mesh.stride > 1 ? tr(" · 降采样显示不可笔刷") : QString{}));
     ShowSceneFacts(loaded, ground.get(), {});
+    ShowTerrainFacts(mesh, vertexCount, triangleCount, ground.get());
     waterFrameVisible_ = ground && !ground->waterOmitted && !ground->waterTiles.empty();
     UpdateStatusIndicators();
     UpdateOverlay();

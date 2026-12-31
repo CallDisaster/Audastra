@@ -272,7 +272,8 @@ std::vector<ToolDefinition> TerrainEditToolDefinitions() {
     for (const char* edge : {"west", "south", "east", "north"})
         resize.insert(edge, IntegerSchema(std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::max()));
     resize.insert("dry_run", QJsonObject{{"type", "boolean"}});
-    add("edit_terrain_resize", "预览或提交地图外矩形扩裁。west/south/east/north是相对本笔前地图西南角的有符号整数地格半开矩形；扩西/南为负。固定保留原可玩世界范围和全部内容世界坐标；裁及对象、区域、镜头、起点、特殊装饰物或来源未知时拒绝。只接受真实来源和修订绑定，不接受规则、原始字节、移动或删除开关。提交沿共用Undo，不自行保存。独立目录仅预览；实际写地图使用save_map_edit_candidate的canvas_resize笔划重建脚本和派生成员。",
+    resize.insert("keep_playable_area", QJsonObject{{"type", "boolean"}});
+    add("edit_terrain_resize", "预览或提交地图外矩形扩裁。west/south/east/north是相对本笔前地图西南角的有符号整数地格半开矩形；扩西/南为负。可玩范围和镜头范围默认跟着外边一起变（四边的边距不变，与原版编辑器相同）；keep_playable_area=true时留在原来的世界位置。全部内容的世界坐标不变；裁及对象、区域、镜头、起点、特殊装饰物或来源未知时拒绝。只接受真实来源和修订绑定，不接受规则、原始字节、移动或删除开关。提交沿共用Undo，不自行保存。独立目录仅预览；实际写地图使用save_map_edit_candidate的canvas_resize笔划重建脚本和派生成员。",
         resize, {"project_identity", "expected_revision", "terrain_binding", "west", "south", "east", "north", "dry_run"}, ToolPermission::Edit);
     auto block = identity; block.insert("terrain_binding", binding);
     for (const char* index : {"source_x", "source_y", "width", "height", "destination_x", "destination_y"}) {
@@ -377,7 +378,9 @@ QJsonObject InvokeTerrainEditTool(const QString& name, const QJsonObject& argume
         if (name == "edit_terrain_resize") {
             const auto edge = [&](const char* key) { return static_cast<std::int32_t>(Number(arguments, key,
                 std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::max(), true)); };
-            const TerrainResizeIntent intent{1, {edge("west"), edge("south"), edge("east"), edge("north")}};
+            const bool keepsPlayable = Boolean(arguments, "keep_playable_area", false);
+            const TerrainResizeIntent intent{keepsPlayable ? kTerrainResizeKeepsPlayable : kTerrainResizeMovesPlayable,
+                {edge("west"), edge("south"), edge("east"), edge("north")}};
             const bool dryRun = Boolean(arguments, "dry_run", true);
             const auto valid = ValidateTerrainResizeIntent(intent); if (!valid.Succeeded()) return Failure(valid);
             if (!host.prepareResize || !host.verifyResize)
@@ -387,13 +390,16 @@ QJsonObject InvokeTerrainEditTool(const QString& name, const QJsonObject& argume
             const auto verified = host.verifyResize(); if (!verified.Succeeded()) return Failure(verified);
             const auto& plan = prepared.value->Plan();
             const auto& before = plan.BeforeHeader(); const auto& after = plan.AfterHeader();
+            const auto& playable = plan.AfterPlayable();
             QJsonObject body{{"ok", true}, {"dry_run", dryRun}, {"applied", false}, {"binding_before", bindingJson},
                 {"scope", Scope(context)}, {"map_saved", false}, {"native_save_required", true},
                 {"changes", QJsonObject{{"has_changes", plan.HasChanges()},
                     {"before_cells", QJsonArray{static_cast<double>(before.width - 1), static_cast<double>(before.height - 1)}},
                     {"after_cells", QJsonArray{static_cast<double>(after.width - 1), static_cast<double>(after.height - 1)}},
                     {"after_offset", QJsonArray{after.offset[0], after.offset[1]}},
-                    {"preserve_playable", true}, {"preserve_world_positions", true}}}};
+                    {"playable_after", QJsonArray{static_cast<double>(playable.west), static_cast<double>(playable.south),
+                        static_cast<double>(playable.east), static_cast<double>(playable.north)}},
+                    {"preserve_playable", keepsPlayable}, {"preserve_world_positions", true}}}};
             const auto responseBudget = BodyBudget(body); if (!responseBudget.Succeeded()) return Failure(responseBudget);
             if (dryRun || !plan.HasChanges()) return Stamp(std::move(body), identity);
             if (!host.applyResize) return Failure("TERRAIN_RESIZE_EDIT_UNSUPPORTED", "宿主未接通尺寸命令的共用撤销提交。");

@@ -60,8 +60,18 @@ inline void ResizeCodecHasIndependentSignedWireAndDomain() {
     Require(!EncodeTerrainStrokeJournal(invalid).Succeeded(), "resize never implies object movement");
     invalid = Journal(); invalid.strokes[0].rulesSha256.clear();
     Require(!EncodeTerrainStrokeJournal(invalid).Succeeded(), "typed resize must bind actual rule digest");
-    invalid = Journal(); invalid.strokes[0].intent.resize->algorithm = 2;
-    Require(!EncodeTerrainStrokeJournal(invalid).Succeeded(), "unknown resize algorithm rejected");
+    // 可玩范围跟着走的扩裁只差那一个字节。
+    auto follows = Journal(); follows.strokes[0].intent.resize->algorithm = kTerrainResizeMovesPlayable;
+    const auto wire = Take(EncodeTerrainStrokeJournal(follows));
+    std::size_t different = 0;
+    for (std::size_t i = 0; i < expected.size(); ++i) different += wire.at(i) != expected[i];
+    Require(wire.size() == expected.size() && different == 1
+        && Take(DecodeTerrainStrokeJournal(wire)).strokes.front().intent.resize == follows.strokes.front().intent.resize,
+        "a resize that moves the playable area round trips");
+    for (const auto unknown : {std::uint8_t{0}, std::uint8_t{3}, std::uint8_t{255}}) {
+        invalid = Journal(); invalid.strokes[0].intent.resize->algorithm = unknown;
+        Require(!EncodeTerrainStrokeJournal(invalid).Succeeded(), "unknown resize algorithm rejected");
+    }
 }
 
 inline void HistoryShadowIsSeparateAndAuthenticated() {

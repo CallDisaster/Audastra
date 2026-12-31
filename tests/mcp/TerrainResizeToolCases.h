@@ -21,6 +21,10 @@ void ResizeToolRequiresBoundSourcesAndStrictIntent() {
     }
     invalid = request; invalid.remove("dry_run");
     Expect(code(invalid) == "TERRAIN_ARGUMENT_REQUIRED", "resize preview versus commit is explicit");
+    invalid = request; invalid["keep_playable_area"] = "true";
+    Expect(code(invalid) == "TERRAIN_ARGUMENT_TYPE", "keeping the playable area must be boolean");
+    invalid = request; invalid["keep_playable_area"] = true;
+    Expect(code(invalid) == "TERRAIN_RESIZE_HOST_UNAVAILABLE", "keeping the playable area is a known argument");
     invalid = request; invalid["dry_run"] = "true";
     Expect(code(invalid) == "TERRAIN_ARGUMENT_TYPE", "resize dry_run must be boolean");
     for (const char* field : {"west", "south", "east", "north"}) {

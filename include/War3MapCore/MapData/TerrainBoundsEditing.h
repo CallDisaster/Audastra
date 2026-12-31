@@ -3,6 +3,9 @@
 #include "War3MapCore/MapData/MapSettings.h"
 #include "War3MapCore/MapData/TerrainNativePathing.h"
 
+#include <array>
+#include <cstdint>
+
 namespace War3Map::MapData {
 
 // 同尺寸地形中的可玩地格半开矩形；不改变地形尺寸、原点或摆放坐标。
@@ -10,6 +13,12 @@ struct TerrainPlayableRectangle {
     std::uint32_t west = 0, south = 0, east = 0, north = 0;
     bool operator==(const TerrainPlayableRectangle&) const = default;
 };
+
+// 原版编辑器给新地图和“重设到默认镜头范围”用的边距：左、右、下、上，单位为地格，与地图大小无关。
+inline constexpr std::array<std::uint32_t, 4> kDefaultPlayableMargins{6, 6, 4, 8};
+[[nodiscard]] constexpr TerrainPlayableRectangle DefaultPlayableRectangle(std::uint32_t width, std::uint32_t height) noexcept {
+    return {kDefaultPlayableMargins[0], kDefaultPlayableMargins[2], width - kDefaultPlayableMargins[1], height - kDefaultPlayableMargins[3]};
+}
 
 struct TerrainBoundsEditIntent {
     TerrainPlayableRectangle playable;

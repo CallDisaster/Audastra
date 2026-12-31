@@ -622,8 +622,13 @@ int RunMapEditSave(int argc, wchar_t** argv) {
             if (!west || !south || !east || !north || *west >= *east || *south >= *north)
                 return Invalid("--terrain-resize needs a nonempty signed integer half-open cell rectangle relative to the current southwest corner");
             Services::MapEditTerrainStroke resize;
-            resize.resize = MapData::TerrainResizeIntent{1, {*west, *south, *east, *north}};
+            resize.resize = MapData::TerrainResizeIntent{MapData::kTerrainResizeMovesPlayable, {*west, *south, *east, *north}};
             request.terrainStrokes.push_back(std::move(resize)); index += 5;
+        } else if (flag == L"--terrain-resize-keep-playable") {
+            // 只修饰紧邻的--terrain-resize：可玩范围留在原来的世界位置。
+            if (request.terrainStrokes.empty() || !request.terrainStrokes.back().resize)
+                return Invalid("--terrain-resize-keep-playable must follow --terrain-resize");
+            request.terrainStrokes.back().resize->algorithm = MapData::kTerrainResizeKeepsPlayable; index += 1;
         } else if (flag == L"--terrain-heightfield") {
             if (index + 3 >= argc) return Invalid("--terrain-heightfield requires <heightfield.json> <cliff-level 0..14> <sink>");
             if (request.terrainStrokes.size() >= 128) return Invalid("at most 128 terrain strokes are allowed");

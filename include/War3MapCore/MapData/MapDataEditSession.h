@@ -204,6 +204,8 @@ public:
         [[nodiscard]] const TerrainResizeIntent& Intent() const noexcept { return intent_; }
         [[nodiscard]] const TerrainHeader& BeforeHeader() const noexcept { return before_->header; }
         [[nodiscard]] const TerrainHeader& AfterHeader() const noexcept { return after_->header; }
+        // 应用以后的可玩范围，单位为地格，从新的西南角量。
+        [[nodiscard]] const TerrainPlayableRectangle& AfterPlayable() const noexcept { return playable_; }
         [[nodiscard]] std::shared_ptr<const TerrainGridSnapshot> TerrainPreview() const noexcept { return after_; }
         [[nodiscard]] std::size_t PreparationBytes() const noexcept { return preparationBytes_; }
         [[nodiscard]] std::size_t PreparationWork() const noexcept { return preparationWork_; }
@@ -216,6 +218,7 @@ public:
         std::shared_ptr<const TerrainResizeState> beforeResize_;
         std::uint64_t sessionIdentity_ = 0, revision_ = 0, sourceRevision_ = 0;
         TerrainResizeIntent intent_;
+        TerrainPlayableRectangle playable_;
         std::size_t preparationBytes_ = 0, preparationWork_ = 0;
     };
     explicit MapDataEditSession(const MapDocument& source);

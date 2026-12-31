@@ -469,6 +469,8 @@ private:
     using ResourceProblems = std::map<std::pair<QString, QString>, ResourceProblem>; // （模型路径，原因代码）
     void LogResourceProblems(const ResourceProblems& models);
     void ShowSceneFacts(const WorldTerrainLoaded& loaded, const Render::TerrainGroundMesh* ground, const QString& missingGround);
+    // 网格交给视口以后就空了，所以没有贴图地面时用的个数要在交出去之前数好。
+    void ShowTerrainFacts(const WorldTerrainMesh& mesh, std::size_t vertices, std::size_t triangles, const Render::TerrainGroundMesh* ground);
     // 编辑交互（WorldModuleEditing.cpp）：选择、拖动、删除、摆放、叠加线与状态文本。
     struct TerrainBrushChoice { // 落笔那一刻笔刷栏里的设置
         MapData::TerrainBrush brush; // 锚点和随机数到真正画的时候才定
@@ -585,6 +587,7 @@ private:
     [[nodiscard]] std::optional<MapData::PlacementId> PickStartLocation(double x, double y, bool selectedOnly) const;
     void AppendStartLocationOverlay(std::vector<War3RenderOverlayLineV2>& lines) const;
     void AppendTerrainBoundaryOverlay(std::vector<War3RenderOverlayLineV2>& lines);
+    void AppendPlayableOutline(std::vector<War3RenderOverlayLineV2>& lines) const;
     QWidget* BuildPathingRestrictionControls(QWidget* parent);
     void AppendPathingRestrictionOverlay(std::vector<War3RenderOverlayLineV2>& lines);
     void UpdateSelectionText();
@@ -797,7 +800,9 @@ private:
     QWidget* terrainBoundsSection_ = nullptr;
     std::array<QSpinBox*, 4> terrainBoundsFields_{}; // 西、南、东、北；地格半开矩形。
     QPushButton* terrainBoundsRead_ = nullptr;
+    QPushButton* terrainBoundsDefault_ = nullptr;
     QPushButton* terrainBoundsApply_ = nullptr;
+    bool playableOutlineShown_ = false; // 地面上正画着这四个数围住的框
     QLabel* terrainBoundsStatus_ = nullptr;
     std::shared_ptr<const QtProject::TerrainWaterEditRequest> terrainBoundsReadRequest_;
     std::array<float, 4> terrainBoundsMargins_{};
@@ -806,13 +811,15 @@ private:
     QPointer<QThread> terrainResizeWorker_;
     std::unique_ptr<QObject> terrainResizeCommitToken_;
     std::array<QSpinBox*, 4> terrainResizeFields_{};
+    QCheckBox* terrainResizeFollow_ = nullptr;
     QPushButton* terrainResizeRead_ = nullptr;
     QPushButton* terrainResizePreview_ = nullptr;
     QPushButton* terrainResizeApply_ = nullptr;
     QLabel* terrainResizeStatus_ = nullptr;
     std::shared_ptr<const QtProject::TerrainWaterEditRequest> terrainResizeReadRequest_;
     MapData::TerrainResizeDimensionRules terrainResizeDimensions_;
-    std::optional<MapData::TerrainCanvasRectangle> terrainResizeChecked_;
+    std::optional<MapData::TerrainResizeIntent> terrainResizeChecked_;
+    MapData::TerrainResizeIntent TerrainResizeWish() const;
     std::string terrainResizeRulesSha_;
     std::uint64_t terrainResizeSerial_ = 0;
     WorldSelectionPresenter* selectionPresenter_ = nullptr;

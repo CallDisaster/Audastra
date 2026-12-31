@@ -20,7 +20,11 @@ void TestTerrainResizeSaveTransport() {
     for (const char* field : {"raw", "algorithm", "rules", "rules_sha256", "verified", "move_objects", "clip", "points", "follow_doodads"}) {
         auto invalid = resize; invalid[field] = true; Code(call(invalid), "MCP_MAP_EDIT_FIELD_UNSUPPORTED");
     }
-    auto invalid = resize; invalid["east"] = -32; Code(call(invalid), "MCP_MAP_EDIT_RESIZE_INVALID");
+    for (const bool keeps : {false, true}) {
+        auto valid = resize; valid["keep_playable_area"] = keeps; Code(call(valid), "SOURCE_LEASE_FAILED");
+    }
+    auto invalid = resize; invalid["keep_playable_area"] = 1; Code(call(invalid), "MCP_MAP_EDIT_RESIZE_INVALID");
+    invalid = resize; invalid["east"] = -32; Code(call(invalid), "MCP_MAP_EDIT_RESIZE_INVALID");
     invalid = resize; invalid["north"] = -33; Code(call(invalid), "MCP_MAP_EDIT_RESIZE_INVALID");
 
     // 协议成功解析之后仍须通过CLI/MCP共用批次门；只有canonical resize
@@ -41,7 +45,8 @@ void TestTerrainResizeSaveTransport() {
     mixed = canonical; mixed.waterBrush.emplace(); verify(mixed, false, "SAVE_STROKE_RESIZE_INVALID");
     mixed = canonical; mixed.bounds.emplace(); verify(mixed, false, "SAVE_STROKE_RESIZE_INVALID");
     mixed = canonical; mixed.blockPaste.emplace(); verify(mixed, false, "SAVE_STROKE_RESIZE_INVALID");
-    mixed = canonical; mixed.resize->algorithm = 2; verify(mixed, false, "SAVE_STROKE_RESIZE_INVALID");
+    mixed = canonical; mixed.resize->algorithm = MapData::kTerrainResizeMovesPlayable; verify(mixed, true);
+    mixed = canonical; mixed.resize->algorithm = 3; verify(mixed, false, "TERRAIN_RESIZE_INTENT");
     mixed = canonical; mixed.resize->canvas.east = mixed.resize->canvas.west; verify(mixed, false, "TERRAIN_RESIZE_INTENT");
     mixed = canonical; mixed.resize->canvas.east = 4096; verify(mixed, false, "TERRAIN_RESIZE_DIMENSION");
     Services::MapEditTerrainStroke ordinary; ordinary.brush.kind = MapData::TerrainBrushKind::Raise;

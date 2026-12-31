@@ -76,6 +76,12 @@ void TerrainResizeReachesSharedScriptGateOnOwnedSource() {
         // 故意没有WTG/WCT。只有实际来源、typed重放和完整成员范围都通过，才会到这道脚本门。
         if (cli.exitCode != 1 || !cli.output.empty() || cli.error.find("SAVE_TRIGGER_PAIR_MISSING") == std::string::npos)
             throw std::runtime_error("owned resize CLI must reach the shared script gate: " + cli.error);
+        auto kept = args; kept.push_back(L"--terrain-resize-keep-playable");
+        if (Invoke(kept).error.find("SAVE_TRIGGER_PAIR_MISSING") == std::string::npos)
+            throw std::runtime_error("a resize that keeps the playable area must reach the shared script gate");
+        auto loose = args; loose.resize(8); loose.push_back(L"--terrain-resize-keep-playable");
+        if (Invoke(loose).error.find("must follow --terrain-resize") == std::string::npos)
+            throw std::runtime_error("the modifier needs a resize in front of it");
         auto orderedArgs = args;
         orderedArgs.insert(orderedArgs.end(), {L"--stroke", L"texture", L"circle", L"48", L"48", L"0", L"Tg01"});
         const auto orderedCli = Invoke(orderedArgs);

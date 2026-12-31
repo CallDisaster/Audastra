@@ -126,7 +126,7 @@ Status ValidateStrokes(std::span<const MapEditTerrainStroke> strokes) {
         if (stroke.resize) {
             if (!NeutralTerrainBrush(stroke.brush) || !stroke.points.empty()
                 || stroke.pointSpace != MapEditPointSpace::World || stroke.followDoodads
-                || stroke.waterBrush || stroke.bounds || stroke.blockPaste || stroke.heightfield || stroke.resize->algorithm != 1)
+                || stroke.waterBrush || stroke.bounds || stroke.blockPaste || stroke.heightfield)
                 return Status::Failure("MapEdit.Save", "SAVE_STROKE_RESIZE_INVALID",
                     "地图扩裁只接受独立的有符号整数地格半开矩形；不能混入笔刷、采样点、水刷、可玩范围或块复制。");
             const auto valid = MapData::ValidateTerrainResizeIntent(*stroke.resize);

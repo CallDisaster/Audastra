@@ -20,6 +20,7 @@ inline void Install(War3Map::QtProject::EditorProject& project, const R::Fixture
 }
 struct Controls {
     QSpinBox *west, *south, *east, *north;
+    QCheckBox* follow;
     QPushButton *read, *preview, *apply;
     QLabel* status;
     explicit Controls(QWidget* page)
@@ -27,11 +28,12 @@ struct Controls {
           south(page->findChild<QSpinBox*>("worldTerrainResizeSouth")),
           east(page->findChild<QSpinBox*>("worldTerrainResizeEast")),
           north(page->findChild<QSpinBox*>("worldTerrainResizeNorth")),
+          follow(page->findChild<QCheckBox*>("worldTerrainResizeFollow")),
           read(page->findChild<QPushButton*>("worldTerrainResizeRead")),
           preview(page->findChild<QPushButton*>("worldTerrainResizePreview")),
           apply(page->findChild<QPushButton*>("worldTerrainResizeApply")),
           status(page->findChild<QLabel*>("worldTerrainResizeStatus")) {
-        R::Require(west && south && east && north && read && preview && apply && status, "product resize controls");
+        R::Require(west && south && east && north && follow && read && preview && apply && status, "product resize controls");
     }
     bool Busy() const { return status->property("busy").toBool(); }
     bool Ready() const { return status->property("ready").toBool(); }
@@ -59,6 +61,8 @@ void WorldTerrainBoundsTests::ResizeControlsUseActualRulesAndSingleUndo() {
     QTRY_VERIFY_WITH_TIMEOUT(!c.Busy(), 15000); QVERIFY2(c.Ready(), qPrintable(c.status->text()));
     QCOMPARE(c.west->value(), 0); QCOMPARE(c.south->value(), 0);
     QCOMPARE(c.east->value(), 32); QCOMPARE(c.north->value(), 32);
+    // 这一例看范围留在原处时的样子；默认的“一起变”另有一例。
+    QVERIFY(c.follow->isEnabled() && c.follow->isChecked()); c.follow->setChecked(false);
     c.Set(-1, 0, 32, 32); QVERIFY(!c.preview->isEnabled());
     c.Set(-32, -32, 32, 32); QVERIFY(c.preview->isEnabled()); QVERIFY(!c.apply->isEnabled());
     c.preview->click(); QVERIFY(!project.HasPendingTerrainCommit()); QTRY_VERIFY_WITH_TIMEOUT(!c.Busy(), 15000);
@@ -68,6 +72,9 @@ void WorldTerrainBoundsTests::ResizeControlsUseActualRulesAndSingleUndo() {
     // 通过的矩形不能给另一个矩形沿用。
     c.Set(-64, -32, 32, 32); QVERIFY(!c.apply->isEnabled());
     c.Set(-32, -32, 32, 32); QVERIFY(!c.apply->isEnabled());
+    c.preview->click(); QTRY_VERIFY_WITH_TIMEOUT(!c.Busy(), 15000); QVERIFY(c.apply->isEnabled());
+    c.follow->setChecked(true); QVERIFY(!c.apply->isEnabled()); // 换了做法也要重新检查
+    c.follow->setChecked(false); QVERIFY(!c.apply->isEnabled());
     c.preview->click(); QTRY_VERIFY_WITH_TIMEOUT(!c.Busy(), 15000); QVERIFY(c.apply->isEnabled());
     c.apply->click(); QCOMPARE(project.mapDataUndoStack_->count(), 0);
     QVERIFY(project.HasPendingTerrainCommit());
@@ -107,13 +114,51 @@ void WorldTerrainBoundsTests::ResizeControlsUseActualRulesAndSingleUndo() {
     QCOMPARE(R::Take(Sha256File(fixture.archive->SourcePath())), sourceSha);
 }
 
+void WorldTerrainBoundsTests::ResizeMovesThePlayableAreaByDefault() {
+    namespace R = AudastraTest::TerrainResize;
+    R::Fixture fixture(true); QtProject::EditorProject project; ResizeWorldCases::Install(project, fixture);
+    WorldModule module(project, nullptr); ResizeWorldCases::Controls c(module.Widget());
+    const auto beforeTerrain = ResizeWorldCases::Terrain(project);
+    const auto beforeSettings = R::Take(project.MapEdits()->Snapshot().Settings()->Serialize());
+    c.read->click(); QTRY_VERIFY_WITH_TIMEOUT(!c.Busy(), 15000); QVERIFY2(c.Ready(), qPrintable(c.status->text()));
+    c.Set(-32, -32, 32, 32); c.preview->click(); QTRY_VERIFY_WITH_TIMEOUT(!c.Busy(), 15000);
+    QVERIFY2(c.Outcome() == QStringLiteral("previewed"), qPrintable(c.status->text()));
+    QVERIFY2(c.status->text().contains(QStringLiteral("61 × 61")), qPrintable(c.status->text()));
+    c.apply->click(); QTRY_VERIFY_WITH_TIMEOUT(!c.Busy(), 15000);
+    QVERIFY2(c.Outcome() == QStringLiteral("applied"), qPrintable(c.status->text()));
+    QCOMPARE(project.mapDataUndoStack_->count(), 1);
+    auto expected = fixture.settings;
+    expected.playableWidth = expected.playableHeight = 61;
+    expected.cameraBounds = {-5888, -5888, 1536, 1536, -5888, 1536, 1536, -5888};
+    QCOMPARE(R::Take(project.MapEdits()->Snapshot().Settings()->Serialize()), R::Take(expected.Serialize()));
+    // 可玩范围那一栏读到的就是新的；“默认范围”只填数，应用以后才改。
+    Controls bounds(module.Widget());
+    auto* usual = module.Widget()->findChild<QPushButton*>(QStringLiteral("worldTerrainBoundsDefault")); QVERIFY(usual);
+    QVERIFY(!usual->isEnabled());
+    bounds.read->click(); QTRY_VERIFY_WITH_TIMEOUT(!bounds.Busy(), 15000); QVERIFY2(bounds.Ready(), qPrintable(bounds.status->text()));
+    QCOMPARE(bounds.west->value(), 1); QCOMPARE(bounds.south->value(), 1);
+    QCOMPARE(bounds.east->value(), 62); QCOMPARE(bounds.north->value(), 62);
+    QVERIFY(usual->isEnabled()); usual->click();
+    QCOMPARE(bounds.west->value(), 6); QCOMPARE(bounds.south->value(), 4);
+    QCOMPARE(bounds.east->value(), 58); QCOMPARE(bounds.north->value(), 56);
+    QCOMPARE(project.mapDataUndoStack_->count(), 1); QVERIFY(bounds.apply->isEnabled());
+    bounds.apply->click(); QTRY_VERIFY_WITH_TIMEOUT(!bounds.Busy(), 15000);
+    QVERIFY2(bounds.Outcome() == QStringLiteral("applied"), qPrintable(bounds.status->text()));
+    QCOMPARE(project.MapEdits()->Snapshot().Settings()->cameraMargins, (std::array<std::int32_t, 4>{6, 6, 4, 8}));
+    QCOMPARE(project.MapEdits()->Snapshot().Settings()->playableWidth, 52);
+    project.mapDataUndoStack_->undo(); project.mapDataUndoStack_->undo();
+    QCOMPARE(ResizeWorldCases::Terrain(project), beforeTerrain);
+    QCOMPARE(R::Take(project.MapEdits()->Snapshot().Settings()->Serialize()), beforeSettings);
+}
+
 void WorldTerrainBoundsTests::ResizePreviewRejectsClippedContentAndKeepsDraft() {
     namespace R = AudastraTest::TerrainResize;
     R::Fixture fixture; QtProject::EditorProject project; ResizeWorldCases::Install(project, fixture);
     WorldModule module(project, nullptr); ResizeWorldCases::Controls c(module.Widget());
     c.read->click(); QTRY_VERIFY_WITH_TIMEOUT(!c.Busy(), 15000); QVERIFY2(c.Ready(), qPrintable(c.status->text()));
     const auto before = ResizeWorldCases::Terrain(project);
-    // 宽度仍合法，但西界已进入原可玩区；不允许靠移动内容或削小可玩区来通过。
+    // 宽度仍合法，但西界已进入原可玩区；范围留在原处时，不允许靠移动内容或削小可玩区来通过。
+    c.follow->setChecked(false);
     c.Set(32, 0, 64, 32); QVERIFY(c.preview->isEnabled()); c.preview->click();
     QTRY_VERIFY_WITH_TIMEOUT(!c.Busy(), 15000);
     QVERIFY2(c.Outcome() == QStringLiteral("failed"), qPrintable(c.status->text()));

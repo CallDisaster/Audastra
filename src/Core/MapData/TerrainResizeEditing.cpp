@@ -18,8 +18,9 @@ constexpr std::size_t MaximumWork = 16u * 1024u * 1024u;
 
 Status ValidateTerrainResizeIntent(const TerrainResizeIntent& intent) {
     const auto& r = intent.canvas;
-    if (intent.algorithm != 1 || r.west >= r.east || r.south >= r.north)
-        return Status::Failure("Terrain.Resize", "TERRAIN_RESIZE_INTENT", "外矩形需要算法1和非空整数地格范围。");
+    if ((intent.algorithm != kTerrainResizeKeepsPlayable && intent.algorithm != kTerrainResizeMovesPlayable)
+        || r.west >= r.east || r.south >= r.north)
+        return Status::Failure("Terrain.Resize", "TERRAIN_RESIZE_INTENT", "外矩形需要已知的算法和非空整数地格范围。");
     const auto width = std::int64_t(r.east) - r.west, height = std::int64_t(r.north) - r.south;
     if (width > 2048 || height > 2048 || std::abs(std::int64_t(r.west)) > 2048
         || std::abs(std::int64_t(r.south)) > 2048 || std::abs(std::int64_t(r.east)) > 4096
@@ -64,13 +65,40 @@ Result<TerrainResizeGeometry> ProjectTerrainResizeGeometry(const TerrainGridSnap
         if (!std::isfinite(value) || std::abs(value) > 16777216 || std::fmod(value, 128.0) != 0)
             return ResizeFailure<TerrainResizeGeometry>("TERRAIN_RESIZE_COORDINATE", "扩裁需要128对齐且可精确表示的经典世界坐标。");
     const auto& p = *playable.value;
-    if (p.left < left || p.bottom < bottom || p.right > right || p.top > top)
-        return ResizeFailure<TerrainResizeGeometry>("TERRAIN_RESIZE_PLAYABLE_CLIPPED", "新外矩形裁及当前可玩范围；请先明确缩小可玩范围。");
-    const std::array<double, 4> relative{(double(p.left) - left) / 128, (right - double(p.right)) / 128,
-        (double(p.bottom) - bottom) / 128, (top - double(p.top)) / 128};
+    // 边距从哪个外矩形量：范围跟着外边走时量旧的（边距不变），留在原处时量新的。
+    const bool follows = intent.PlayableFollows();
+    const double oldLeft = old.offset[0], oldBottom = old.offset[1];
+    const double oldRight = oldLeft + double(old.width - 1) * 128, oldTop = oldBottom + double(old.height - 1) * 128;
+    const std::array<double, 4> outer = follows ? std::array{oldLeft, oldBottom, oldRight, oldTop} : std::array{left, bottom, right, top};
+    if (p.left < outer[0] || p.bottom < outer[1] || p.right > outer[2] || p.top > outer[3])
+        return follows
+            ? ResizeFailure<TerrainResizeGeometry>("TERRAIN_RESIZE_PLAYABLE_OUTSIDE", "当前可玩范围超出了地图，量不出四边的边距；请先重新设定可玩范围。")
+            : ResizeFailure<TerrainResizeGeometry>("TERRAIN_RESIZE_PLAYABLE_CLIPPED", "新外矩形裁及当前可玩范围；请先明确缩小可玩范围。");
+    const std::array<double, 4> relative{(double(p.left) - outer[0]) / 128, (outer[2] - double(p.right)) / 128,
+        (double(p.bottom) - outer[1]) / 128, (outer[3] - double(p.top)) / 128};
     for (const auto value : relative)
         if (!std::isfinite(value) || value < 0 || value > 2048 || std::trunc(value) != value)
             return ResizeFailure<TerrainResizeGeometry>("TERRAIN_RESIZE_PLAYABLE_ALIGNMENT", "当前实际可玩范围不能精确投影到新整数地格边距。");
+    // 缩小时，边距加上游戏镜头要留的边以后至少还得剩一格，与单独改可玩范围的规则相同。
+    if (follows && (double(width) - relative[0] - relative[1] - cameraMargins[0] - cameraMargins[1] < 1
+            || double(height) - relative[2] - relative[3] - cameraMargins[2] - cameraMargins[3] < 1))
+        return ResizeFailure<TerrainResizeGeometry>("TERRAIN_RESIZE_PLAYABLE_EMPTY",
+            "按现在的边距，新尺寸里放不下可玩范围；请先改小边距，或者让可玩范围留在原处。");
+    // 镜头范围和它那一边的外边移动同样多，作者另外调过的差距照样保留。八个数依次是左下、右上、左上、右下。
+    auto camera = settings.cameraBounds;
+    if (follows) {
+        const std::array<double, 4> moved{left - oldLeft, bottom - oldBottom, right - oldRight, top - oldTop};
+        constexpr std::array<std::size_t, 8> side{0, 1, 2, 3, 0, 3, 2, 1};
+        for (std::size_t i = 0; i < camera.size(); ++i) {
+            const double value = double(camera[i]) + moved[side[i]];
+            if (!std::isfinite(value) || std::abs(value) > 16777216)
+                return ResizeFailure<TerrainResizeGeometry>("TERRAIN_RESIZE_COORDINATE", "镜头范围不能精确表示，地图未修改。");
+            camera[i] = static_cast<float>(value);
+        }
+        if (camera[0] >= camera[2] || camera[1] >= camera[3])
+            return ResizeFailure<TerrainResizeGeometry>("TERRAIN_RESIZE_PLAYABLE_EMPTY",
+                "按现在的边距，新尺寸里放不下镜头范围；请先改小边距，或者让可玩范围留在原处。");
+    }
     const std::size_t vertices = std::size_t(width + 1) * (height + 1), tiles = std::size_t(width) * height;
     // 先收齐完整候选及原网格保活材料，不在分配之后才检查预算。
     // 原网格验证、逐点搬移、MapEdge、Refresh的顶点/包围盒、writer验证与写出各自计量。
@@ -152,11 +180,12 @@ Result<TerrainResizeGeometry> ProjectTerrainResizeGeometry(const TerrainGridSnap
         output.settings = settings;
         for (std::size_t i = 0; i < 4; ++i) output.settings.cameraMargins[i] = static_cast<std::int32_t>(relative[i]);
         output.settings.flags |= 0x400u;
-        output.settings.playableWidth = static_cast<std::int32_t>((double(p.right) - p.left) / 128);
-        output.settings.playableHeight = static_cast<std::int32_t>((double(p.top) - p.bottom) / 128);
-        // cameraBounds八个F32逐字保持；未设0x400的来源也先按真实CameraMargins计算实际范围。
+        // 范围留在原处时cameraBounds八个F32逐字保持；未设0x400的来源也先按真实CameraMargins计算实际范围。
+        output.settings.cameraBounds = camera;
         output.playable = {static_cast<std::uint32_t>(relative[0]), static_cast<std::uint32_t>(relative[2]),
             width - static_cast<std::uint32_t>(relative[1]), height - static_cast<std::uint32_t>(relative[3])};
+        output.settings.playableWidth = static_cast<std::int32_t>(output.playable.east - output.playable.west);
+        output.settings.playableHeight = static_cast<std::int32_t>(output.playable.north - output.playable.south);
         auto edges = ApplyTerrainPlayableEdges(output.terrain, output.playable, std::min(limits.maximumWork, std::size_t{2048} * 2048));
         if (!edges.Succeeded()) return {{}, edges.diagnostics};
         RefreshTerrainDerived(output.terrain, 0, 0, width + 1, height + 1);

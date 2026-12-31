@@ -35,8 +35,16 @@ void LiveEditorToolsTests::ResizeToolsCaptureActualResourcesAndKeepOriginalUndo(
     auto request = f.Context(); request["terrain_binding"] = state.value("terrain_binding");
     request["west"] = -32; request["south"] = -32; request["east"] = 32; request["north"] = 32; request["dry_run"] = true;
     int beforeWrites = 0; f.tools->SetBeforeWrite([&] { ++beforeWrites; return false; });
+    // 不写时可玩范围跟着外边走；写了留在原处就留在原处。
+    const auto follows = f.tools->Invoke("edit_terrain_resize", request);
+    QVERIFY2(follows.value("ok").toBool(), qPrintable(Explain(follows)));
+    QCOMPARE(follows.value("changes").toObject().value("playable_after"), QJsonValue(QJsonArray{1, 1, 62, 62}));
+    QVERIFY(!follows.value("changes").toObject().value("preserve_playable").toBool());
+    request["keep_playable_area"] = true;
     const auto preview = f.tools->Invoke("edit_terrain_resize", request);
     QVERIFY2(preview.value("ok").toBool(), qPrintable(Explain(preview)));
+    QCOMPARE(preview.value("changes").toObject().value("playable_after"), QJsonValue(QJsonArray{33, 33, 62, 62}));
+    QVERIFY(preview.value("changes").toObject().value("preserve_playable").toBool());
     QVERIFY(!preview.value("applied").toBool() && !preview.value("map_saved").toBool());
     QVERIFY(preview.value("native_save_required").toBool());
     QCOMPARE(preview.value("changes").toObject().value("after_cells"), QJsonValue(QJsonArray{64, 64}));

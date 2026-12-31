@@ -74,6 +74,50 @@ inline void GeometryDirectionsAndLiteralBytes() {
     Require(Take(SerializeMapTerrain(fixture.grid)) == TerrainLiteral(), "pure projector never mutates source");
 }
 
+// 可玩范围跟着外边走：四边边距不变，镜头范围和它那一边移动同样多。
+inline void PlayableAreaFollowsTheEdges() {
+    Fixture fixture;
+    const auto settings = Settings(fixture);
+    struct Case { TerrainCanvasRectangle canvas; float left, bottom, right, top; int width, height; };
+    // 原来的镜头范围是[-1792,1536)²，可玩29×29；每扩32格就是4096。
+    for (const auto& c : {Case{{-32, 0, 32, 32}, -5888, -1792, 1536, 1536, 61, 29}, Case{{0, -32, 32, 32}, -1792, -5888, 1536, 1536, 29, 61},
+            Case{{0, 0, 64, 32}, -1792, -1792, 5632, 1536, 61, 29}, Case{{0, 0, 32, 64}, -1792, -1792, 1536, 5632, 29, 61},
+            Case{{-32, -64, 64, 32}, -5888, -9984, 5632, 1536, 93, 93}}) {
+        const TerrainResizeIntent intent{kTerrainResizeMovesPlayable, c.canvas};
+        const auto projected = Take(ProjectTerrainResizeGeometry(fixture.grid, settings, Margins, Rules(), intent));
+        Require(projected.settings.cameraMargins == settings.cameraMargins, "margins stay when the playable area follows");
+        Require(projected.settings.playableWidth == c.width && projected.settings.playableHeight == c.height, "playable size grows with the canvas");
+        Require(projected.settings.cameraBounds == std::array<float, 8>{c.left, c.bottom, c.right, c.top, c.left, c.top, c.right, c.bottom},
+            "every camera side moves with its own edge");
+        const auto& h = projected.terrain.header;
+        const auto width = h.width - 1, height = h.height - 1;
+        Require(projected.playable == TerrainPlayableRectangle{1, 1, width - 2, height - 2}, "playable rectangle keeps the four margins");
+        for (std::uint32_t y = 0; y < height; ++y) for (std::uint32_t x = 0; x < width; ++x)
+            Require(projected.terrain.vertices[std::size_t(y) * h.width + x].IsMapEdge()
+                == (x < 1 || x >= width - 2 || y < 1 || y >= height - 2), "edge marks follow the new playable rectangle");
+        // 只有外缘标记和留在原处时不同，地形本身一样。
+        auto kept = Take(ProjectTerrainResizeGeometry(fixture.grid, settings, Margins, Rules(), {kTerrainResizeKeepsPlayable, c.canvas}));
+        Take(ApplyTerrainPlayableEdges(kept.terrain, projected.playable));
+        Require(Take(SerializeMapTerrain(kept.terrain)) == Take(SerializeMapTerrain(projected.terrain)), "terrain itself does not depend on the playable area");
+    }
+    // 作者另外调过的镜头范围，差距照样保留。
+    auto shifted = settings; shifted.cameraBounds[0] += 128; shifted.cameraBounds[4] += 128;
+    const auto moved = Take(ProjectTerrainResizeGeometry(fixture.grid, shifted, Margins, Rules(), {kTerrainResizeMovesPlayable, {-32, 0, 32, 32}}));
+    Require(moved.settings.cameraBounds[0] == -5760 && moved.settings.cameraBounds[4] == -5760 && moved.settings.cameraBounds[2] == 1536,
+        "an authored camera offset survives");
+    // 缩小：留在原处时会裁到可玩范围，跟着走就可以；边距太大时说明放不下。
+    const auto large = Take(ProjectTerrainResizeGeometry(fixture.grid, settings, Margins, Rules(), {kTerrainResizeMovesPlayable, {0, 0, 64, 64}}));
+    const TerrainCanvasRectangle smaller{0, 0, 32, 32};
+    const auto clipped = ProjectTerrainResizeGeometry(large.terrain, large.settings, Margins, Rules(), {kTerrainResizeKeepsPlayable, smaller});
+    Require(!clipped.Succeeded() && HasCode({clipped.diagnostics}, "TERRAIN_RESIZE_PLAYABLE_CLIPPED"), "a fixed playable area cannot be cut");
+    const auto back = Take(ProjectTerrainResizeGeometry(large.terrain, large.settings, Margins, Rules(), {kTerrainResizeMovesPlayable, smaller}));
+    Require(Take(back.settings.Serialize()) == Take(settings.Serialize()), "growing and shrinking again returns the original settings");
+    auto wide = large.settings; wide.cameraMargins = {20, 20, 1, 2}; wide.playableWidth = 24;
+    const auto empty = ProjectTerrainResizeGeometry(large.terrain, wide, Margins, Rules(), {kTerrainResizeMovesPlayable, smaller});
+    Require(!empty.Succeeded() && HasCode({empty.diagnostics}, "TERRAIN_RESIZE_PLAYABLE_EMPTY"), "margins that no longer fit are refused");
+    Require(DefaultPlayableRectangle(64, 96) == TerrainPlayableRectangle{6, 4, 58, 88}, "World Editor's default margins");
+}
+
 inline void GeometryRejectsInvalidDomainsAndBudgets() {
     Fixture fixture;
     const auto settings = Settings(fixture);
@@ -256,6 +300,7 @@ inline void ShadowOnlyResizeRemainsDirty() {
 
 inline void TestTerrainResizeGeometryCases() {
     GeometryDirectionsAndLiteralBytes();
+    PlayableAreaFollowsTheEdges();
     GeometryRejectsInvalidDomainsAndBudgets();
     AtomicResizeAndHistory();
     AbsentShadowAndBudgetCancellation();

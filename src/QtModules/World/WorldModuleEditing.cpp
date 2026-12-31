@@ -1676,6 +1676,7 @@ void WorldModule::UpdateOverlay() {
     }
     if (!terrainBlockSelecting_ && !terrainBlockPasting_ && CurrentTool() == Tool::Terrain && CurrentBrushKind() == MapData::TerrainBrushKind::Boundary)
         AppendTerrainBoundaryOverlay(lines);
+    AppendPlayableOutline(lines);
     if (!terrainBlockSelecting_ && !terrainBlockPasting_ && CurrentTool() == Tool::Terrain && CurrentBrushKind() == MapData::TerrainBrushKind::PathingRestriction)
         AppendPathingRestrictionOverlay(lines);
     // 笔刷落点：吸附到最近顶点，按实际作用范围画出（半径外半格为边界）。
