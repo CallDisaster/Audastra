@@ -248,7 +248,7 @@ void AlignLevelPlaceholders(ObjectType type, std::vector<ObjectRecord>& lniObjec
                     return Result<Records>::Failure("ObjectData.Import", "lni-parent-opaque-field",
                         "对象 " + (*owner)->key.rawcode + " 的字段 " + key.fieldId + " 无法安全继承写出。");
                 }
-                if (key.fieldId.size() != 4 || key.fieldId.find('\0') != std::string::npos ||
+                if (!IsFieldId(key.fieldId) ||
                     std::holds_alternative<bool>(field.value) || std::holds_alternative<RawcodeListValue>(field.value)) {
                     return Result<Records>::Failure("ObjectData.Import", "lni-parent-field-unencodable",
                         "对象 " + (*owner)->key.rawcode + " 的字段 " + key.fieldId + " 无法编码为原生物编值。");

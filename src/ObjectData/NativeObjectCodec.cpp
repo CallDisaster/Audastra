@@ -653,11 +653,11 @@ Status NativeObjectDocument::AddModification(
             "native-object-type-mismatch",
             "对象类型与当前 native 文档不匹配。");
     }
-    if (requestedModification.fieldId.size() != 4 || requestedModification.fieldId.find('\0') != std::string::npos) {
+    if (!IsFieldId(requestedModification.fieldId)) {
         return Status::Failure(
             std::string(kSubsystem),
             "native-field-id-invalid",
-            "native modification 的字段 ID 必须恰好为 4 字节 rawcode。");
+            "native modification 的字段 ID 必须是三个或四个字节，且不能包含 NUL。");
     }
     ModificationKey modification = requestedModification;
     const auto maximumIndex = static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
@@ -721,8 +721,9 @@ Status NativeObjectDocument::AddModification(
 
     // 构建新的 ModificationStorage
     ModificationStorage newStorage;
+    newStorage.fieldId.fill(std::byte{0});
     std::copy_n(
-        reinterpret_cast<const std::byte*>(modification.fieldId.data()), 4,
+        reinterpret_cast<const std::byte*>(modification.fieldId.data()), modification.fieldId.size(),
         newStorage.fieldId.begin());
     newStorage.valueType = valueType;
     newStorage.levelOrVariation = 0;

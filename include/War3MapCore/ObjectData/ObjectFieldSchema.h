@@ -53,6 +53,7 @@ struct ObjectFieldDefinition {
     std::string sort;
     bool displayNameResolved = false;
     std::unordered_map<std::string, std::string> metadata;
+    std::int32_t order = 0;    // metadata 里的行号；同一列有几个字段时，游戏认排在前面的。
 };
 
 // rawcode 为当前对象或继承的原版对象；baseCode 为其 SLK code。

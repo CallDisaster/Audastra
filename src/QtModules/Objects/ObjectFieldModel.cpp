@@ -97,8 +97,8 @@ void ObjectFieldModel::RebuildRows() {
                     row.reason = tr("字段值无法按原版元数据类型解析");
                 }
             } else {
-                // 无游戏资料仍允许已知原生四字节字段的既有值编辑，不创建猜测映射。
-                row.editable = modification.key.fieldId.size() == 4;
+                // 无游戏资料仍允许已知原生字段的既有值编辑，不创建猜测映射。
+                row.editable = IsFieldId(modification.key.fieldId);
                 row.reason = tr("未加载字段元数据");
             }
             row.editable = row.editable && !modification.valueWasOpaque &&

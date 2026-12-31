@@ -255,6 +255,25 @@ void TestSevenTypesRoundTrip() {
     }
 }
 
+// 原版有一个字段的编号只有三个字母（Crs），文件里在后面补零。
+void TestShortFieldId() {
+    auto created = NativeObjectDocument::CreateEmpty(ObjectType::Ability);
+    const ObjectKey curse{ObjectType::Ability, "A001"};
+    Check(created.value->AddCustomObject("A001", "Acrs").Succeeded()
+        && created.value->AddModification(curse, {"Crs", 1, 1}, NativeValueType::Unreal, 0.25f).Succeeded(), "a field name of three letters can be added");
+    for (const std::string& wrong : {std::string{}, std::string("Cr"), std::string("Crs\0", 4), std::string("Crs12")})
+        Check(!created.value->AddModification(curse, {wrong, 1, 1}, NativeValueType::Unreal, 0.5f).Succeeded(), "other lengths are refused");
+    const auto bytes = NativeObjectCodec(ObjectType::Ability).Serialize(*created.value);
+    Check(bytes.Succeeded(), "it is written");
+    if (!bytes.Succeeded()) return;
+    const std::string_view wire(reinterpret_cast<const char*>(bytes.value->data()), bytes.value->size());
+    Check(wire.find(std::string_view("Crs\0\2\0\0\0\1\0\0\0\1\0\0\0", 16)) != wire.npos, "with a zero behind it, like the World Editor writes it");
+    const NativeObjectCodec codec(ObjectType::Ability);
+    const auto again = ParseOwned(codec, *bytes.value);
+    Check(again && again->Objects().size() == 1 && again->Objects()[0].modifications.size() == 1
+        && again->Objects()[0].modifications[0].key == ModificationKey{"Crs", 1, 1}, "and read back under the same name");
+}
+
 void TestSingleFieldEdit() {
     constexpr std::array types{
         ObjectType::Unit,
@@ -2293,6 +2312,7 @@ void TestNewCustomFromModifiedOriginalKeepsActualWireTypes() {
 
 int main(int argc, char** argv) {
     TestSevenTypesRoundTrip();
+    TestShortFieldId();
     TestSingleFieldEdit();
     TestStringEditPreservesNeighbors();
     TestFailClosedInputs();

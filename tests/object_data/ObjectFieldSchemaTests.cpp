@@ -60,6 +60,8 @@ void Synthetic() {
         {{"ID", "Hbz1"}, {"field", "Data"}, {"slk", "AbilityData"}, {"type", "int"}, {"repeat", "4"}, {"data", "1"}, {"useSpecific", "AHbz,ACbz"}},
         {{"ID", "Ocl1"}, {"field", "Data"}, {"slk", "AbilityData"}, {"type", "unreal"}, {"repeat", "4"}, {"data", "1"}, {"useSpecific", "AOcl"}},
         {{"ID", "adur"}, {"field", "Dur"}, {"slk", "AbilityData"}, {"type", "unreal"}, {"repeat", "4"}},
+        {{"ID", "Crs"}, {"field", "Data"}, {"slk", "AbilityData"}, {"type", "unreal"}, {"repeat", "4"}, {"data", "1"}, {"useSpecific", "Acrs,ACcs"}},
+        {{"ID", "Blo2"}, {"field", "Data"}, {"slk", "AbilityData"}, {"type", "unreal"}, {"repeat", "4"}, {"data", "2"}, {"useSpecific", "Ablo,ACbl.Afzy"}},
         {{"ID", "atp1"}, {"field", "Tip"}, {"slk", "Profile"}, {"type", "string"}, {"repeat", "3"}, {"index", "0"}},
         {{"ID", "alev"}, {"field", "levels"}, {"slk", "AbilityData"}, {"type", "int"}},
     });
@@ -96,6 +98,13 @@ void Synthetic() {
     const auto data = schema.MatchSourceField(ObjectType::Ability, "DataA1", blizzard);
     Check(data.definition && data.modification.fieldId == "Hbz1" && data.modification.level == 1u && data.modification.dataIndex == 1u && data.safeToEdit, "specific DataA level/data addressing");
     Check(!schema.MatchSourceField(ObjectType::Ability, "DataA1").definition, "no identity does not guess specialized data");
+    // 原版的两处例外：诅咒的字段编号只有三个字母；狂热那一格把逗号写成了点。
+    const auto miss = schema.MatchSourceField(ObjectType::Ability, "DataA1", {"A001", "Acrs"});
+    Check(miss.definition && miss.modification.fieldId == "Crs" && miss.safeToEdit && schema.FindNative(ObjectType::Ability, "Crs") && schema.MetadataComplete(ObjectType::Ability),
+        "a field name of three letters is a field like the others");
+    Check(schema.MatchSourceField(ObjectType::Ability, "DataB1", {"A002", "Afzy"}).modification.fieldId == "Blo2"
+        && schema.MatchSourceField(ObjectType::Ability, "DataB1", {"A003", "ACbl"}).modification.fieldId == "Blo2"
+        && !schema.MatchSourceField(ObjectType::Ability, "DataB1", {"A004", "Acrs"}).definition, "the abilities of a field are found whatever stands between them");
     Check(!schema.FindNative(ObjectType::Ability, "hbz1"), "native field ID remains case sensitive");
     Check(!schema.MatchSourceField(ObjectType::Unit, "buttonpos").definition, "compound source field remains ambiguous");
     Check(schema.MatchSourceField(ObjectType::Unit, "buttonpos", {}, 1).modification.fieldId == "ubpy", "explicit profile component resolves y");

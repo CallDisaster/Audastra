@@ -62,7 +62,7 @@ struct QueryState {
             std::set<std::string> fields;
             for (const auto& modification : record->modifications) {
                 // 未经原生投影的LNI字段不能按原版默认值推断类别。
-                if (modification.key.fieldId.size() != 4) return {};
+                if (!ObjectData::IsFieldId(modification.key.fieldId)) return {};
                 if (modification.key.fieldId != "ubdg" && modification.key.fieldId != "utco") continue;
                 if (!fields.insert(modification.key.fieldId).second || modification.key.level
                     || modification.key.dataIndex || modification.key.variation) return {};
@@ -88,7 +88,7 @@ struct QueryState {
             std::set<std::string> fields;
             for (const auto& modification : record->modifications) {
                 const auto& key = modification.key;
-                if (key.fieldId.size() != 4) return {};
+                if (!ObjectData::IsFieldId(key.fieldId)) return {};
                 if (key.fieldId != "aher" && key.fieldId != "aoro" && key.fieldId != "aorf") continue;
                 if (!fields.insert(key.fieldId).second || (key.level && *key.level != 0) || (key.dataIndex && *key.dataIndex != 0) || key.variation) return {};
                 if (key.fieldId == "aher") {

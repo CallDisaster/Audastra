@@ -38,6 +38,11 @@ struct ObjectKey {
     [[nodiscard]] bool operator==(const ObjectKey&) const noexcept = default;
 };
 
+// 字段编号在物编文件里占四个字节。原版有一个只有三个字母（诅咒的“丢失几率”，编号是 Crs），后面补零；再短的没有。
+[[nodiscard]] inline bool IsFieldId(std::string_view id) noexcept {
+    return (id.size() == 3 || id.size() == 4) && id.find('\0') == std::string_view::npos;
+}
+
 struct ModificationKey {
     std::string fieldId;
     std::optional<std::uint32_t> level;

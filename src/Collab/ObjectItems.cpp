@@ -193,7 +193,7 @@ bool Sound(const ObjectKey& key, const ObjectItem& item) {
     for (const auto& field : item.fields) {
         if (previous && !(Address(previous->key) < Address(field.key))) return false;
         previous = &field;
-        if (field.key.fieldId.size() != 4) return false; // 地图文件里字段只有四个字节的编号
+        if (!IsFieldId(field.key.fieldId)) return false;
         for (const auto& index : {field.key.level, field.key.dataIndex, field.key.variation}) if (index.value_or(0) > INT32_MAX) return false;
         if (!field.opaque && !LniObjectDocument::CheckModification(key.type, field.key, field.value).Succeeded()) return false;
     }

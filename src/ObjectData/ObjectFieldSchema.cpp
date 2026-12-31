@@ -64,7 +64,7 @@ std::string_view Text(const std::vector<std::byte>& bytes) {
     return text;
 }
 Rows Profile(std::string_view text) { return War3Map::Text::ParseProfile(text); }
-Result<Rows> Slk(std::string_view text, bool* complete = nullptr) {
+Result<Rows> Slk(std::string_view text, bool* complete = nullptr, std::unordered_map<std::string, int>* order = nullptr) {
     if (!text.starts_with("ID;")) return Result<Rows>::Failure("Object.Schema", "metadata-header", "metadata SLK 文件头无效。");
     std::map<int, std::map<int, std::string>> cells;
     int x = 1, y = 1;
@@ -94,9 +94,10 @@ Result<Rows> Slk(std::string_view text, bool* complete = nullptr) {
     Rows result;
     for (const auto& [rowNumber, row] : cells) {
         if (rowNumber == 1) continue;
-        if (!row.contains(1) || row.at(1).size() != 4) { if (complete) *complete = false; continue; }
+        if (!row.contains(1) || !IsFieldId(row.at(1))) { if (complete) *complete = false; continue; }
         if (complete && result.contains(row.at(1))) *complete = false;
         auto& fields = result[row.at(1)];
+        if (order) order->emplace(row.at(1), rowNumber);
         for (const auto& [column, value] : row) {
             const auto header = cells.at(1).find(column);
             if (header != cells.at(1).end()) fields[War3Map::Text::LowerAscii(header->second)] = value;
@@ -109,6 +110,17 @@ std::vector<std::string> Ids(const std::string& text) {
     for (const auto& part : Split(text)) {
         const auto id = Token(part);
         if (!id.empty() && id != "_" && id != "-") result.push_back(id);
+    }
+    return result;
+}
+// useSpecific、notSpecific 里的编号。游戏直接在整段文字里找，不管用什么隔开；原版 Blo2 那一行有一处把逗号写成了点。
+std::vector<std::string> SpecificIds(std::string_view text) {
+    std::vector<std::string> result;
+    for (std::size_t begin = 0; begin < text.size(); ++begin) {
+        auto end = begin;
+        while (end < text.size() && std::isalnum(static_cast<unsigned char>(text[end]))) ++end;
+        if (end > begin) result.emplace_back(text.substr(begin, end - begin));
+        begin = end;
     }
     return result;
 }
@@ -296,6 +308,7 @@ Result<ObjectFieldSchema> ObjectFieldSchema::Load(const FileReader& reader, cons
     }
     std::unordered_map<std::string, Rows> tables;
     std::unordered_map<std::string, bool> tableComplete;
+    std::unordered_map<std::string, std::unordered_map<std::string, int>> tableOrder;
     std::array<bool, 7> seenTypes{};
     for (const auto& source : options.sources.empty() ? DefaultSources() : options.sources) {
         const auto typeIndex = static_cast<unsigned>(source.type);
@@ -303,7 +316,7 @@ Result<ObjectFieldSchema> ObjectFieldSchema::Load(const FileReader& reader, cons
         if (!tables.contains(source.metadataFile)) {
             const auto bytes = read(source.metadataFile, true);
             bool complete = true;
-            auto parsed = bytes ? Slk(Text(*bytes), &complete) : Result<Rows>::Success({});
+            auto parsed = bytes ? Slk(Text(*bytes), &complete, &tableOrder[source.metadataFile]) : Result<Rows>::Success({});
             tableComplete[source.metadataFile] = bytes && complete && parsed.Succeeded() && !parsed.value->empty();
             if (!parsed.Succeeded()) {
                 diagnostics.push_back({DiagnosticSeverity::Warning, "Object.Schema", "metadata-invalid", "无效 metadata: " + source.metadataFile, std::nullopt});
@@ -318,6 +331,7 @@ Result<ObjectFieldSchema> ObjectFieldSchema::Load(const FileReader& reader, cons
             if (source.type == ObjectType::Unit && !Flag(metadata, "useunit") && !Flag(metadata, "usehero") && !Flag(metadata, "usebuilding")) continue;
             ObjectFieldDefinition field;
             field.objectType = source.type; field.fieldId = id; field.metadata = metadata;
+            field.order = tableOrder.at(source.metadataFile).at(id);
             field.sourceField = Get(metadata, "field"); field.sourceTable = Get(metadata, "slk");
             if (field.sourceField.empty() || field.sourceTable.empty()) { schema.metadataComplete_[typeIndex] = false; continue; }
             field.displayNameToken = Get(metadata, "displayname");
@@ -334,7 +348,7 @@ Result<ObjectFieldSchema> ObjectFieldSchema::Load(const FileReader& reader, cons
             if (const auto found = choices.find(War3Map::Text::LowerAscii(field.valueType)); found != choices.end()) field.choices = found->second;
             field.repeat = Int(metadata, "repeat"); field.data = Int(metadata, "data"); field.index = Int(metadata, "index", -1);
             field.appendIndex = Int(metadata, "appendindex"); field.effectIndex = Int(metadata, "effectindex"); field.effectType = Get(metadata, "effecttype");
-            field.useSpecific = Ids(Get(metadata, "usespecific")); field.notSpecific = Ids(Get(metadata, "notspecific"));
+            field.useSpecific = SpecificIds(Get(metadata, "usespecific")); field.notSpecific = SpecificIds(Get(metadata, "notspecific"));
             field.useUnit = Flag(metadata, "useunit"); field.useHero = Flag(metadata, "usehero");
             field.useBuilding = Flag(metadata, "usebuilding"); field.useItem = Flag(metadata, "useitem"); field.useCreep = Flag(metadata, "usecreep");
             field.canBeEmpty = Flag(metadata, "canbeempty", false); field.minimum = Get(metadata, "minval"); field.maximum = Get(metadata, "maxval");
