@@ -78,6 +78,7 @@ int wmain(int argc, wchar_t** argv) {
         record(Record); Fn nextA = entry;
         Jump(gate(1), reinterpret_cast<void*>(hookA)); Jump(gate(0), gate(1));
         HookSite stock(at, original, true); Check(stock.Approved() && !stock.Chained(), "stock site accepted");
+        Check(JumpedToFile(at).empty() && JumpedToFile(1).empty(), "an untouched entry belongs to nobody");
         Attach(stock, nextA, gate(0)); setNext(nextA, Record);
         Check(!HookSite(at, original, false).Approved(), "unapproved points refuse existing jumps");
         auto chained = std::make_unique<HookSite>(at, original, true);
@@ -85,11 +86,14 @@ int wmain(int argc, wchar_t** argv) {
         const auto description = DescribeHookSite(at);
         Check(description.find("bytes=e9") != description.npos && description.find("jump_owner=" + std::filesystem::path(argv[2]).filename().string() + "+0x") != description.npos
             && chained->ObservationCount() >= 4, "test diagnostics identify actual bytes and module-relative target without fixed provider names");
+        Check(JumpedToFile(at) == std::filesystem::path(argv[2]).filename().string(), "a refusal can name the module that came first");
         std::array<unsigned char, 5> head{}; std::memcpy(head.data(), entry, 5);
         auto rejectTarget = [&](void* target) { Jump(reinterpret_cast<void*>(entry), target); Check(!HookSite(at, original, true).Approved(), "invalid jump target refused"); Patch(reinterpret_cast<void*>(entry), head); };
         rejectTarget(data()); rejectTarget(reinterpret_cast<void*>(entry));
         auto privateCode = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE); Check(privateCode, "owned private negative fixture");
-        rejectTarget(privateCode); VirtualFree(privateCode, 0, MEM_RELEASE);
+        rejectTarget(privateCode);
+        Jump(reinterpret_cast<void*>(entry), privateCode); Check(JumpedToFile(at).empty(), "memory without a file has no name");
+        Patch(reinterpret_cast<void*>(entry), head); VirtualFree(privateCode, 0, MEM_RELEASE);
         auto badTail = original; badTail[7] ^= 1; Patch(reinterpret_cast<void*>(at + 5), std::span(badTail).subspan(5));
         Check(!HookSite(at, original, true).Approved(), "changed tail refused"); Patch(reinterpret_cast<void*>(at + 5), std::span(original).subspan(5));
         Jump(gate(1), gate(0)); Check(!HookSite(at, original, true).Approved(), "cyclic chain refused"); Jump(gate(1), reinterpret_cast<void*>(hookA));

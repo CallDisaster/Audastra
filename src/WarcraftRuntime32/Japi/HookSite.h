@@ -30,6 +30,8 @@ private:
 // 事务由调用方统一开始/提交；核对实际修补的是获批入口，不跟随到先前回调正文。
 LONG AttachQualifiedHook(const HookSite& site, PVOID* next, PVOID callback) noexcept;
 [[nodiscard]] bool HookIsHead(std::uintptr_t site, const void* callback) noexcept;
+// 入口被别的程序改成跳转时，它跳进哪个文件（只有文件名）；不是跳转、或跳进没有文件的内存时为空。
+[[nodiscard]] std::string JumpedToFile(std::uintptr_t site);
 // 仅测试宿主启用后调用；输出相对模块位置，不执行跳转目标。
 std::string DescribeHookSite(std::uintptr_t site);
 }

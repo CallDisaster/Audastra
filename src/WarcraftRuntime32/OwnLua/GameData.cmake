@@ -18,7 +18,7 @@ add_library(audastra-own-lua-game STATIC "${CMAKE_CURRENT_LIST_DIR}/GameVm127.cp
     "${CMAKE_CURRENT_LIST_DIR}/GameImage127.cpp" "${CMAKE_CURRENT_LIST_DIR}/Pe32OriginalCode.cpp" "${CMAKE_CURRENT_LIST_DIR}/GameNativeProvider.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/GameNativeObserver.cpp" "${CMAKE_CURRENT_LIST_DIR}/OwnedLuaSession.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/WeatherTemplates.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/../Japi/GameSession.cpp")
+    "${CMAKE_CURRENT_LIST_DIR}/../Japi/GameSession.cpp" "${CMAKE_CURRENT_LIST_DIR}/../Japi/HookSite.cpp")
 target_link_libraries(audastra-own-lua-game PUBLIC audastra-own-lua-game-data audastra-own-lua-host
     audastra-japi-runtime PRIVATE audastra-own-lua-archive bcrypt audastra-detours)
 target_compile_definitions(audastra-own-lua-game PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)

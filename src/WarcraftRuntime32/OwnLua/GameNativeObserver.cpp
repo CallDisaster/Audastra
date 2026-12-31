@@ -1,6 +1,7 @@
 #include "GameNativeObserver.h"
 #include "GameVm127.h"
 #include "LuaEntryCommand.h"
+#include "../Japi/HookSite.h"
 #include "../RuntimeFiles.h"
 #include "audastra_japi.h"
 
@@ -306,6 +307,12 @@ std::uintptr_t __fastcall ObserveVmDestroy(std::uintptr_t vm, std::uintptr_t) no
     catch (...) { self->Fail("清理 Lua 所属游戏 VM 时发生异常。"); }
     return self->destroyVm(vm);
 }
+// 别的插件先改过这个位置：不覆盖它，说清楚是谁、怎么办。
+std::string EntryTaken(std::uintptr_t entry) {
+    const auto file = Japi::JumpedToFile(entry);
+    return (file.empty() ? std::string("别的插件") : "“" + file + "”")
+        + "已经改过 Game.dll 里的同一个位置，自带的 Lua 环境没法和它一起用。先把这个插件移出游戏文件夹，或者在设置里换一个没有它的游戏文件夹，再测试。";
+}
 }
 
 bool InstallGameNativeObserver(std::shared_ptr<GameImage127> image, GameNativeHandlers handlers, std::string& error) {
@@ -321,11 +328,10 @@ bool InstallGameNativeObserver(std::shared_ptr<GameImage127> image, GameNativeHa
     constexpr unsigned char supplement[]{0xe8, 0x0b, 0x00, 0x00, 0x00, 0xe9, 0x36, 0x00, 0x00, 0x00};
     constexpr unsigned char run[]{0x55, 0x8b, 0xec, 0x56, 0x57, 0x8b, 0xf2};
     constexpr unsigned char destroy[]{0x55, 0x8b, 0xec, 0x6a, 0xff};
-    if (!image->Matches(kRegisterRva, registration) || !image->Matches(kInitializeRva, initialization)
-        || !image->Matches(kSupplementRva, supplement)
-        || (ownedLua && (!image->Matches(kRunRva, run) || !image->Matches(kDestroyVmRva, destroy)))) {
-        error = "Game.dll 的 native 观察入口已变化，拒绝覆盖。"; return false;
-    }
+    struct Entry { std::uintptr_t rva; std::span<const unsigned char> original; bool used; };
+    for (const auto& entry : {Entry{kRegisterRva, registration, true}, Entry{kInitializeRva, initialization, true},
+            Entry{kSupplementRva, supplement, true}, Entry{kRunRva, run, ownedLua}, Entry{kDestroyVmRva, destroy, ownedLua}})
+        if (entry.used && !image->Matches(entry.rva, entry.original)) { error = EntryTaken(image->Base() + entry.rva); return false; }
     auto owned = std::make_unique<Observer>();
     owned->registerNative = reinterpret_cast<RegisterFunction>(image->Base() + kRegisterRva);
     owned->initialize = reinterpret_cast<InitializeFunction>(image->Base() + kInitializeRva);

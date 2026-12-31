@@ -108,6 +108,13 @@ bool HookIsHead(std::uintptr_t site, const void* callback) noexcept {
     std::array<unsigned char, 5> bytes{};
     return Copy(site, bytes.data(), bytes.size()) && bytes[0] == 0xe9 && Jump(site, bytes.data()) == reinterpret_cast<std::uintptr_t>(callback);
 }
+std::string JumpedToFile(std::uintptr_t site) {
+    std::array<unsigned char, 5> bytes{};
+    if (!Copy(site, bytes.data(), bytes.size()) || bytes[0] != 0xe9) return {};
+    const auto owner = Owner(Jump(site, bytes.data()));
+    const auto offset = owner.rfind("+0x");
+    return offset == owner.npos ? std::string{} : owner.substr(0, offset);
+}
 std::string DescribeHookSite(std::uintptr_t site) {
     std::array<unsigned char, 32> code{};
     std::size_t count = code.size();
