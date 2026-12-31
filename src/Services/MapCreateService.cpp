@@ -54,8 +54,7 @@ std::vector<std::byte> Terrain(std::uint32_t width, std::uint32_t height) {
         const bool edge = x < width && y < height
             && (x < playable.west || x >= playable.east || y < playable.south || y >= playable.north);
         b.UInt(8192, 2); b.UInt(edge ? 24576 : 8192, 2); b.UInt(0, 1);
-        // 固定变体保证重复生成一致；不复制原版随机纹理分布或猜测其 PRNG。
-        b.UInt(0, 1); b.UInt(0xf2, 1);
+        b.UInt(MapData::NewGroundVariation(x, y), 1); b.UInt(0xf2, 1);
     }
     return std::move(b.data);
 }

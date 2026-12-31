@@ -69,6 +69,8 @@ std::uint8_t RandomVariation(std::uint32_t seed, std::uint32_t x, std::uint32_t 
     return 0;
 }
 
+constexpr std::uint32_t kNewGroundSeed = 0x57334741; // 随便定的数；改了它，记在工程里的扩大步骤重放出来就不一样了
+
 struct Footprint {
     double cx = 0, cy = 0, radius = 0;
     std::uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0; // 包含范围 [x0,x1]×[y0,y1]
@@ -256,6 +258,11 @@ std::optional<TerrainBrushFootprint> GetTerrainBrushFootprint(
     return TerrainBrushFootprint{terrain.header.offset[0] + at->cx * tile,
         terrain.header.offset[1] + at->cy * tile, (at->radius + 0.5) * tile,
         at->x0, at->y0, at->x1 + 1, at->y1 + 1};
+}
+
+std::uint8_t NewGroundVariation(std::uint32_t x, std::uint32_t y) noexcept {
+    const auto cliff = CoordinateRandom(kNewGroundSeed + 1, x, y) % 3;
+    return static_cast<std::uint8_t>(RandomVariation(kNewGroundSeed, x, y) | cliff << 5);
 }
 
 Result<std::vector<std::byte>> SerializeMapTerrain(const TerrainGridSnapshot& terrain) {

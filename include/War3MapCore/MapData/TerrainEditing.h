@@ -14,6 +14,8 @@ namespace War3Map::MapData {
 
 // 原样写出头与每顶点 7 字节原始字段；位置与水基础高度由原始字段推导，不写回。
 [[nodiscard]] Result<std::vector<std::byte>> SerializeMapTerrain(const TerrainGridSnapshot& terrain);
+// 新铺的地面（新建、扩大地图）用哪种纹理花样、哪种悬崖花样：比例和原版编辑器一样，同一个位置每次都一样。
+[[nodiscard]] std::uint8_t NewGroundVariation(std::uint32_t x, std::uint32_t y) noexcept;
 
 // 由原始字段重算 [x0,x1)×[y0,y1) 顶点的位置与水基础高度，再重算包围盒与未解析纹理计数。
 void RefreshTerrainDerived(TerrainGridSnapshot& terrain, std::uint32_t x0, std::uint32_t y0, std::uint32_t x1, std::uint32_t y1);

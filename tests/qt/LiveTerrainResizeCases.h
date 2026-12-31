@@ -61,14 +61,14 @@ void LiveEditorToolsTests::ResizeToolsCaptureActualResourcesAndKeepOriginalUndo(
     QVERIFY(!applied.value("map_saved").toBool());
     QCOMPARE(undo->count(), 1); QCOMPARE(undoEvents.count(), 1); QCOMPARE(reloads.count(), 0);
     QCOMPARE(f.project.mapEdits_.get(), session); QCOMPARE(f.project.mapDataUndoStack_, undo);
-    QCOMPARE(terrainBytes(), R::TerrainLiteral(-32, -32, 32, 32));
+    QCOMPARE(terrainBytes(), R::VariedTerrainLiteral(-32, -32, 32, 32));
     QCOMPARE(R::Take(session->Snapshot().Units()->Serialize()), originalUnits);
     QCOMPARE(R::Take(session->Snapshot().Doodads()->Serialize()), originalDoodads);
     QCOMPARE(f.Fingerprint(), originalTriggers); QCOMPARE(f.project.triggerUndoStack_->count(), 0);
     QVERIFY(!f.tools->Invoke("edit_terrain_resize", write).value("ok").toBool()); QCOMPARE(undo->count(), 1);
     undo->undo(); QCOMPARE(terrainBytes(), originalTerrain);
     QCOMPARE(R::Take(session->Snapshot().Settings()->Serialize()), originalSettings);
-    undo->redo(); QCOMPARE(terrainBytes(), R::TerrainLiteral(-32, -32, 32, 32));
+    undo->redo(); QCOMPARE(terrainBytes(), R::VariedTerrainLiteral(-32, -32, 32, 32));
     auto again = f.Context(); again["terrain_binding"] = f.tools->Invoke("get_terrain_edit_state", {}).value("terrain_binding");
     again["west"] = 0; again["south"] = 0; again["east"] = 64; again["north"] = 64; again["dry_run"] = false;
     const auto unchanged = f.tools->Invoke("edit_terrain_resize", again);
@@ -93,7 +93,7 @@ void LiveEditorToolsTests::ResizeToolsCaptureActualResourcesAndKeepOriginalUndo(
     QVERIFY2(boundsPreview.value("ok").toBool(), qPrintable(Explain(boundsPreview)));
     QVERIFY(boundsPreview.value("changes").toObject().value("has_changes").toBool());
     QVERIFY(!boundsPreview.value("applied").toBool() && !boundsPreview.value("map_saved").toBool());
-    QCOMPARE(f.Context(), expandedContext); QCOMPARE(terrainBytes(), R::TerrainLiteral(-32, -32, 32, 32));
+    QCOMPARE(f.Context(), expandedContext); QCOMPARE(terrainBytes(), R::VariedTerrainLiteral(-32, -32, 32, 32));
     QCOMPARE(undo->count(), 1); QCOMPARE(f.project.mapEdits_.get(), session); QCOMPARE(reloads.count(), 0);
     // 没有伪造来源信号；实际startup winner变化须由下一次捕获/复核发现。
     QVERIFY(IO::WriteFileBytes(native.gameRoot / "WorldEditData.txt", R::Text(
@@ -102,5 +102,5 @@ void LiveEditorToolsTests::ResizeToolsCaptureActualResourcesAndKeepOriginalUndo(
     // 新请求允许采用新规则；旧物理W3E若变化则必须拒绝而不清原Undo。
     QVERIFY(WriteFile(f.source.filePath("map/war3map.w3e"), Bytes(R::TerrainLiteral(-32, 0, 32, 32))));
     QVERIFY(!f.tools->Invoke("edit_terrain_resize", again).value("ok").toBool());
-    QCOMPARE(terrainBytes(), R::TerrainLiteral(-32, -32, 32, 32)); QCOMPARE(undo->count(), 1);
+    QCOMPARE(terrainBytes(), R::VariedTerrainLiteral(-32, -32, 32, 32)); QCOMPARE(undo->count(), 1);
 }

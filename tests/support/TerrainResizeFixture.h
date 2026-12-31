@@ -3,6 +3,7 @@
 #include "TerrainBoundsFixture.h"
 #include "../TerrainCornerRampFixtures.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/MapData/TerrainEditing.h"
 
 #include <bit>
 
@@ -39,6 +40,18 @@ inline Bytes TerrainLiteral(int west = 0, int south = 0, int east = 32, int nort
             edge = int(x) + west < 1 || int(x) + west >= 30 || int(y) + south < 1 || int(y) + south >= 30;
         Put(bytes, 8192, 2); Put(bytes, 8192u | (edge ? 0x4000u : 0), 2);
         Put(bytes, 0, 1); Put(bytes, unsigned((sx + sy * 3) % 16), 1); Put(bytes, 2, 1);
+    }
+    return bytes;
+}
+// 上面是 0.8.4 和更早的版本扩大出来的样子；现在新格子的纹理花样按位置另挑，别的一样。
+inline Bytes VariedTerrainLiteral(int west, int south, int east, int north) {
+    auto bytes = TerrainLiteral(west, south, east, north);
+    constexpr std::size_t header = 45, vertex = 7, variation = 5;
+    const auto width = unsigned(east - west), height = unsigned(north - south);
+    for (unsigned y = 0; y <= height; ++y) for (unsigned x = 0; x <= width; ++x) {
+        const auto oldX = int(x) + west, oldY = int(y) + south;
+        if (oldX < 0 || oldX > 32 || oldY < 0 || oldY > 32)
+            bytes[header + (std::size_t(y) * (width + 1) + x) * vertex + variation] = std::byte{NewGroundVariation(x, y)};
     }
     return bytes;
 }

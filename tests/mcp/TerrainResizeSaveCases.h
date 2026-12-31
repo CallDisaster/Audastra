@@ -46,7 +46,8 @@ void TestTerrainResizeSaveTransport() {
     mixed = canonical; mixed.bounds.emplace(); verify(mixed, false, "SAVE_STROKE_RESIZE_INVALID");
     mixed = canonical; mixed.blockPaste.emplace(); verify(mixed, false, "SAVE_STROKE_RESIZE_INVALID");
     mixed = canonical; mixed.resize->algorithm = MapData::kTerrainResizeMovesPlayable; verify(mixed, true);
-    mixed = canonical; mixed.resize->algorithm = 3; verify(mixed, false, "TERRAIN_RESIZE_INTENT");
+    mixed.resize->algorithm = MapData::kTerrainResizeKeepsPlayable; verify(mixed, true);
+    mixed.resize->algorithm = 4; verify(mixed, false, "TERRAIN_RESIZE_INTENT");
     mixed = canonical; mixed.resize->canvas.east = mixed.resize->canvas.west; verify(mixed, false, "TERRAIN_RESIZE_INTENT");
     mixed = canonical; mixed.resize->canvas.east = 4096; verify(mixed, false, "TERRAIN_RESIZE_DIMENSION");
     Services::MapEditTerrainStroke ordinary; ordinary.brush.kind = MapData::TerrainBrushKind::Raise;

@@ -85,7 +85,7 @@ void WorldTerrainBoundsTests::ResizeControlsUseActualRulesAndSingleUndo() {
     QVERIFY2(c.Outcome() == QStringLiteral("applied"), qPrintable(c.status->text()));
     QCOMPARE(project.mapDataUndoStack_->count(), 1);
     disconnect(pendingObserver); QVERIFY(guardedUndo); QVERIFY(!project.HasPendingTerrainCommit());
-    QCOMPARE(ResizeWorldCases::Terrain(project), R::TerrainLiteral(-32, -32, 32, 32));
+    QCOMPARE(ResizeWorldCases::Terrain(project), R::VariedTerrainLiteral(-32, -32, 32, 32));
     const auto shadow = project.MapEdits()->TerrainResizeShadowDraft();
     QVERIFY(shadow.Succeeded() && shadow.value->present);
     QCOMPARE(shadow.value->bytes, R::ShadowLiteral(-32, -32, 32, 32, true));
@@ -95,7 +95,7 @@ void WorldTerrainBoundsTests::ResizeControlsUseActualRulesAndSingleUndo() {
     QCOMPARE(R::Take(project.MapEdits()->Snapshot().Doodads()->Serialize()), beforeDoodads);
     project.mapDataUndoStack_->undo(); QCOMPARE(ResizeWorldCases::Terrain(project), beforeTerrain);
     QCOMPARE(R::Take(project.MapEdits()->Snapshot().Settings()->Serialize()), beforeSettings);
-    project.mapDataUndoStack_->redo(); QCOMPARE(ResizeWorldCases::Terrain(project), R::TerrainLiteral(-32, -32, 32, 32));
+    project.mapDataUndoStack_->redo(); QCOMPARE(ResizeWorldCases::Terrain(project), R::VariedTerrainLiteral(-32, -32, 32, 32));
     // 走世界页真实范围按钮；扩边后必须读取当前65×65顶点，不能回用磁盘33×33。
     Controls bounds(module.Widget());
     bounds.read->click(); QTRY_VERIFY_WITH_TIMEOUT(!bounds.Busy(), 15000);
@@ -109,7 +109,7 @@ void WorldTerrainBoundsTests::ResizeControlsUseActualRulesAndSingleUndo() {
     QCOMPARE(project.MapEdits()->Terrain()->header.width, std::uint32_t{65});
     QCOMPARE(project.MapEdits()->Snapshot().Settings()->playableWidth, 26);
     project.mapDataUndoStack_->undo();
-    QCOMPARE(ResizeWorldCases::Terrain(project), R::TerrainLiteral(-32, -32, 32, 32));
+    QCOMPARE(ResizeWorldCases::Terrain(project), R::VariedTerrainLiteral(-32, -32, 32, 32));
     QCOMPARE(R::Take(project.MapEdits()->Snapshot().Settings()->Serialize()), R::Take(expected.Serialize()));
     QCOMPARE(R::Take(Sha256File(fixture.archive->SourcePath())), sourceSha);
 }

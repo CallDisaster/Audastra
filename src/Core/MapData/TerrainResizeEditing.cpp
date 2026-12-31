@@ -18,7 +18,7 @@ constexpr std::size_t MaximumWork = 16u * 1024u * 1024u;
 
 Status ValidateTerrainResizeIntent(const TerrainResizeIntent& intent) {
     const auto& r = intent.canvas;
-    if ((intent.algorithm != kTerrainResizeKeepsPlayable && intent.algorithm != kTerrainResizeMovesPlayable)
+    if (intent.algorithm < kTerrainResizeCopiesEdge || intent.algorithm > kTerrainResizeKeepsPlayable
         || r.west >= r.east || r.south >= r.north)
         return Status::Failure("Terrain.Resize", "TERRAIN_RESIZE_INTENT", "外矩形需要已知的算法和非空整数地格范围。");
     const auto width = std::int64_t(r.east) - r.west, height = std::int64_t(r.north) - r.south;
@@ -170,8 +170,10 @@ Result<TerrainResizeGeometry> ProjectTerrainResizeGeometry(const TerrainGridSnap
         for (std::uint32_t y = 0; y <= height; ++y) for (std::uint32_t x = 0; x <= width; ++x) {
             const auto sx = std::clamp(std::int64_t(x) + r.west, std::int64_t{0}, std::int64_t(old.width - 1));
             const auto sy = std::clamp(std::int64_t(y) + r.south, std::int64_t{0}, std::int64_t(old.height - 1));
-            // 算法1确定性保留最近边缘的全部原始字段，包括variation；不猜实际权重重新抽签。
-            output.terrain.vertices[std::size_t(y) * (width + 1) + x] = source.vertices[std::size_t(sy) * old.width + sx];
+            auto& vertex = output.terrain.vertices[std::size_t(y) * (width + 1) + x];
+            vertex = source.vertices[std::size_t(sy) * old.width + sx];
+            const bool added = sx != std::int64_t(x) + r.west || sy != std::int64_t(y) + r.south;
+            if (added && intent.algorithm != kTerrainResizeCopiesEdge) vertex.variationRaw = NewGroundVariation(x, y);
         }
         for (std::uint32_t y = 0; y < height; ++y) for (std::uint32_t x = 0; x < width; ++x) {
             const auto sw = y * (width + 1) + x;

@@ -4,6 +4,9 @@
 #include "War3MapCore/MapData/TerrainResizeEditing.h"
 #include "War3MapCore/Services/TerrainResizeEditService.h"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <limits>
 
 namespace AudastraTest::TerrainResizeCases {
@@ -116,6 +119,38 @@ inline void PlayableAreaFollowsTheEdges() {
     const auto empty = ProjectTerrainResizeGeometry(large.terrain, wide, Margins, Rules(), {kTerrainResizeMovesPlayable, smaller});
     Require(!empty.Succeeded() && HasCode({empty.diagnostics}, "TERRAIN_RESIZE_PLAYABLE_EMPTY"), "margins that no longer fit are refused");
     Require(DefaultPlayableRectangle(64, 96) == TerrainPlayableRectangle{6, 4, 58, 88}, "World Editor's default margins");
+}
+
+// 新地面接着最近的边延伸，纹理花样按位置重新挑；原来的地面一格不动。旧版本写下的步骤照旧整格照抄。
+inline void NewGroundPicksItsOwnVariations() {
+    Fixture fixture;
+    const auto settings = Settings(fixture);
+    const auto& before = fixture.grid;
+    const TerrainCanvasRectangle canvas{-32, -32, 64, 32};
+    for (const auto algorithm : {kTerrainResizeCopiesEdge, kTerrainResizeMovesPlayable, kTerrainResizeKeepsPlayable}) {
+        const auto projected = Take(ProjectTerrainResizeGeometry(before, settings, Margins, Rules(), {algorithm, canvas}));
+        const auto& h = projected.terrain.header;
+        for (std::uint32_t y = 0; y < h.height; ++y) for (std::uint32_t x = 0; x < h.width; ++x) {
+            const int oldX = static_cast<int>(x) + canvas.west, oldY = static_cast<int>(y) + canvas.south;
+            const int fromX = std::clamp(oldX, 0, static_cast<int>(before.header.width) - 1);
+            const int fromY = std::clamp(oldY, 0, static_cast<int>(before.header.height) - 1);
+            const auto& from = before.vertices[static_cast<std::size_t>(fromY) * before.header.width + static_cast<std::size_t>(fromX)];
+            const auto& now = projected.terrain.vertices[std::size_t(y) * h.width + x];
+            Require(now.groundHeightRaw == from.groundHeightRaw && now.textureAndFlagsRaw == from.textureAndFlagsRaw
+                && now.cliffAndLayerRaw == from.cliffAndLayerRaw, "new ground continues the nearest edge");
+            const bool picked = algorithm != kTerrainResizeCopiesEdge && (fromX != oldX || fromY != oldY);
+            Require(now.variationRaw == (picked ? NewGroundVariation(x, y) : from.variationRaw), "only new ground picks a variation");
+        }
+    }
+    std::array<int, 18> ground{}; std::array<int, 3> cliff{};
+    for (std::uint32_t y = 0; y < 256; ++y) for (std::uint32_t x = 0; x < 256; ++x) {
+        const auto raw = NewGroundVariation(x, y);
+        ++ground.at(raw & 31u); ++cliff.at(raw >> 5);
+    }
+    const auto about = [](int count, double share) { return std::abs(count / 65536.0 - share) < 0.01; };
+    for (std::size_t i = 0; i < ground.size(); ++i)
+        Require(about(ground[i], i % 4 == 0 || i > 15 ? 0.149 : i % 4 == 1 ? 0.017 : 0.004) && ground[i] > 0, "World Editor's share of every variation");
+    for (const auto count : cliff) Require(about(count, 1.0 / 3), "cliff variations are equally common");
 }
 
 inline void GeometryRejectsInvalidDomainsAndBudgets() {
@@ -301,6 +336,7 @@ inline void ShadowOnlyResizeRemainsDirty() {
 inline void TestTerrainResizeGeometryCases() {
     GeometryDirectionsAndLiteralBytes();
     PlayableAreaFollowsTheEdges();
+    NewGroundPicksItsOwnVariations();
     GeometryRejectsInvalidDomainsAndBudgets();
     AtomicResizeAndHistory();
     AbsentShadowAndBudgetCancellation();

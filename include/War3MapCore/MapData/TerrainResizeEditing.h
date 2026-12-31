@@ -13,9 +13,11 @@ struct TerrainCanvasRectangle {
     bool operator==(const TerrainCanvasRectangle&) const = default;
 };
 
-// 外矩形变了，可玩范围怎么办。工程文件里记的就是这两个数。
-inline constexpr std::uint8_t kTerrainResizeKeepsPlayable = 1; // 可玩范围和镜头范围留在原来的世界位置
+// 外矩形变了，可玩范围怎么办。工程文件里记的就是这几个数。
+// 新地面都是把最近的边往外延伸：1 连纹理花样也照抄，会一条一条地重复；2 和 3 每格重新挑，和原版编辑器一样。
+inline constexpr std::uint8_t kTerrainResizeCopiesEdge = 1; // 0.8.4 和更早的版本写下的：可玩范围和镜头范围留在原来的世界位置
 inline constexpr std::uint8_t kTerrainResizeMovesPlayable = 2; // 四边的边距不变，两个范围跟着外边走（原版编辑器默认这样）
+inline constexpr std::uint8_t kTerrainResizeKeepsPlayable = 3; // 两个范围留在原来的世界位置
 
 struct TerrainResizeIntent {
     std::uint8_t algorithm = kTerrainResizeKeepsPlayable;
