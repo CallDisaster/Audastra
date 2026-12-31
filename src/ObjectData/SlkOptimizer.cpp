@@ -321,6 +321,16 @@ struct Promotion {
     std::vector<ObjectModification> original;       // 原自定义物体的全部修改，用于回读比较
 };
 
+// 空的文字写进表里，游戏当成没有这一格。原版表里这一列也有空着的，游戏就照顾得到；一处都没空过的（例如单位的默认主动技能），
+// 游戏拿来就用，碰到没有的直接出错退出。
+bool HasEmptyCells(const RawSlkTable& table, int column) {
+    return std::ranges::any_of(table.rows, [&](const auto& row) {
+        const auto& cells = table.cells.at(row.second);
+        const auto cell = cells.find(column);
+        return cell == cells.end() || DecodeToken(cell->second).empty();
+    });
+}
+
 struct Planner {
     const SlkOptimizerInput& input;
     const MapData::StringTableDocument* strings;
@@ -394,13 +404,16 @@ struct Planner {
         }
         const auto table = TableFor(family, *definition, match.sourceKey);
         if (!table || !promotion.hasRow[*table]) return "表中没有对应列或行";
+        const auto& target = family.tables[*table].second;
+        const auto column = target.columns.at(match.sourceKey);
+        if (isString && text.empty() && !HasEmptyCells(target, column)) return "这一列在原版表里从来不空";
         std::string token;
         if (isString) {
             const auto quoted = StringToken(text);
             if (!quoted) return "文本含引号、分号或换行";
             token = *quoted;
         } else token = text;
-        promotion.rows[*table][family.tables[*table].second.columns.at(match.sourceKey)] = token;
+        promotion.rows[*table][column] = token;
         return std::nullopt;
     }
 };

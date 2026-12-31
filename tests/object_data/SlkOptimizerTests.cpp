@@ -55,6 +55,8 @@ struct Fixture {
             {{"ID", "uhpm"}, {"field", "HP"}, {"slk", "UnitBalance"}, {"type", "int"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
             {{"ID", "ussc"}, {"field", "scale"}, {"slk", "UnitUI"}, {"type", "real"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
             {{"ID", "uabi"}, {"field", "abilList"}, {"slk", "UnitAbilities"}, {"type", "abilityList"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
+            {{"ID", "udaa"}, {"field", "auto"}, {"slk", "UnitAbilities"}, {"type", "abilCode"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
+            {{"ID", "uhab"}, {"field", "heroAbilList"}, {"slk", "UnitAbilities"}, {"type", "abilityList"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
             {{"ID", "unam"}, {"field", "Name"}, {"slk", "Profile"}, {"type", "string"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
             {{"ID", "utub"}, {"field", "Ubertip"}, {"slk", "Profile"}, {"type", "string"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
             {{"ID", "ubpx"}, {"field", "Buttonpos"}, {"slk", "Profile"}, {"index", "0"}, {"type", "int"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
@@ -75,7 +77,8 @@ struct Fixture {
             {{"unitUIID", "hfoo"}, {"file", "units\\human\\Footman\\Footman"}, {"scale", "1"}}, {{"unitUIID", "Hpal"}, {"file", "units\\human\\Paladin"}, {"scale", "1.1"}}});
         game["Units/UnitBalance.slk"] = Table({"unitBalanceID", "HP"}, {{{"unitBalanceID", "hfoo"}, {"HP", "420"}}, {{"unitBalanceID", "Hpal"}, {"HP", "650"}}});
         game["Units/UnitWeapons.slk"] = Table({"unitWeapID", "dmgplus1"}, {{{"unitWeapID", "hfoo"}, {"dmgplus1", "11"}}});
-        game["Units/UnitAbilities.slk"] = Table({"unitAbilID", "abilList"}, {{{"unitAbilID", "hfoo"}, {"abilList", "Adef"}}, {{"unitAbilID", "Hpal"}, {"abilList", "_"}}});
+        game["Units/UnitAbilities.slk"] = Table({"unitAbilID", "auto", "abilList", "heroAbilList"}, {
+            {{"unitAbilID", "hfoo"}, {"auto", "_"}, {"abilList", "Adef"}}, {{"unitAbilID", "Hpal"}, {"auto", "_"}, {"abilList", "_"}, {"heroAbilList", "AHhb"}}});
         game["Units/HumanUnitFunc.txt"] = "[hfoo]\r\nButtonpos=0,0\r\nArt=ReplaceableTextures\\CommandButtons\\BTNFootman.blp\r\n";
         game["Units/HumanUnitStrings.txt"] = "[hfoo]\r\nName=Footman\r\nUbertip=\"Basic, sturdy unit.\"\r\n";
         game["Units/CampaignUnitStrings.txt"] = "// campaign\r\n[ncmp]\r\nName=Campaign Unit\r\n";
@@ -271,6 +274,32 @@ void NothingToConvert() {
     Check(result.Succeeded() && result.value->replacements.empty() && result.value->convertedObjects == 0, "no custom objects means no changes");
 }
 
+// 清空了的文字：原版表里有空格子的列照常写进表；从来没空过的列写进去游戏会出错，留在物编文件里。
+void EmptiedText() {
+    Fixture fixture;
+    if (!fixture.schema) return;
+    auto units = NativeObjectDocument::CreateEmpty(ObjectType::Unit);
+    const ObjectKey hero{ObjectType::Unit, "H001"};
+    Check(units.value->AddCustomObject("H001", "Hpal").Succeeded(), "custom hero with emptied texts");
+    for (const auto* field : {"udaa", "uabi", "uhab"})
+        Check(units.value->AddModification(hero, {field}, NativeValueType::String, std::string{}).Succeeded(), "emptied text");
+    fixture.map["war3map.w3u"] = Encode(ObjectType::Unit, *units.value);
+    const auto result = OptimizeObjectDataToSlk(fixture.Input());
+    Check(result.Succeeded() && result.value->convertedObjects == 1 && result.value->residualFields == 2, "two emptied texts stay in the object file");
+    if (!result.Succeeded()) return;
+    const auto* table = Find(*result.value, "Units\\UnitAbilities.slk");
+    auto row = table ? RowOf(Text(table->bytes), "H001") : std::map<std::string, std::string>{};
+    Check(row["auto"] == "_" && row["abillist"] == "_" && row["heroabillist"].empty(), "columns that are never empty in the game's table keep the parent's cell");
+    const auto* objects = Find(*result.value, "war3map.w3u");
+    const auto parsed = objects ? NativeObjectCodec(ObjectType::Unit).Parse(objects->bytes) : CodecParseResult{};
+    const auto* document = dynamic_cast<const NativeObjectDocument*>(parsed.document.get());
+    const auto* kept = document ? document->FindObject(hero) : nullptr;
+    Check(kept && !kept->parentRawcode && kept->modifications.size() == 2 && std::ranges::all_of(kept->modifications, [](const auto& modification) {
+        const auto* text = std::get_if<std::string>(&modification.value);
+        return text && text->empty() && (modification.key.fieldId == "udaa" || modification.key.fieldId == "uabi");
+    }), "both stay as empty texts");
+}
+
 // 几个文件都写了同一个键：抄给自定义物体的必须是游戏先读到的那一份，节写在哪一类的文件里、大小写如何都一样。
 void FirstDefinitionIsInherited() {
     Fixture fixture;
@@ -293,6 +322,7 @@ void FirstDefinitionIsInherited() {
 
 int main() {
     UnitsAndAbilities();
+    EmptiedText();
     FirstDefinitionIsInherited();
     LniRejected();
     NothingToConvert();
