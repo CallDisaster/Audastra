@@ -6,18 +6,21 @@ void RegisterMapCreateTool(McpServer& server) {
     ToolDefinition tool;
     tool.name = "create_map_candidate";
     tool.permission = ToolPermission::Save;
-    tool.description = "生成原创经典空地图，当前仅 classic-lordaeron-64-flat-v1：64×64 洛丹伦平地、"
-        "1 名人类玩家、中心开始点、无对战初始化。输出与工作目录均须不存在。复用正式脚本构建和保存服务；"
+    tool.description = "生成原创经典空地图，当前仅 classic-lordaeron-64-flat-v1：洛丹伦平地、"
+        "1 名人类玩家、中心开始点、无对战初始化。width/height 为地格数，32 到 256 之间 32 的倍数，不填为 64×64。"
+        "输出与工作目录均须不存在。复用正式脚本构建和保存服务；"
         "不切换活动工程，不宣称原版或游戏验证。工具/游戏根由宿主配置。";
     tool.maxResponseBytes = 64 * 1024;
     const QJsonObject text{{"type", "string"}};
+    const QJsonObject side{{"type", "integer"}, {"minimum", static_cast<int>(Services::kMapCreateMinimumSide)},
+        {"maximum", static_cast<int>(Services::kMapCreateMaximumSide)}, {"multipleOf", static_cast<int>(Services::kMapCreateSideStep)}};
     tool.inputSchema = BasicSchema({{"profile", QJsonObject{{"type", "string"},
             {"enum", QJsonArray{QString::fromLatin1(Services::kClassicFlatMapProfile.data())}}}},
-        {"name", text}, {"author", text}, {"output_path", text}, {"workspace_path", text}},
+        {"name", text}, {"author", text}, {"output_path", text}, {"workspace_path", text}, {"width", side}, {"height", side}},
         {"profile", "name", "output_path", "workspace_path"});
     tool.handler = [&server](const QJsonObject& parameters) -> QJsonValue {
         for (auto it = parameters.begin(); it != parameters.end(); ++it)
-            if (it.key() != "profile" && it.key() != "name" && it.key() != "author"
+            if (it.key() != "profile" && it.key() != "name" && it.key() != "author" && it.key() != "width" && it.key() != "height"
                 && it.key() != "output_path" && it.key() != "workspace_path")
                 return Failure("MCP_CREATE_FIELD_UNSUPPORTED", "新建请求含未支持字段。");
         if (server.Workspace() && server.Workspace()->HasActiveTransaction())
@@ -40,6 +43,13 @@ void RegisterMapCreateTool(McpServer& server) {
         request.options.profile = parameters.value("profile").toString().toUtf8().toStdString();
         request.options.name = parameters.value("name").toString().toUtf8().toStdString();
         request.options.author = parameters.value("author").toString().toUtf8().toStdString();
+        for (const auto& [field, cells] : {std::pair{"width", &request.options.width}, std::pair{"height", &request.options.height}}) {
+            const auto value = parameters.value(field);
+            if (value.isUndefined()) continue;
+            // 不是整数的一律当 0，由共用检查说明能选哪些。
+            *cells = value.isDouble() && value.toDouble() == value.toInt(-1) && value.toInt(-1) > 0
+                ? static_cast<std::uint32_t>(value.toInt()) : 0;
+        }
         const auto result = Services::CreateMapCandidate(request);
         if (!result.Succeeded() || !result.value) return Failure(result);
         auto response = DiagnosticsJson(result.diagnostics);

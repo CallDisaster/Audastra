@@ -341,6 +341,38 @@ void TestOptionalRealLuaTutorialCreate() {
         "map header code is emitted before the generated trigger functions");
 }
 
+// 宽高各自可选：地形、通行图、可玩范围和镜头都按选的大小写，出生点在正中。
+void TestOptionalRealCreateSizes() {
+    const auto game = ObjectV1EnvironmentPath(L"FORGE_WORLD_GAME_ROOT");
+    if (game.empty()) { std::cout << "SKIP real map create sizes: FORGE_WORLD_GAME_ROOT unset\n"; return; }
+    TempDirectory scratch;
+    for (const auto& [width, height] : {std::pair{32u, 32u}, std::pair{160u, 96u}, std::pair{256u, 256u}}) {
+        MapCreateRequest request;
+        request.options.width = width; request.options.height = height;
+        const auto name = std::to_string(width) + "x" + std::to_string(height);
+        request.target = scratch.Path() / (name + ".w3x"); request.workspace = scratch.Path() / name;
+        request.toolRoot = request.gameRoot = game;
+        const auto created = CreateMapCandidate(request);
+        Require(created.Succeeded() && created.value, "a map of the chosen size is created");
+        auto opened = MapArchiveSession::Open(created.value->path);
+        Require(opened.Succeeded(), "reopen the created map");
+        const auto terrain = opened.value->ReadMember("war3map.w3e"), pathing = opened.value->ReadMember("war3map.wpm"),
+            settings = opened.value->ReadMember("war3map.w3i");
+        Require(terrain.Succeeded() && pathing.Succeeded() && settings.Succeeded(), "terrain members exist");
+        const auto grid = MapData::ParseMapTerrain(*terrain.value);
+        const auto info = MapData::MapSettings::Parse(*settings.value);
+        Require(grid.Succeeded() && info.Succeeded(), "terrain and settings parse");
+        const auto& header = grid.value->Snapshot()->header;
+        Require(header.width == width + 1 && header.height == height + 1 && header.offset[0] == -64.0f * width && header.offset[1] == -64.0f * height,
+            "terrain has the chosen size around the world origin");
+        Require(pathing.value->size() == 16 + std::size_t{16} * width * height, "pathing has four cells per tile");
+        Require(info.value->playableWidth == int(width) - 12 && info.value->playableHeight == int(height) - 12
+            && info.value->cameraMargins == std::array<std::int32_t, 4>{6, 6, 4, 8}, "default margins whatever the size");
+        const float left = -64.0f * width + 10 * 128, right = 64.0f * width - 10 * 128, bottom = -64.0f * height + 6 * 128, top = 64.0f * height - 10 * 128;
+        Require(info.value->cameraBounds == std::array<float, 8>{left, bottom, right, top, left, top, right, bottom}, "camera bounds follow the size");
+    }
+}
+
 // 改动不影响脚本时沿用作者原脚本，避免本机函数库版本不同改写 war3map.j；触发器有改动才写入重建结果。
 void TestOptionalRealScriptPreservation(bool withTemplate = false) {
     const auto ydwe = ObjectV1EnvironmentPath(L"FORGE_YDWE_ROOT");
@@ -2951,6 +2983,15 @@ void TestMapCreationRejectsUnboundedOrExistingInputs() {
     options.profile = "classic-lordaeron-128-flat-v1";
     Require(!ValidateMapCreateOptions(options).Succeeded(), "unproven dimension is not inferred");
     options.profile = std::string(kClassicFlatMapProfile);
+    for (const auto& [width, height] : {std::pair{32u, 256u}, std::pair{256u, 32u}, std::pair{160u, 96u}}) {
+        options.width = width; options.height = height;
+        Require(ValidateMapCreateOptions(options).Succeeded(), "every size World Editor offers is accepted");
+    }
+    for (const auto bad : {0u, 31u, 48u, 65u, 288u, 0xffffffe0u}) for (const bool wide : {false, true}) {
+        options.width = wide ? bad : 64u; options.height = wide ? 64u : bad;
+        Require(HasCode(ValidateMapCreateOptions(options).diagnostics, "CREATE_SIZE_INVALID"), "other sizes are refused");
+    }
+    options.width = options.height = kMapCreateDefaultSide;
     for (const auto& bad : {std::string(), std::string(129, 'x'), std::string("a\0b", 3),
             std::string("a\nb"), std::string("\xc0\xaf", 2)}) {
         options.name = bad;
@@ -3000,6 +3041,7 @@ int main() {
         TestClassicV1CommonMapSaveAndTemplateBoundary();
         TestOptionalRealClassicV1MapSave();
         TestOptionalRealLuaTutorialCreate();
+        TestOptionalRealCreateSizes();
         TestOptionalRealScriptPreservation();
         TestOptionalRealScriptPreservation(true);
         TestImportListFollowsTheFiles();

@@ -5,11 +5,14 @@
 namespace War3Map::Services {
 
 // 内建模板只编码编辑器自己生成的数据，不携带 Blizzard/YDWE 资源或地图脚本。
-// 当前唯一配置有原版新建样本；新尺寸/环境需各自验证，不能外推地形保存规则。
+// 当前唯一配置有原版新建样本；别的环境需各自验证，不能外推地形保存规则。
 inline constexpr std::string_view kClassicFlatMapProfile = "classic-lordaeron-64-flat-v1";
+// 宽高各自可选，单位为地格，与原版 1.27a “创建新地图”里能选的相同。
+inline constexpr std::uint32_t kMapCreateDefaultSide = 64, kMapCreateMinimumSide = 32, kMapCreateMaximumSide = 256, kMapCreateSideStep = 32;
 
 struct MapCreateOptions {
     std::string profile = std::string(kClassicFlatMapProfile);
+    std::uint32_t width = kMapCreateDefaultSide, height = kMapCreateDefaultSide;
     std::string name = "New map";
     std::string author;
     // 可选：随新地图写入的原创文件（例如 Lua 教程脚本）；名字为地图内相对路径，不能覆盖地图自身成员。

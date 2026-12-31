@@ -1,8 +1,10 @@
 #include "MainWindow.h"
 #include "AppHelpers.h"
 #include "../QtCommon/TemporaryFolders.h"
+#include "War3MapCore/MapData/TerrainBoundsEditing.h"
 #include "War3MapCore/Services/MapCreateService.h"
 
+#include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDirIterator>
@@ -10,6 +12,7 @@
 #include <QEventLoop>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -51,7 +54,24 @@ void MainWindow::CreateNewMap() {
     form->addRow(tr("名称"), name);
     form->addRow(tr("作者"), author);
     form->addRow(tr("地形"), new QLabel(tr("洛丹伦夏季 · 平地 · 无水"), &dialog));
-    form->addRow(tr("尺寸"), new QLabel(tr("64 × 64（可玩范围 52 × 52）"), &dialog));
+    auto* size = new QHBoxLayout;
+    const auto side = [&](const char* objectName, const QString& label) {
+        auto* box = new QComboBox(&dialog);
+        box->setObjectName(objectName);
+        box->setAccessibleName(label);
+        for (auto cells = War3Map::Services::kMapCreateMinimumSide; cells <= War3Map::Services::kMapCreateMaximumSide;
+                cells += War3Map::Services::kMapCreateSideStep)
+            box->addItem(QString::number(cells), cells);
+        box->setCurrentIndex(box->findData(War3Map::Services::kMapCreateDefaultSide));
+        return box;
+    };
+    auto* width = side("createMapWidth", tr("宽度"));
+    auto* height = side("createMapHeight", tr("高度"));
+    auto* playable = new QLabel(&dialog);
+    playable->setObjectName("createMapPlayable");
+    size->addWidget(width); size->addWidget(new QLabel(QStringLiteral("×"), &dialog)); size->addWidget(height);
+    size->addSpacing(8); size->addWidget(playable, 1);
+    form->addRow(tr("尺寸"), size);
     form->addRow(tr("玩家"), new QLabel(tr("1 名人类玩家 · 中心开始点"), &dialog));
     layout->addLayout(form);
     auto* error = new QLabel(&dialog);
@@ -60,19 +80,26 @@ void MainWindow::CreateNewMap() {
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->button(QDialogButtonBox::Ok)->setText(tr("创建…"));
     layout->addWidget(buttons);
-    const auto options = [name, author] {
+    const auto options = [name, author, width, height] {
         War3Map::Services::MapCreateOptions value;
+        value.width = width->currentData().toUInt();
+        value.height = height->currentData().toUInt();
         value.name = name->text().toUtf8().toStdString();
         value.author = author->text().toUtf8().toStdString();
         return value;
     };
-    const auto validate = [options, error, buttons] {
-        const auto result = War3Map::Services::ValidateMapCreateOptions(options());
+    const auto validate = [options, error, buttons, playable] {
+        const auto wanted = options();
+        const auto area = War3Map::MapData::DefaultPlayableRectangle(wanted.width, wanted.height);
+        playable->setText(tr("可玩范围 %1 × %2").arg(area.east - area.west).arg(area.north - area.south));
+        const auto result = War3Map::Services::ValidateMapCreateOptions(wanted);
         buttons->button(QDialogButtonBox::Ok)->setEnabled(result.Succeeded());
         error->setText(result.Succeeded() ? QString{} : Utf8(result.diagnostics.front().message));
     };
     connect(name, &QLineEdit::textChanged, &dialog, validate);
     connect(author, &QLineEdit::textChanged, &dialog, validate);
+    connect(width, &QComboBox::currentIndexChanged, &dialog, validate);
+    connect(height, &QComboBox::currentIndexChanged, &dialog, validate);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     validate();

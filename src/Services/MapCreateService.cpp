@@ -4,6 +4,7 @@
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/MapData/MapSettings.h"
 #include "War3MapCore/MapData/MapPlacements.h"
+#include "War3MapCore/MapData/TerrainBoundsEditing.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/TriggerDirectory.h"
 #include "War3MapCore/Trigger/TriggerEditing.h"
@@ -42,13 +43,16 @@ struct Bytes {
     void Text(std::string_view text) { Raw(text); UInt(0, 1); }
 };
 
-std::vector<std::byte> Terrain() {
+// 地图中心在世界原点；可玩范围按原版的默认边距。
+std::vector<std::byte> Terrain(std::uint32_t width, std::uint32_t height) {
+    const auto playable = MapData::DefaultPlayableRectangle(width, height);
     Bytes b;
     b.Raw("W3E!"); b.UInt(11); b.UInt('L', 1); b.UInt(0);
     b.UInt(6); b.Raw("LdrtLdroLdrgLrokLgrsLgrd"); b.UInt(2); b.Raw("CLdiCLgr");
-    b.UInt(65); b.UInt(65); b.Float(-4096); b.Float(-4096);
-    for (unsigned y = 0; y != 65; ++y) for (unsigned x = 0; x != 65; ++x) {
-        const bool edge = x < 64 && y < 64 && (x < 6 || x >= 58 || y < 4 || y >= 56);
+    b.UInt(width + 1); b.UInt(height + 1); b.Float(-64.0f * static_cast<float>(width)); b.Float(-64.0f * static_cast<float>(height));
+    for (std::uint32_t y = 0; y <= height; ++y) for (std::uint32_t x = 0; x <= width; ++x) {
+        const bool edge = x < width && y < height
+            && (x < playable.west || x >= playable.east || y < playable.south || y >= playable.north);
         b.UInt(8192, 2); b.UInt(edge ? 24576 : 8192, 2); b.UInt(0, 1);
         // 固定变体保证重复生成一致；不复制原版随机纹理分布或猜测其 PRNG。
         b.UInt(0, 1); b.UInt(0xf2, 1);
@@ -56,10 +60,11 @@ std::vector<std::byte> Terrain() {
     return std::move(b.data);
 }
 
-std::vector<std::byte> Pathing() {
-    Bytes b; b.Raw("MP3W"); b.UInt(0); b.UInt(256); b.UInt(256);
-    for (unsigned y = 0; y != 256; ++y) for (unsigned x = 0; x != 256; ++x)
-        b.UInt(x < 24 || x >= 232 || y < 16 || y >= 224 ? 0xce : 0x40, 1);
+std::vector<std::byte> Pathing(std::uint32_t width, std::uint32_t height) {
+    const auto playable = MapData::DefaultPlayableRectangle(width, height);
+    Bytes b; b.Raw("MP3W"); b.UInt(0); b.UInt(width * 4); b.UInt(height * 4);
+    for (std::uint32_t y = 0; y != height * 4; ++y) for (std::uint32_t x = 0; x != width * 4; ++x)
+        b.UInt(x < playable.west * 4 || x >= playable.east * 4 || y < playable.south * 4 || y >= playable.north * 4 ? 0xce : 0x40, 1);
     return std::move(b.data);
 }
 
@@ -67,8 +72,15 @@ MapData::MapSettings Settings(const MapCreateOptions& options) {
     MapData::MapSettings s;
     s.formatVersion = 25; s.saves = 0; s.editorVersion = 6052;
     s.mapName = options.name; s.author = options.author; s.recommendedPlayers = "1";
-    s.cameraBounds = {-2816, -3328, 2816, 2816, -2816, 2816, 2816, -3328};
-    s.cameraMargins = {6, 6, 4, 8}; s.playableWidth = 52; s.playableHeight = 52;
+    const auto playable = MapData::DefaultPlayableRectangle(options.width, options.height);
+    const auto at = [](std::uint32_t cell, std::uint32_t side) { return (static_cast<float>(cell) - static_cast<float>(side) / 2) * 128; };
+    // 镜头比可玩范围再往里收：左右各 4 格，上下各 2 格。
+    const float left = at(playable.west + 4, options.width), right = at(playable.east - 4, options.width),
+        bottom = at(playable.south + 2, options.height), top = at(playable.north - 2, options.height);
+    s.cameraBounds = {left, bottom, right, top, left, top, right, bottom};
+    for (std::size_t i = 0; i < s.cameraMargins.size(); ++i) s.cameraMargins[i] = static_cast<std::int32_t>(MapData::kDefaultPlayableMargins[i]);
+    s.playableWidth = static_cast<std::int32_t>(playable.east - playable.west);
+    s.playableHeight = static_cast<std::int32_t>(playable.north - playable.south);
     s.flags = 56340; s.tileset = 'L'; s.loadingBackground = -1; s.gameDataSet = -1;
     s.environment.fogStart = 3000; s.environment.fogEnd = 5000; s.environment.fogDensity = 0.5f;
     s.environment.fogColor.alpha = 255; s.environment.waterColor = {255, 255, 255, 255};
@@ -98,11 +110,11 @@ Result<std::vector<MapArchiveMember>> Seed(const MapCreateOptions& options,
     if (!doodads.Succeeded()) return Forward<SeedResult>(doodads.diagnostics);
     Bytes regions; regions.UInt(5); regions.UInt(0);
     Bytes cameras; cameras.UInt(0); cameras.UInt(0);
-    return SeedResult::Success({{"war3map.w3i", *settings.value}, {"war3map.w3e", Terrain()},
-        {"war3map.wpm", Pathing()}, {"war3mapUnits.doo", *placed.value}, {"war3map.doo", *doodads.value},
+    return SeedResult::Success({{"war3map.w3i", *settings.value}, {"war3map.w3e", Terrain(options.width, options.height)},
+        {"war3map.wpm", Pathing(options.width, options.height)}, {"war3mapUnits.doo", *placed.value}, {"war3map.doo", *doodads.value},
         {"war3map.wtg", encoded.value->wtg}, {"war3map.wct", encoded.value->wct},
         {"war3map.w3r", std::move(regions.data)}, {"war3map.w3c", std::move(cameras.data)},
-        {"war3map.wts", {}}, {"war3map.shd", std::vector<std::byte>(256 * 256)},
+        {"war3map.wts", {}}, {"war3map.shd", std::vector<std::byte>(std::size_t{options.width} * 4 * options.height * 4)},
         {"war3map.j", {}}});
 }
 
@@ -140,7 +152,10 @@ bool TextValid(std::string_view text, std::size_t maximum) {
 
 Status ValidateMapCreateOptions(const MapCreateOptions& options) {
     if (options.profile != kClassicFlatMapProfile)
-        return Status::Failure("MapCreate", "CREATE_PROFILE_UNSUPPORTED", "该新建地图配置尚未实现；不能外推尺寸或地形规则。");
+        return Status::Failure("MapCreate", "CREATE_PROFILE_UNSUPPORTED", "该新建地图配置尚未实现；不能外推地形规则。");
+    for (const auto side : {options.width, options.height})
+        if (side < kMapCreateMinimumSide || side > kMapCreateMaximumSide || side % kMapCreateSideStep)
+            return Status::Failure("MapCreate", "CREATE_SIZE_INVALID", "地图的宽和高须为 32 到 256 之间 32 的倍数。");
     if (options.name.empty() || !TextValid(options.name, 128) || !TextValid(options.author, 128))
         return Status::Failure("MapCreate", "CREATE_TEXT_INVALID", "地图名称不能为空；名称和作者须为至多 128 字节的 UTF-8 单行文本。");
     if (!options.initCustomScript.empty() && (options.initTriggerName.empty() || !TextValid(options.initTriggerName, 128)

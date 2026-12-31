@@ -1,6 +1,7 @@
 #include "MapCreateCommand.h"
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/Services/MapCreateService.h"
+#include <cwchar>
 #include <filesystem>
 #include <iostream>
 
@@ -19,6 +20,14 @@ int RunMapCreate(int argc, wchar_t** argv) {
     for (; index < argc; ++index) {
         const std::wstring_view option = argv[index];
         if (option == L"--ui-root" && index + 1 < argc) request.uiRoot = argv[++index];
+        else if (option == L"--size" && index + 2 < argc) {
+            // 只认整数；范围和 32 的倍数由共用检查说明。
+            const auto cells = [](const wchar_t* text) {
+                wchar_t* end = nullptr; const auto value = std::wcstoul(text, &end, 10);
+                return end == text || *end || *text == L'-' || value > 65536 ? 0u : static_cast<std::uint32_t>(value);
+            };
+            request.options.width = cells(argv[index + 1]); request.options.height = cells(argv[index + 2]); index += 2;
+        }
         else if (option == L"--init-trigger" && index + 1 < argc) request.options.initTriggerName = utf8(argv[++index]);
         else if (option == L"--init-code" && index + 1 < argc) request.options.initCustomScript.push_back(utf8(argv[++index]));
         else if (option == L"--header-code" && index + 1 < argc) request.options.headerCustomScript.push_back(utf8(argv[++index]));
