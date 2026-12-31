@@ -76,7 +76,7 @@ void EditorProject::WatchUiLibraries() {
                     tr("函数库 %1 已在磁盘上变化，已按新定义重新载入触发器。").arg(ids.join(QStringLiteral("、"))));
             } else {
                 AddDiagnostic(tr("警告"), tr("函数库"), tr("UI_LIBRARY_CHANGED"),
-                    tr("函数库 %1 已在磁盘上变化；触发器有未导出的修改，未自动重新载入。").arg(ids.join(QStringLiteral("、"))));
+                    tr("函数库 %1 已在磁盘上变化；触发器有没保存的修改，没有自动重新载入。").arg(ids.join(QStringLiteral("、"))));
             }
             WatchUiLibraries();
             emit UiLibrariesChanged(ids, reloaded);

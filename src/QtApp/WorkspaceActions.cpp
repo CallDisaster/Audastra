@@ -637,13 +637,13 @@ bool MainWindow::OpenWorkspacePathImpl(const std::filesystem::path& path, Archiv
         const War3Map::Trigger::TriggerInspection inspection =
             War3Map::Trigger::WtgWctCodec{}.Inspect(*project_->triggerDocument_);
         statusBar()->showMessage(
-            tr("已打开 · %1 个触发器 · %2 个 ECA · %3 个对象 · 源目录只读")
+            tr("已打开 · %1 个触发器 · %2 个 ECA · %3 个对象")
                 .arg(inspection.triggerCount)
                 .arg(inspection.ecaCount)
                 .arg(objectCount));
     } else {
         statusBar()->showMessage(
-            tr("已打开 · %1 个对象 · 触发器未就绪 · 源目录只读").arg(objectCount));
+            tr("已打开 · %1 个对象 · 触发器未就绪").arg(objectCount));
     }
     unsetCursor();
     UpdateBreadcrumb();
