@@ -18,6 +18,7 @@
 #include "TerrainResizeEditPreparation.h"
 #include "TerrainTextureSlotEditPreparation.h"
 #include "ProjectLuaModules.h"
+#include "MapFileWatch.h"
 #include "ProjectLuaFolder.h"
 #include "War3MapCore/Services/LuaFolderSave.h"
 #include <QScopedValueRollback>
@@ -704,6 +705,8 @@ private:
             {"map", QString::fromStdWString((archive_.empty() ? root_ : archive_).wstring())},
             {"source_sha256", QString::fromStdString(sourceSha)},
             {"source_change_suspected", project_.sourceChangeSuspected_},
+            {"map_file", project_.mapFileWatch_->State() == SourceFileState::Changed ? "changed_outside"
+                : project_.mapFileWatch_->State() == SourceFileState::Missing ? "missing" : "as_opened"},
             {"ui_catalog_sha256", catalog_ ? QString::fromStdString(catalog_->Sha256()) : QString{}},
             {"source_checked_in_this_call", false}};
         // 开图回执：图里有不在的插件留下的数据时才多 absent_plugins（按工程身份、修订和来源缓存，轮询不重复扫描）。
@@ -2680,7 +2683,7 @@ private:
                     return Mcp::Failure("LIVE_EDITOR_SAVE_PATH", "另存目标已存在或无法确认；请使用新的独立路径。");
             }
             QJsonValue previous(QJsonValue::Null);
-            if (inPlace) {
+            if (inPlace && std::filesystem::exists(path, error)) {
                 const auto original = Sha256File(path);
                 if (!original.Succeeded()) return Mcp::Failure(original);
                 previous = QJsonObject{{"path", QString::fromStdWString(path.wstring())}, {"sha256", QString::fromStdString(*original.value)}};
@@ -2697,7 +2700,11 @@ private:
             const auto stock = arguments.value("accept_stock_functions");
             if (!stock.isUndefined() && !stock.isBool())
                 return Mcp::Failure("LIVE_EDITOR_SAVE_ARGUMENT", "accept_stock_functions 须为布尔值。");
+            const auto replaceChanged = arguments.value("replace_changed_file");
+            if (!replaceChanged.isUndefined() && !replaceChanged.isBool())
+                return Mcp::Failure("LIVE_EDITOR_SAVE_ARGUMENT", "replace_changed_file 须为布尔值。");
             // 只对这一次保存有效；作者自己在界面上同意过的照旧有效。
+            QScopedValueRollback changedFile(project_.replaceChangedMapFile_, replaceChanged.toBool(false));
             QScopedValueRollback stockFunctions(project_.StockFunctionsAccepted(), project_.StockFunctionsAccepted() || stock.toBool(false));
             const bool succeeded = validation ? validationSave_(path)
                 : save_(path, inPlace, keepMinimap.toBool(false), shadow.toBool(false));
@@ -2718,6 +2725,9 @@ private:
                 if (refusedFor("SCRIPT_STOCK_FUNCTIONS_CONFIRM_REQUIRED"))
                     rejected.diagnostics.push_back({DiagnosticSeverity::Error, "MCP", "SCRIPT_STOCK_FUNCTIONS_NEXT_STEP",
                         "先把上面说的变化告诉作者。作者同意换回暴雪原版，就在保存时传 accept_stock_functions=true；想保留 YDWE 的写法，请作者先在设置里选择 YDWE 目录。", std::nullopt});
+                if (refusedFor("MAP_FILE_CHANGED_OUTSIDE"))
+                    rejected.diagnostics.push_back({DiagnosticSeverity::Error, "MCP", "MAP_FILE_CHANGED_NEXT_STEP",
+                        "先告诉作者：打开以后别的程序存过这张地图，那边的改动不在编辑器里。作者要留编辑器里的，就在保存时传 replace_changed_file=true（文件现在的样子会先备份）；要留文件里的，请作者点提示条上的“重新载入”。", std::nullopt});
                 if (refusedFor("RUNTIME_CONSENT_REQUIRED"))
                     rejected.diagnostics.push_back({DiagnosticSeverity::Error, "MCP", "RUNTIME_CONSENT_NEXT_STEP",
                         "先问作者是否同意把运行库放进这张地图。同意后用 map_runtime_query 读出当前修订和可用的包，用 map_runtime_set 批准，再保存；没有批准之前重试保存不会成功。", std::nullopt});
@@ -3801,10 +3811,12 @@ private:
         save.insert("keep_original_minimap", QJsonObject{{"type", "boolean"}, {"default", false}});
         save.insert("rebuild_terrain_shadow", QJsonObject{{"type", "boolean"}, {"default", false}});
         save.insert("accept_stock_functions", QJsonObject{{"type", "boolean"}, {"default", false}});
+        save.insert("replace_changed_file", QJsonObject{{"type", "boolean"}, {"default", false}});
         save.insert("lua_delete_sha256", QJsonObject{{"type", "string"}, {"pattern", "^[0-9a-f]{64}$"}});
         AddTool("editor_save_map", "通过原编辑器地图保存服务写回或另存；只因小地图无法生成而失败（MINIMAP_RISK_SAVE_AVAILABLE）时，"
             "作者同意后可传 keep_original_minimap=true 保留原小地图继续保存；rebuild_terrain_shadow=true 通过同一保存链重算阴影。"
             "没有 YDWE 时要把脚本里 YDWE 的写法换回暴雪原版（SCRIPT_STOCK_FUNCTIONS_CONFIRM_REQUIRED），作者同意后传 accept_stock_functions=true。"
+            "打开以后别的程序存过这张图时，写回会被拒绝（MAP_FILE_CHANGED_OUTSIDE）；作者同意换掉它才传 replace_changed_file=true，它现在的样子会先备份。"
             "源图是带官方签名的原版地图时，保存结果不带签名，warnings 里有 MAP_SAVE_STRONG_SIGNATURE_DROPPED", Mcp::ToolPermission::Save,
             Schema(save, {"project_identity", "expected_revision"}), [this](const QJsonObject& arguments) { return Save(arguments); });
         auto catalog = IdentityProperties();

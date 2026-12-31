@@ -1,21 +1,30 @@
 #include "MainWindow.h"
 #include "CampaignModule.h"
+#include "LiveEditorTools.h"
 #include "ObjectModule.h"
+#include "MapFileWatch.h"
 #include "MapSaveJob.h"
 #include "ProjectSaveJob.h"
 #include "RecoveryPoints.h"
+#include "SyntheticObjectCatalogFixture.h"
 
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 
+#include <QAbstractButton>
 #include <QApplication>
+#include <QDataStream>
 #include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QFileDialog>
 #include <QFileSystemWatcher>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSettings>
@@ -28,6 +37,8 @@
 
 #include <algorithm>
 #include <utility>
+
+#include <windows.h>
 
 const char* kWar3MapBuildStamp = "project-watch-integration-test";
 
@@ -49,6 +60,69 @@ QByteArray Read(const QString& path) {
 }
 
 constexpr auto kUnit = "[hfoo]\n_parent=\"hfoo\"\nuhpm=420\n";
+
+// 只有一张单位表的小地图，步兵的生命值认得出是谁存的。
+std::vector<std::byte> UnitTable(qint32 health) {
+    QByteArray table;
+    QDataStream out(&table, QIODevice::WriteOnly);
+    out.setByteOrder(QDataStream::LittleEndian);
+    out << qint32{2} << qint32{1}; out.writeRawData("hfoo", 4);
+    out << qint32{0} << qint32{1}; out.writeRawData("uhpm", 4);
+    out << qint32{0} << health << qint32{0} << qint32{0};
+    const auto* first = reinterpret_cast<const std::byte*>(table.constData());
+    return {first, first + table.size()};
+}
+
+bool WriteMap(const std::filesystem::path& path, qint32 health) {
+    std::error_code error;
+    std::filesystem::remove(path, error);
+    const std::vector<War3Map::Mpq::MpqBuildFile> files{{"war3map.w3u", UnitTable(health), false}};
+    return War3Map::Mpq::WriteMpqArchive(path, files).Succeeded();
+}
+
+bool HoldsHealth(const std::filesystem::path& path, qint32 health) {
+    const auto opened = War3Map::Mpq::MpqArchive::OpenReadOnly(path);
+    return opened.Succeeded() && opened.value->ReadFile("war3map.w3u").value == std::optional(UnitTable(health));
+}
+
+// 别的编辑器存图：先写在旁边，再整个换上去。
+bool SaveOutside(const std::filesystem::path& map, qint32 health) {
+    const auto other = std::filesystem::path(map).replace_extension(".other");
+    return WriteMap(other, health) && MoveFileExW(other.c_str(), map.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
+// 接下来弹出的询问点哪个按钮；没有这个按钮就关掉。文件选择框填 file。
+class Answer final {
+public:
+    explicit Answer(QString button, QString file = {}) : button_(std::move(button)), file_(std::move(file)) {
+        QObject::connect(&timer_, &QTimer::timeout, &timer_, [this] { Look(); });
+        timer_.start(20);
+    }
+    QString asked; // 问的是什么，空着是没有问
+
+private:
+    void Look() {
+        for (auto* widget : QApplication::topLevelWidgets()) {
+            if (!widget->isVisible()) continue;
+            if (auto* files = qobject_cast<QFileDialog*>(widget)) {
+                if (!file_.isEmpty()) files->selectFile(file_);
+                QDialog* dialog = files;
+                file_.isEmpty() ? dialog->reject() : dialog->accept();
+                return;
+            }
+            auto* box = qobject_cast<QMessageBox*>(widget);
+            if (!box) continue;
+            const auto buttons = box->buttons();
+            const auto found = std::ranges::find(buttons, button_, &QAbstractButton::text);
+            if (found == buttons.end()) { box->reject(); return; }
+            asked = box->windowTitle();
+            (*found)->click();
+            return;
+        }
+    }
+    QTimer timer_;
+    QString button_, file_;
+};
 }
 
 class ProjectWatchTests final : public QObject {
@@ -65,9 +139,27 @@ private slots:
     void PendingTerrainCommitTokensDoNotChangeRevision();
     void SavingAskedForWhileDrawingRunsAfterwards();
     void SavingAfterDrawingIgnoresTheCampaignPage();
+    void OutsideSaveIsReloadedByItself();
+    void OutsideSaveKeepsUnsavedEdits();
+    void MapWhoseFileWentAwayIsWrittenAgain();
 private:
     static bool ChangeHealth(MainWindow& window, std::int32_t health);
+    static qint32 Health(const MainWindow& window);
+    static bool HasCode(const MainWindow& window, const QString& code);
 };
+
+qint32 ProjectWatchTests::Health(const MainWindow& window) {
+    const auto* document = window.project_->objectDocuments_[0].get();
+    if (!document || document->Objects().size() != 1 || document->Objects().front().modifications.size() != 1) return -1;
+    const auto* value = std::get_if<std::int32_t>(&document->Objects().front().modifications.front().value);
+    return value ? *value : -1;
+}
+
+bool ProjectWatchTests::HasCode(const MainWindow& window, const QString& code) {
+    const auto& model = *window.project_->diagnosticsModel_;
+    for (int row = 0; row < model.rowCount(); ++row) if (model.item(row, 2)->text() == code) return true;
+    return false;
+}
 
 bool ProjectWatchTests::ChangeHealth(MainWindow& window, std::int32_t health) {
     auto* document = window.project_->objectDocuments_[0].get();
@@ -226,6 +318,182 @@ void ProjectWatchTests::SavingAfterDrawingIgnoresTheCampaignPage() {
     // 停在战役页上按的保存，还是战役的：不用等地形
     pending = window.project_->BeginPendingTerrainCommit(); window.SaveMapInPlace();
     QVERIFY(!window.campaignModule_->Dirty() && !window.afterTerrain_); QCOMPARE(Read(target), saved);
+}
+
+// 别的编辑器存了打开着的图：拦不住它。这边没有没存的修改就自己换成新的，停在原来那一页。
+void ProjectWatchTests::OutsideSaveIsReloadedByItself() {
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    const auto map = NativePath(fixture.filePath("open.w3x"));
+    QVERIFY(WriteMap(map, 420));
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    QVERIFY(!window.reloadMapByItself_); // 没有界面的时候由调用的一方决定
+    window.reloadMapByItself_ = true;
+    QVERIFY(window.OpenMapArchivePath(map));
+    window.ActivateModule("assets");
+    QCOMPARE(Health(window), 420);
+    QVERIFY(SaveOutside(map, 731));
+    QTRY_COMPARE_WITH_TIMEOUT(Health(window), 731, 8000);
+    QVERIFY(window.CurrentModule() == "assets" && window.projectNoticeBar_->isHidden() && window.EditsSaved());
+    QVERIFY(window.project_->archiveSession_->SourceLooksUntouched());
+
+    // 存坏了：这边照旧，写明原因，可以再试；又存了一张好的（这回直接往里写），接着自己换上。
+    QVERIFY(Write(fixture.filePath("open.w3x"), "not a map"));
+    QTRY_VERIFY_WITH_TIMEOUT(!window.projectNoticeBar_->isHidden(), 8000);
+    QCOMPARE(window.projectNoticeAction_->text(), QStringLiteral("再试一次"));
+    QVERIFY2(window.projectNoticeText_->text().contains(QStringLiteral("重新载入没有成功：")), qPrintable(window.projectNoticeText_->text()));
+    QCOMPARE(Health(window), 731);
+    window.projectNoticeAction_->click();
+    QVERIFY(!window.projectNoticeBar_->isHidden() && Health(window) == 731);
+    QVERIFY(WriteMap(NativePath(fixture.filePath("good.w3x")), 555));
+    QVERIFY(Write(fixture.filePath("open.w3x"), Read(fixture.filePath("good.w3x"))));
+    QTRY_COMPARE_WITH_TIMEOUT(Health(window), 555, 8000);
+    QVERIFY(window.projectNoticeBar_->isHidden());
+
+    // 手上正做着一件事：先说一声，做完再换。
+    QDialog question; question.setModal(true); question.show();
+    QVERIFY(SaveOutside(map, 640));
+    QTRY_VERIFY_WITH_TIMEOUT(!window.projectNoticeBar_->isHidden(), 8000);
+    QCOMPARE(window.projectNoticeText_->text(), QStringLiteral("地图被别的程序改过"));
+    QTest::qWait(700); QCOMPARE(Health(window), 555);
+    question.close();
+    QTRY_COMPARE_WITH_TIMEOUT(Health(window), 640, 8000);
+    QVERIFY(window.projectNoticeBar_->isHidden());
+
+    // 存成了和打开时一样的内容：没有什么要换的，也不用说。
+    const auto* session = window.project_->archiveSession_.get();
+    const auto same = Read(fixture.filePath("open.w3x"));
+    QSignalSpy told(window.project_->mapFileWatch_, &War3Map::QtProject::MapFileWatch::Changed);
+    QVERIFY(Write(fixture.filePath("open.w3x"), same));
+    QTest::qWait(3200);
+    QVERIFY(told.isEmpty() && window.project_->archiveSession_.get() == session && window.projectNoticeBar_->isHidden());
+}
+
+// 这边有没存的修改：什么都不丢，由作者决定留哪一份。
+void ProjectWatchTests::OutsideSaveKeepsUnsavedEdits() {
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    const auto key = QStringLiteral("mapSave/backupDirectory"); const auto backups = QSettings{}.value(key);
+    const auto restore = qScopeGuard([&] { if (backups.isValid()) QSettings{}.setValue(key, backups); else QSettings{}.remove(key); });
+    QSettings{}.setValue(key, fixture.filePath("backups"));
+    const auto name = fixture.filePath("open.w3x");
+    const auto map = NativePath(name);
+    QVERIFY(WriteMap(map, 420));
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    window.reloadMapByItself_ = true;
+    QVERIFY(window.OpenMapArchivePath(map));
+    QVERIFY(War3Map::Tests::InstallOwnedGameBase(*window.project_, War3Map::ObjectData::ObjectType::Unit, "hfoo"));
+    QVERIFY(ChangeHealth(window, 555));
+    QVERIFY(SaveOutside(map, 731));
+    QTRY_VERIFY_WITH_TIMEOUT(!window.projectNoticeBar_->isHidden(), 8000);
+    QCOMPARE(window.projectNoticeText_->text(), QStringLiteral("地图被别的程序改过 · 编辑器里还有没保存的修改"));
+    QCOMPARE(window.projectNoticeAction_->text(), QStringLiteral("重新载入"));
+    QCOMPARE(Health(window), 555);
+    window.projectNoticeDismiss_->click();
+    QVERIFY(window.projectNoticeBar_->isHidden());
+    QVERIFY(SaveOutside(map, 640)); // 又存了一次：再说一遍
+    QTRY_VERIFY_WITH_TIMEOUT(!window.projectNoticeBar_->isHidden(), 8000);
+
+    const auto theirs = Read(name);
+    QVERIFY(!window.RunMapSave({}, true, false)); // 没有人能回答：不保存，写明原因
+    QVERIFY(HasCode(window, "MAP_FILE_CHANGED_OUTSIDE"));
+    QCOMPARE(Read(name), theirs);
+    {
+        const Answer answer(QStringLiteral("取消"));
+        QVERIFY(!window.RunMapSave({}, true, true));
+        QCOMPARE(answer.asked, QStringLiteral("地图被别的程序改过"));
+        QVERIFY(window.saveCancelledByUser_);
+    }
+    QCOMPARE(Read(name), theirs);
+    QVERIFY(Health(window) == 555 && !window.EditsSaved() && !window.project_->savingMap_);
+    {
+        const Answer answer(QStringLiteral("换掉它，保存"));
+        QVERIFY(window.RunMapSave({}, true, true));
+        QVERIFY(!answer.asked.isEmpty());
+    }
+    QVERIFY(HoldsHealth(map, 555) && window.EditsSaved() && window.projectNoticeBar_->isHidden());
+    const auto kept = QDir(fixture.filePath("backups")).entryInfoList({"*.w3x"}, QDir::Files);
+    QCOMPARE(kept.size(), 1);
+    QCOMPARE(Read(kept.front().filePath()), theirs); // 那边的内容在备份里
+    {
+        const Answer answer(QStringLiteral("取消"));
+        QVERIFY(ChangeHealth(window, 666) && window.RunMapSave({}, true, true)); // 接着保存不再问
+        QVERIFY(answer.asked.isEmpty());
+    }
+
+    // 助手存图：没有得到作者同意就不存，并告诉它先去问；同意了的这一次照存。
+    QVERIFY(ChangeHealth(window, 700) && SaveOutside(map, 701));
+    QTRY_VERIFY_WITH_TIMEOUT(!window.projectNoticeBar_->isHidden(), 8000);
+    {
+        const Answer answer(QStringLiteral("取消"));
+        War3Map::QtApp::LiveEditorTools tools(*window.project_);
+        tools.SetSaveHandler([&](const std::filesystem::path& path, bool inPlace, bool, bool) { return window.RunMapSave(path, inPlace, true); });
+        const auto state = tools.Invoke("editor_state", {});
+        QCOMPARE(state.value("map_file").toString(), QStringLiteral("changed_outside"));
+        QJsonObject save{{"project_identity", state.value("project_identity")}, {"expected_revision", state.value("revision")}, {"in_place", true}};
+        const auto refused = QString::fromUtf8(QJsonDocument(tools.Invoke("editor_save_map", save)).toJson(QJsonDocument::Compact));
+        QVERIFY2(refused.contains("MAP_FILE_CHANGED_OUTSIDE") && refused.contains("MAP_FILE_CHANGED_NEXT_STEP"), qPrintable(refused));
+        QVERIFY(HoldsHealth(map, 701));
+        save.insert("replace_changed_file", true);
+        const auto saved = tools.Invoke("editor_save_map", save);
+        QVERIFY2(saved.value("saved").toBool(), qPrintable(QString::fromUtf8(QJsonDocument(saved).toJson())));
+        QVERIFY(HoldsHealth(map, 700) && answer.asked.isEmpty());
+        QCOMPARE(tools.Invoke("editor_state", {}).value("map_file").toString(), QStringLiteral("as_opened"));
+    }
+
+    // 另存为：两份都留着，以后编辑的是新的这一份。
+    const auto mine = fixture.filePath("mine.w3x");
+    QVERIFY(ChangeHealth(window, 777) && SaveOutside(map, 808));
+    {
+        const Answer answer(QStringLiteral("另存为…"), mine);
+        QVERIFY(window.RunMapSave({}, true, true));
+        QVERIFY(!answer.asked.isEmpty());
+    }
+    QVERIFY(HoldsHealth(map, 808) && HoldsHealth(NativePath(mine), 777));
+    QVERIFY(window.project_->sourceArchivePath_ == NativePath(mine));
+
+    // 重新载入会丢掉没存的修改，先问。
+    QVERIFY(ChangeHealth(window, 321) && SaveOutside(NativePath(mine), 909));
+    QTRY_VERIFY_WITH_TIMEOUT(!window.projectNoticeBar_->isHidden(), 8000);
+    {
+        const Answer answer(QStringLiteral("继续编辑"));
+        window.projectNoticeAction_->click();
+        QVERIFY(!answer.asked.isEmpty() && Health(window) == 321 && !window.projectNoticeBar_->isHidden());
+    }
+    {
+        const Answer answer(QStringLiteral("放弃修改并重新载入"));
+        window.projectNoticeAction_->click();
+        QVERIFY(!answer.asked.isEmpty() && Health(window) == 909 && window.projectNoticeBar_->isHidden());
+    }
+}
+
+// 文件被移走、删掉了：内容都在内存里，存档和恢复点照样写得出，保存时在原处重新写一份。
+void ProjectWatchTests::MapWhoseFileWentAwayIsWrittenAgain() {
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    const auto key = QStringLiteral("mapSave/backupDirectory"); const auto backups = QSettings{}.value(key);
+    const auto restore = qScopeGuard([&] { if (backups.isValid()) QSettings{}.setValue(key, backups); else QSettings{}.remove(key); });
+    QSettings{}.setValue(key, fixture.filePath("backups"));
+    const auto map = NativePath(fixture.filePath("open.w3x"));
+    QVERIFY(WriteMap(map, 420));
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    window.reloadMapByItself_ = true;
+    QVERIFY(window.OpenMapArchivePath(map));
+    QVERIFY(War3Map::Tests::InstallOwnedGameBase(*window.project_, War3Map::ObjectData::ObjectType::Unit, "hfoo"));
+    QVERIFY(std::filesystem::remove(map));
+    QTRY_VERIFY_WITH_TIMEOUT(!window.projectNoticeBar_->isHidden(), 10000);
+    QVERIFY(window.projectNoticeText_->text().startsWith(QStringLiteral("地图文件不在原来的地方了")));
+    QVERIFY(window.projectNoticeAction_->isHidden() && window.projectNoticeDismiss_->text() == QStringLiteral("知道了"));
+    QVERIFY(ChangeHealth(window, 555));
+    const auto kept = NativePath(fixture.filePath("kept.forge"));
+    QVERIFY2(window.SaveEditorProjectToPath(kept, true), qPrintable(window.statusBar()->currentMessage()));
+    {
+        const Answer answer(QStringLiteral("取消"));
+        QVERIFY(window.RunMapSave({}, true, true));
+        QVERIFY(answer.asked.isEmpty());
+    }
+    QVERIFY(HoldsHealth(map, 555) && window.EditsSaved() && window.projectNoticeBar_->isHidden());
+    QVERIFY(QDir(fixture.filePath("backups")).entryList({"*.w3x"}, QDir::Files).isEmpty());
+    MainWindow second(MainWindow::StartupMode::HeadlessProbe);
+    QVERIFY(second.OpenEditorProjectPath(kept));
+    QCOMPARE(Health(second), 555);
 }
 
 void ProjectWatchTests::DirectoryEventsDoNotDiscardEdits() {

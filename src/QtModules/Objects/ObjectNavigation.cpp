@@ -118,4 +118,14 @@ Shell::NavigationRestoreResult ObjectModule::RestoreNavigationBookmark(const QJs
     fields->horizontalScrollBar()->setValue(state.value("fieldHorizontal").toInt());
     return Result::Restored;
 }
+
+QJsonObject ObjectModule::CapturePlace() const {
+    return placeWhenShown_.isEmpty() ? EditorModule::CapturePlace() : placeWhenShown_;
+}
+
+void ObjectModule::RestorePlace(const QJsonObject& place) {
+    // 页面没显示出来就不为它排目录：等显示的时候（见 EnsureTypeShown）再回到原来那个物体。
+    if (catalogRedrawDeferred_) placeWhenShown_ = place;
+    else (void)RestoreNavigationBookmark(place);
+}
 } // namespace War3Map::Modules

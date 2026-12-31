@@ -95,6 +95,8 @@ public:
     void RestoreViewState(const QJsonObject& state) override;
     std::optional<QJsonObject> CaptureNavigationBookmark() const override;
     Shell::NavigationRestoreResult RestoreNavigationBookmark(const QJsonObject& state) override;
+    QJsonObject CapturePlace() const override;
+    void RestorePlace(const QJsonObject& place) override;
     bool PrepareNavigationLeave() override { return CommitPendingEdits(); }
     void CancelNavigationRestoration() override;
     QUndoStack* UndoStack() override;

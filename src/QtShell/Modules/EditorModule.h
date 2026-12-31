@@ -6,6 +6,7 @@
 #include <QKeySequence>
 #include <QString>
 #include <QVariantMap>
+#include <QWidget>
 #include <optional>
 
 class QUndoStack;
@@ -72,6 +73,12 @@ public:
     virtual bool PrepareNavigationLeave() { return true; }
     // 新跳转 / 会话切换 / 宿主解除时撤销尚未完成的代码视图恢复。
     virtual void CancelNavigationRestoration() {}
+    // 同一张地图重新载入：载入前记下看着哪里，载入好以后回去。内容可能变过，编号不能当真，要按名字认。
+    // 不改写的模块，只有正显示着的才回到原处。
+    [[nodiscard]] virtual QJsonObject CapturePlace() const { return CaptureNavigationBookmark().value_or(QJsonObject{}); }
+    virtual void RestorePlace(const QJsonObject& place) {
+        if (!place.isEmpty() && Widget()->isVisible()) (void)RestoreNavigationBookmark(place);
+    }
     // 顶栏撤销 / 重做路由到当前模块的撤销栈；没有则返回 nullptr。
     [[nodiscard]] virtual QUndoStack* UndoStack() { return nullptr; }
 };

@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "MapFileWatch.h"
 #include "RecoveryPoints.h"
 
 #include <QDateTime>
@@ -59,7 +60,12 @@ void MainWindow::SetupProjectNotices() {
 
     connect(project_.get(), &War3Map::QtProject::EditorProject::SourceStateChanged,
         this, &MainWindow::UpdateProjectNotice);
+    SetupMapFileWatch();
     connect(projectNoticeAction_, &QPushButton::clicked, this, [this] {
+        if (ShowsMapFileNotice()) {
+            (void)ReloadMap(false);
+            return;
+        }
         if (project_->sourceChangeSuspected_ || project_->recoveryNoticePath_.empty()) {
             CheckProjectSources();
             return;
@@ -77,6 +83,11 @@ void MainWindow::SetupProjectNotices() {
         UpdateProjectNotice();
     });
     connect(projectNoticeDismiss_, &QPushButton::clicked, this, [this] {
+        if (ShowsMapFileNotice()) {
+            mapNoticeDismissed_ = true;
+            UpdateProjectNotice();
+            return;
+        }
         if (!project_->sourceChangeSuspected_ && !project_->recoveryNoticePath_.empty()) {
             project_->recoveryNoticePath_.clear();
             recoveryFailure_.clear();
@@ -131,16 +142,34 @@ void MainWindow::ShowRecoveryNotice() {
     UpdateProjectNotice();
 }
 
+bool MainWindow::ShowsMapFileNotice() const {
+    return !mapNoticeDismissed_ && project_->mapFileWatch_->State() != War3Map::SourceFileState::Opened
+        && (!project_->sourceChangeSuspected_ || project_->projectNoticeDismissed_);
+}
+
 void MainWindow::UpdateProjectNotice() {
     if (!projectNoticeBar_) return;
-    if (project_->projectNoticeDismissed_) {
+    const bool mapFile = ShowsMapFileNotice();
+    if (project_->projectNoticeDismissed_ && !mapFile) {
         projectNoticeBar_->hide();
         return;
     }
     QString text;
     QString detail;
-    projectNoticeForget_->setVisible(!project_->sourceChangeSuspected_ && !project_->recoveryNoticePath_.empty());
-    if (project_->sourceChangeSuspected_) {
+    const bool gone = mapFile && project_->mapFileWatch_->State() == War3Map::SourceFileState::Missing;
+    projectNoticeAction_->setVisible(!gone);
+    projectNoticeDismiss_->setText(gone ? tr("知道了") : tr("稍后"));
+    projectNoticeForget_->setVisible(!mapFile && !project_->sourceChangeSuspected_ && !project_->recoveryNoticePath_.empty());
+    if (mapFile) {
+        detail = PathText(project_->sourceArchivePath_);
+        if (gone) {
+            text = project_->archiveSession_ ? tr("地图文件不在原来的地方了 · 内容都还在，保存时会重新写一份") : tr("地图文件不在原来的地方了");
+        } else {
+            const auto reason = mapReloadFailure_.isEmpty() ? WhyKeepMap() : tr("重新载入没有成功：%1").arg(mapReloadFailure_);
+            text = reason.isEmpty() ? tr("地图被别的程序改过") : tr("地图被别的程序改过 · %1").arg(reason);
+            projectNoticeAction_->setText(mapReloadFailure_.isEmpty() ? tr("重新载入") : tr("再试一次"));
+        }
+    } else if (project_->sourceChangeSuspected_) {
         text = project_->sourceChangeConfirmed_ ? tr("来源检查未通过 · 当前编辑已保留")
                                      : tr("源文件可能已变化 · 当前编辑已保留");
         detail = tr("检查地图、工作区及工程文件是否仍与打开时的快照一致。检查不会重载或丢弃编辑。");

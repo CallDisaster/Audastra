@@ -67,6 +67,8 @@ public:
     void RestoreViewState(const QJsonObject& state) override;
     std::optional<QJsonObject> CaptureNavigationBookmark() const override;
     Shell::NavigationRestoreResult RestoreNavigationBookmark(const QJsonObject& state) override;
+    QJsonObject CapturePlace() const override;
+    void RestorePlace(const QJsonObject& place) override;
     // 当前类别的地图覆盖撤销栈；原版目录页只读，没有撤销目标。
     QUndoStack* UndoStack() override;
 
@@ -141,6 +143,7 @@ private:
     void FlushDeferredCatalogRedraw();
     bool eventFilter(QObject* watched, QEvent* event) override;
     bool catalogRedrawDeferred_ = false;
+    QJsonObject placeWhenShown_; // 重新载入以后要回到的地方，等页面显示出来再回去
     void ShowObjectFieldContextMenu(const QPoint& pos);
     // 字段值复制粘贴（Ctrl+C / Ctrl+V 与右键菜单）：同类型字段之间直接粘贴，外部纯文本按目标字段校验。
     void CopyObjectFieldValue();

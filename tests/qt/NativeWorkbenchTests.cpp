@@ -39,6 +39,7 @@
 #include "WorldViewport.h"
 #include "WorldOutlinerModel.h"
 #include "WorldAnimationPlayer.h"
+#include "MapFileWatch.h"
 #include "MapSaveJob.h"
 #include "MapTestFolder.h"
 #include "../../src/ScriptBuild/MapTestLaunchInternal.h"
@@ -741,7 +742,7 @@ private slots:
     void ParentChainNamesAndIconsReachListPreviewAndReferences();
     void EditorProjectRestoresObjectsAndImportSnapshots();
     void ProjectSaveFailureAndInvalidRestorePreserveSession();
-    void ChangedSourceRejectsMapAndProjectSave();
+    void ChangedSourceKeepsWhatIsOpen();
     void ImportsRegisterNativeImportTable();
     void AssetEditsSaveMovesDeletesAndDisabledIcons();
     void SameNamedButtonIconsShareOneDisabledIcon();
@@ -6317,24 +6318,35 @@ void NativeWorkbenchTests::ProjectSaveFailureAndInvalidRestorePreserveSession() 
     QVERIFY(window.project_->objectDirty_[0]);
 }
 
-void NativeWorkbenchTests::ChangedSourceRejectsMapAndProjectSave() {
+// 打开以后文件被换成了别的内容：开着的这一份照样存得成工程，也能另存；换上去的那一份不动。
+void NativeWorkbenchTests::ChangedSourceKeepsWhatIsOpen() {
     QTemporaryDir fixture;
     QVERIFY(fixture.isValid());
     const auto source = NativePath(fixture.filePath("source.w3x"));
     const auto output = NativePath(fixture.filePath("output.w3x"));
     const auto project = NativePath(fixture.filePath("output.forge"));
     QVERIFY(MakeArchive(source, 420).Succeeded());
+    const auto opened = ReadFile(source);
     MainWindow window(MainWindow::StartupMode::HeadlessProbe);
     QVERIFY(window.OpenMapArchivePath(source));
+    QVERIFY(War3Map::Tests::InstallOwnedGameBase(*window.project_, War3Map::ObjectData::ObjectType::Unit, "hfoo"));
     QVERIFY(ChangeHealth(window, 777));
     QVERIFY(QFile::remove(QString::fromStdWString(source.wstring())));
     QVERIFY(MakeArchive(source, 123).Succeeded());
-    QVERIFY(!window.SaveMapArchiveToPath(output));
-    QVERIFY(!window.SaveEditorProjectToPath(project));
-    QVERIFY(!std::filesystem::exists(output));
-    QVERIFY(!std::filesystem::exists(project));
-    QCOMPARE(Health(*window.project_->objectDocuments_[0]).value_or(-1), 777);
-    QVERIFY(window.project_->objectDirty_[0]);
+    const auto theirs = ReadFile(source);
+    QVERIFY2(window.SaveEditorProjectToPath(project), qPrintable(window.statusBar()->currentMessage()));
+    {
+        const auto kept = War3Map::MapArchiveSession::Open(project);
+        QVERIFY(kept.Succeeded() && kept.value);
+        const auto baseline = kept.value->ReadMember("baseline/source.w3x");
+        QVERIFY(baseline.Succeeded() && baseline.value);
+        QCOMPARE(QByteArray(reinterpret_cast<const char*>(baseline.value->data()), qsizetype(baseline.value->size())), opened);
+    }
+    QVERIFY(window.SaveMapArchiveToPath(output));
+    QCOMPARE(ReadFile(source), theirs);
+    MainWindow copy(MainWindow::StartupMode::HeadlessProbe);
+    QVERIFY(copy.OpenMapArchivePath(output));
+    QCOMPARE(Health(*copy.project_->objectDocuments_[0]).value_or(-1), 777);
 }
 
 // 资源改名 / 删除在另存副本时生效并同步导入清单；缺少暂停图标的按钮图标在保存时生成 DISBTN（灰度、BLP1）。
@@ -7260,8 +7272,7 @@ void NativeWorkbenchTests::WatchNotificationDeletionStopsWorkspaceOpen() {
     const QPointer<War3Map::QtProject::EditorProject> liveProject(window->project_.get());
     const QPointer<QFileSystemWatcher> liveWatcher(liveProject->projectWatch_);
     QVERIFY(liveWatcher);
-    const QString watchedSource = QDir::cleanPath(QFileInfo(kind == 0 ? root
-        : QString::fromStdWString(archive.wstring())).absoluteFilePath());
+    const QString watchedSource = QDir::cleanPath(QFileInfo(root).absoluteFilePath());
     QObject receiver;
     int watchNotifications = 0;
     int baselineNotifications = 0;
@@ -7274,7 +7285,7 @@ void NativeWorkbenchTests::WatchNotificationDeletionStopsWorkspaceOpen() {
         // ResetProjectWatch 的更早清空通知不属于本负例；只接实际来源已配置的 Refresh 尾通知。
         if (!liveProject || !liveWatcher || !liveProject->directorySnapshot_ || liveProject->projectRoot_.empty()) return;
         const bool configured = kind == 0 ? liveWatcher->directories().contains(watchedSource)
-            : liveWatcher->files().contains(watchedSource);
+            : liveProject->mapFileWatch_->Watching();
         if (!configured) return;
         ++watchNotifications;
         if (watchNotifications != deleteAt) return;

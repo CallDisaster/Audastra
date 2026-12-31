@@ -1,4 +1,5 @@
 #include "EditorProject.h"
+#include "MapFileWatch.h"
 #include "ProjectObjectCatalog.h"
 #include "ProjectLuaFolder.h"
 #include "ProjectDocumentHistory.h"
@@ -40,6 +41,8 @@ EditorProject::EditorProject()
     documentUndoHistory_ = std::make_unique<ProjectDocumentHistory>(*this);
     luaFolderSource_ = std::make_unique<ProjectLuaFolder>(*this);
     projectWatch_->setObjectName("projectSourceWatcher");
+    mapFileWatch_ = new MapFileWatch(this);
+    mapFileWatch_->paused = [this] { return savingMap_ || mapOpening_ > 0; };
     InitializeDiagnostics();
     (void)ReloadInstalledMapRuntimeCatalog();
     // 必须是 MapDocumentChanged 的第一个连接：先于物编目录失效钩子和各页面观察者递增。
@@ -85,6 +88,7 @@ EditorProject::~EditorProject() {
     delete assetUndoStack_; assetUndoStack_ = nullptr;
     for (const auto& stack : contentCacheStacks_) if (stack) disconnect(stack.data(), nullptr, this, nullptr);
     // 在文档成员销毁之前停止外部来源事件；QObject 随后负责销毁子监视器。
+    delete std::exchange(mapFileWatch_, nullptr);
     projectWatch_->blockSignals(true);
     disconnect(projectWatch_, nullptr, this, nullptr);
 }

@@ -505,6 +505,7 @@ private:
     // 该提示哪一个恢复点；没有就是空的。
     [[nodiscard]] QString RecoveryToOffer() const;
     void ShowRecoveryNotice();
+    [[nodiscard]] bool ShowsMapFileNotice() const; // 提示条上现在说的是不是地图文件的事
     void UpdateProjectNotice();
     [[nodiscard]] std::optional<War3Map::EditScopeSnapshot> CaptureEditScopes() const;
     void ResetEditTracking();
@@ -578,6 +579,17 @@ private:
     // 确定要关掉这张地图了：离开房间。离开时还会写进来最后几处别人的修改，有的话再问一遍要不要保存。
     [[nodiscard]] bool LeaveRoom(const QString& action, bool allowDiscard = true);
     [[nodiscard]] bool MayCloseMap(const QString& action); // 从问房间怎么办到离开房间，整套
+    // 打开着的地图文件被别的程序存过、移走了（MapFileActions.cpp）。
+    void SetupMapFileWatch();
+    [[nodiscard]] QString WhyKeepMap() const; // 不能自己重新载入的原因，写在提示条上；空着就是可以
+    [[nodiscard]] bool BusyForReload() const; // 手上正做着一件事，这会儿先不换
+    void ReloadMapWhenFree();
+    bool ReloadMap(bool byItself);
+    [[nodiscard]] bool MapFileIsAsOpened(); // 磁盘上的这张图还是不是打开时的那一份
+    [[nodiscard]] War3Map::SourceFileState ReadMapFileState();
+    enum class MapFileAnswer { Same, Replace, SaveAs, Cancel, Refused };
+    // 写回之前：文件不是打开时的那一份就问作者；不能问（助手、无界面）就拒绝，原因进错误列表。
+    [[nodiscard]] MapFileAnswer AskAboutMapFile(bool mayAsk);
 
     QLineEdit* globalSearch_ = nullptr;
     QAction* saveProjectAction_ = nullptr;
@@ -643,6 +655,14 @@ private:
     // 上一次打开工程失败的原因（第一条诊断）；恢复提示条点“恢复编辑”失败时显示在提示条上。
     QString lastProjectOpenFailure_;
     QString recoveryFailure_;
+    bool reloadMapByItself_ = false;
+    bool mapReloadWaiting_ = false;
+    bool mapNoticeDismissed_ = false; // 作者点了“稍后”；文件再变一次就重新提示
+    QString mapReloadFailure_;
+    enum class MapReload { None, ByItself, Asked };
+    MapReload mapReload_ = MapReload::None;
+    std::optional<War3Map::IO::FileGlance> mapFileAgreed_; // 作者同意换掉的是哪一版
+    bool mapFileRechecked_ = false;
     [[nodiscard]] std::string ProjectFingerprint() const;
     StartupMode startupMode_ = StartupMode::Normal;
     bool saveInProcessOnly_ = false;

@@ -250,6 +250,24 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
         if (saveWindow) saveWindow->NoteMapSaved(eventTarget, eventKind, false);
     });
     War3Map::QtCommon::OwnedWorkScope ownedWork(background);
+    const auto onDisk = inPlace ? AskAboutMapFile(background && project_->LuaSaveConsent().allowPrompt) : MapFileAnswer::Same;
+    if (!saveWindow) return false;
+    if (onDisk == MapFileAnswer::Refused) {
+        reportFailure(tr("地图未保存"));
+        return false;
+    }
+    if (onDisk == MapFileAnswer::Cancel || onDisk == MapFileAnswer::SaveAs) {
+        saveCancelledByUser_ = true;
+        runLog.Failed(onDisk == MapFileAnswer::SaveAs ? "地图文件被别的程序改过，作者改为另存" : "作者取消：地图文件被别的程序改过");
+        statusBar()->clearMessage();
+        if (onDisk == MapFileAnswer::Cancel) return false;
+        project_->savingMap_ = false;
+        savingGuard.dismiss();
+        UpdateExportAvailability();
+        savedNotice.dismiss();
+        NoteMapSaved(eventTarget, eventKind, false);
+        return SaveOpenMapAs(minimapChoice);
+    }
     auto job = testSnapshot || testHotReload ? project_->PrepareMapTestCopy(target,
         runtimePurpose == War3Map::Services::MapRuntimeSavePurpose::Normal ? War3Map::Services::MapRuntimeSavePurpose::TestRun : runtimePurpose)
         : project_->PrepareMapSave(target, inPlace, minimapChoice);
@@ -288,6 +306,7 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
     }
     if (job->script && saveInProcessOnly_)
         job->script->toolchain.inProcessOnly = true;
+    job->inPlaceOptions.replaceChanged = onDisk == MapFileAnswer::Replace;
     job->rebuildTerrainShadow = rebuildTerrainShadow;
     job->acceptMinimapRisk = !testSnapshot && minimapRisk == MinimapRiskSave::Accept;
     // 小地图策略尚未由worker执行；测试调用方明确要求保留时沿用该策略。
@@ -403,6 +422,18 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
         savingGuard.dismiss();
         savedNotice.dismiss();
         NoteMapSaved(eventTarget, eventKind, false);
+        return RunMapSave(target, inPlace, background, false, false, minimapChoice, rebuildTerrainShadow, runtimePurpose, minimapRisk);
+    }
+    if (!job->succeeded && job->written.empty() && inPlace && onDisk == MapFileAnswer::Same && !mapFileRechecked_
+        && std::ranges::any_of(job->diagnostics, [](const auto& item) { return item.code == "SOURCE_REPLACED" || item.code == "SOURCE_CHANGED"; })) {
+        // 编译脚本、打包的这一会儿里，别的程序正好存了它：什么都还没写，从头再来一次，先问作者。
+        job.reset();
+        project_->savingMap_ = false;
+        savingGuard.dismiss();
+        savedNotice.dismiss();
+        NoteMapSaved(eventTarget, eventKind, false);
+        mapFileRechecked_ = true;
+        const auto recheck = qScopeGuard([saveWindow] { if (saveWindow) saveWindow->mapFileRechecked_ = false; });
         return RunMapSave(target, inPlace, background, false, false, minimapChoice, rebuildTerrainShadow, runtimePurpose, minimapRisk);
     }
     War3Map::QtCommon::DiagnosticTimingScope commitTiming("save-commit");

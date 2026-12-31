@@ -655,9 +655,10 @@ std::optional<MapCopySaveResult> EditorProject::CommitMapSave(MapSaveJob& job) {
     const QString target = QString::fromStdWString(job.written.wstring());
     if (job.inPlace) {
         AddDiagnostic(tr("信息"), tr("地图"), tr("MAP_SAVED"),
-            tr("地图已保存：%1（%2 秒）；原图备份为 %3%4").arg(target).arg(result.seconds, 0, 'f', 1)
-                .arg(QString::fromStdWString(job.backup.wstring()))
-                .arg(job.prunedBackups > 0 ? tr("；已清理 %1 个旧备份").arg(job.prunedBackups) : QString{}));
+            job.backup.empty() ? tr("地图已保存：%1（%2 秒）；原来的文件不在了，在原处重新写了一份").arg(target).arg(result.seconds, 0, 'f', 1)
+                : tr("地图已保存：%1（%2 秒）；原图备份为 %3%4").arg(target).arg(result.seconds, 0, 'f', 1)
+                    .arg(QString::fromStdWString(job.backup.wstring()))
+                    .arg(job.prunedBackups > 0 ? tr("；已清理 %1 个旧备份").arg(job.prunedBackups) : QString{}));
     } else {
         AddDiagnostic(tr("信息"), tr("地图"), tr("REPACK_SAVED"),
             tr("地图已另存为：%1（%2 秒）").arg(target).arg(result.seconds, 0, 'f', 1));

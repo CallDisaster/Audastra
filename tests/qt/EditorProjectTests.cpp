@@ -82,18 +82,7 @@ bool ModelHasCode(const QStandardItemModel& model, const QString& code) {
     return false;
 }
 
-// 仅提供本测试已有父对象的原创表；来源资格由真实临时游戏 MPQ 与共用目录捕获建立。
-bool InstallOwnedGameBase(EditorProject& project, ObjectData::ObjectType type, const std::string& rawcode) {
-    const auto table = Tests::ObjectTable({{{"ID", rawcode}, {"Name", "Original parent fixture"}}});
-    ObjectData::CatalogLoadOptions options;
-    options.sources = {{type, {"owned-base.slk"}, {}}};
-    options.stringFiles.clear();
-    const auto catalog = ObjectData::StandardObjectCatalog::Load([&](const std::string& name) {
-        return name == "owned-base.slk" ? Result<std::vector<std::byte>>::Success(Tests::ObjectBytes(table))
-            : Result<std::vector<std::byte>>::Failure("Test", "MISSING_OWNED_BASE", name);
-    }, options);
-    return catalog.Succeeded() && Tests::InstallSyntheticGameCatalog(project, *catalog.value);
-}
+using Tests::InstallOwnedGameBase;
 
 bool LoadFixture(EditorProject& project, const QString& root) {
     QFile marker(root + "/map.txt");

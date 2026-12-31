@@ -1,4 +1,5 @@
 #include "EditorProject.h"
+#include "MapFileWatch.h"
 #include "RecoveryPoints.h"
 #include "War3MapCore/Workspace.h"
 
@@ -18,6 +19,7 @@ QString PathText(const std::filesystem::path& path) {
 } // namespace
 
 void EditorProject::ResetProjectWatch() {
+    mapFileWatch_->Follow({});
     if (projectWatch_) {
         const QSignalBlocker block(projectWatch_);
         const auto files = projectWatch_->files();
@@ -37,6 +39,11 @@ void EditorProject::ResetProjectWatch() {
 
 void EditorProject::RefreshProjectWatch() {
     if (!projectWatch_) return;
+    // 整份在内存里的图归 mapFileWatch_ 管，下面只管要一直保持不变的来源。
+    const bool mapInMemory = readOnlyArchive_ || (archiveSession_ && archiveSession_->AnswersFromSnapshot());
+    if (!mapInMemory) mapFileWatch_->Follow({});
+    else if (readOnlyArchive_) mapFileWatch_->Follow({readOnlyArchive_->SourcePath(), readOnlyArchive_->SourceSha256(), readOnlyArchive_->SourceStamp()});
+    else mapFileWatch_->Follow({archiveSession_->SourcePath(), archiveSession_->SourceSha256(), archiveSession_->OpenedStamp()});
     {
         const QSignalBlocker block(projectWatch_);
         const auto files = projectWatch_->files();
@@ -79,8 +86,10 @@ void EditorProject::RefreshProjectWatch() {
         // 目录工作区还要靠父目录捕获根目录被替换，那时父目录事件一律按变化处理。
         if (!sourceArchivePath_.empty() || !directorySnapshot_) stampParent(projectFilePath_);
         if (!sourceArchivePath_.empty()) {
-            appendFile(sourceArchivePath_);
-            stampParent(sourceArchivePath_);
+            if (!mapInMemory) {
+                appendFile(sourceArchivePath_);
+                stampParent(sourceArchivePath_);
+            }
         } else if (directorySnapshot_) {
             append(directorySnapshot_->Snapshot().root.parent_path());
             append(directorySnapshot_->Snapshot().root);

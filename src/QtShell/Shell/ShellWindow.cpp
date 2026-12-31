@@ -356,6 +356,24 @@ void ShellWindow::ResetNavigationHistory() {
     history_.Clear();
     RefreshNavigationActions();
 }
+QJsonObject ShellWindow::CapturePlaces() const {
+    QJsonObject places;
+    for (const auto& module : registry_.Modules()) {
+        const auto info = module->Info();
+        if (!info.available) continue;
+        if (const auto place = module->CapturePlace(); !place.isEmpty()) places.insert(QString::fromStdString(info.id), place);
+    }
+    return places;
+}
+void ShellWindow::RestorePlaces(const QJsonObject& places) {
+    const QPointer<ShellWindow> window(this);
+    const auto epoch = navigationEpoch_;
+    for (const auto& id : registry_.AvailableIds()) {
+        const auto place = places.value(QString::fromStdString(id)).toObject();
+        if (auto* module = place.isEmpty() ? nullptr : registry_.Find(id)) module->RestorePlace(place);
+        if (!window || epoch != navigationEpoch_) return;
+    }
+}
 bool ShellWindow::TryNavigate(const NavigationTarget& target) {
     if (navigating_) return false;
     auto* module = registry_.Find(target.module);

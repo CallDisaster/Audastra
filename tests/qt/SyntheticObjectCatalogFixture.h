@@ -52,4 +52,17 @@ inline bool InstallSyntheticGameCatalog(QtProject::EditorProject& project,
     source.release(); // QObject 父子关系持有临时来源。
     return true;
 }
+
+// 只有一个原创父对象的游戏目录；来源资格由真实临时游戏 MPQ 与共用目录捕获建立。
+inline bool InstallOwnedGameBase(QtProject::EditorProject& project, ObjectData::ObjectType type, const std::string& rawcode) {
+    const auto table = ObjectTable({{{"ID", rawcode}, {"Name", "Original parent fixture"}}});
+    ObjectData::CatalogLoadOptions options;
+    options.sources = {{type, {"owned-base.slk"}, {}}};
+    options.stringFiles.clear();
+    const auto catalog = ObjectData::StandardObjectCatalog::Load([&](const std::string& name) {
+        return name == "owned-base.slk" ? Result<std::vector<std::byte>>::Success(ObjectBytes(table))
+            : Result<std::vector<std::byte>>::Failure("Test", "MISSING_OWNED_BASE", name);
+    }, options);
+    return catalog.Succeeded() && InstallSyntheticGameCatalog(project, *catalog.value);
+}
 } // namespace War3Map::Tests

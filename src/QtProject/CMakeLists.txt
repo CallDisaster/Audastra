@@ -23,7 +23,7 @@ qt_add_library(War3MapQtProject STATIC
     ProjectSnapshots.cpp
     ProjectDocumentHistory.cpp ProjectDocumentHistory.h
     ProjectRevisions.cpp
-    ProjectSourceWatch.cpp
+    ProjectSourceWatch.cpp MapFileWatch.cpp MapFileWatch.h
     ProjectSourceChecks.cpp
     ProjectSave.cpp
     ProjectSaveJob.cpp ProjectSaveJob.h

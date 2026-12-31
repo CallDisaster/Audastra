@@ -65,6 +65,9 @@ public:
     bool GoForward();
     bool TryNavigate(const NavigationTarget& target);
     void ResetNavigationHistory();
+    // 重新载入同一张地图用：每一页看着哪里（见 EditorModule::CapturePlace），按模块编号存。
+    [[nodiscard]] QJsonObject CapturePlaces() const;
+    void RestorePlaces(const QJsonObject& places);
     [[nodiscard]] std::uint64_t NavigationEpoch() const override { return navigationEpoch_; }
     // 状态栏右侧的常驻信息（如问题数量）。
     void AddStatusWidget(QWidget* widget);

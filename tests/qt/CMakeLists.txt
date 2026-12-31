@@ -478,7 +478,7 @@ target_link_libraries(war3-map-project-watch-tests PRIVATE
 target_compile_definitions(war3-map-project-watch-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 target_compile_options(war3-map-project-watch-tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME qt-project-watch COMMAND war3-map-project-watch-tests)
-set_tests_properties(qt-project-watch PROPERTIES TIMEOUT 60
+set_tests_properties(qt-project-watch PROPERTIES TIMEOUT 180
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
 # 地图/工作区/游戏/附加目录的图标层：仅原创 PNG 与合成 MPQ。

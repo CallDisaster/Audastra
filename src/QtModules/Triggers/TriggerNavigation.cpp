@@ -262,4 +262,41 @@ Shell::NavigationRestoreResult TriggerModule::RestoreNavigationBookmark(const QJ
     if (view) RestoreNavigationCodeView(view, state);
     return Result::Restored;
 }
+
+// 触发器和语句的编号是读图时现给的，前面多一条动作，后面的就全变了：触发器按名字认，语句按在树里的位置认。
+QJsonObject TriggerModule::CapturePlace() const {
+    const auto bookmark = CaptureNavigationBookmark();
+    if (!bookmark) return {};
+    QJsonObject place{{"view", *bookmark}};
+    const auto* document = project_.triggerDocument_.get();
+    if (!document) return place;
+    const auto trigger = std::ranges::find(document->triggers, selectedTrigger_, &Trigger::TriggerRecord::id);
+    if (trigger != document->triggers.end()) place.insert("trigger", QString::fromStdString(trigger->name.text));
+    QJsonArray rows;
+    for (auto index = ecaView_->currentIndex(); index.isValid(); index = index.parent()) rows.prepend(index.row());
+    place.insert("statement", rows);
+    return place;
+}
+
+void TriggerModule::RestorePlace(const QJsonObject& place) {
+    auto view = place.value("view").toObject();
+    const auto* document = project_.triggerDocument_.get();
+    if (view.isEmpty() || !document) return;
+    view.insert("eca", QStringLiteral("0"));
+    const auto name = place.value("trigger").toString().toStdString();
+    const auto trigger = std::ranges::find(document->triggers, name, [](const auto& item) -> const std::string& { return item.name.text; });
+    const bool found = !name.empty() && trigger != document->triggers.end();
+    if (found) view.insert("trigger", QString::number(trigger->id));
+    else if (view.value("trigger").toString() != QLatin1String("0")) return; // 这个触发器没有了
+    if (RestoreNavigationBookmark(view) != Shell::NavigationRestoreResult::Restored || !found || BlueprintVisible()) return;
+    QModelIndex statement;
+    for (const auto& row : place.value("statement").toArray()) {
+        const auto next = ecaModel_->index(row.toInt(), 0, statement);
+        if (!next.isValid()) break;
+        statement = next;
+    }
+    if (!statement.isValid()) return;
+    ecaView_->setCurrentIndex(statement);
+    ecaView_->verticalScrollBar()->setValue(view.value("logicScroll").toInt());
+}
 } // namespace War3Map::Modules

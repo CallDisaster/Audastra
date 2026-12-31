@@ -228,7 +228,8 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath, co
     std::unique_ptr<War3Map::UiKit::LoadingCard> progressCard;
     if (isVisible()) {
         progressCard = std::make_unique<War3Map::UiKit::LoadingCard>(this,
-            tr("正在打开 %1").arg(shownName.isEmpty() ? QString::fromStdWString(archivePath.filename().wstring()) : shownName), OpenStageNames());
+            (mapReload_ == MapReload::None ? tr("正在打开 %1") : tr("正在重新载入 %1"))
+                .arg(shownName.isEmpty() ? QString::fromStdWString(archivePath.filename().wstring()) : shownName), OpenStageNames());
         openProgress_ = progressCard.get();
     }
     const auto progressGuard = qScopeGuard([intakeWindow] {
@@ -271,6 +272,10 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath, co
         std::optional<War3Map::MpqWorkspace> readOnly; // 建不了会话的图只能看
         if (snapshot.Succeeded() && snapshot.value) {
             War3Map::QtProject::EditorProject::RememberDisplayMembers(*snapshot.value);
+        } else if (std::ranges::any_of(snapshot.diagnostics, [](const auto& item) { return item.code == "SOURCE_BEING_WRITTEN"; })) {
+            // 别的程序正在写：不是图有问题，不能当成只能看的打开。
+            result.diagnostics = std::move(snapshot.diagnostics);
+            return result;
         } else {
             War3Map::QtCommon::DiagnosticTimingScope workspaceTiming("open-readonly-workspace");
             auto opened = War3Map::MpqWorkspace::OpenReadOnly(archivePath);
@@ -506,7 +511,13 @@ bool MainWindow::OpenWorkspacePathImpl(const std::filesystem::path& path, Archiv
     }
     const bool savedHLua=archive && archive->session && HLuaOutputAdoptionCurrent(archive->sourcePath,archive->session->SourceSha256());
     if (openProgress_) openProgress_->Suspend();
-    const bool discardConfirmed = savedHLua || MayCloseMap(tr("打开其他项目"));
+    // 自己重新载入时不弹窗问：读图的这一会儿里又有了没存的修改，就不换了。
+    const auto stillFree = [this] {
+        (void)triggersModule_->CommitPendingEdits();
+        return ObserveEditState("重新载入前核对") && WhyKeepMap().isEmpty();
+    };
+    const bool discardConfirmed = savedHLua || (mapReload_ == MapReload::ByItself ? stillFree()
+        : MayCloseMap(mapReload_ == MapReload::Asked ? tr("重新载入") : tr("打开其他项目")));
     if (!liveWindow) return false;
     if (openProgress_) openProgress_->Resume();
     if (!discardConfirmed) {
@@ -615,7 +626,8 @@ bool MainWindow::OpenWorkspacePathImpl(const std::filesystem::path& path, Archiv
     mapTiming.Finish();
     SetOpenStage(StagePrepareViews);
     War3Map::QtCommon::DiagnosticTimingScope viewsTiming("open-bind-views");
-    ActivateModule(project_->triggerDocument_ != nullptr ? "triggers" : "objects");
+    // 重新载入时停在原来那一页，浮动窗口也不抢到前面来。
+    if (mapReload_ == MapReload::None) ActivateModule(project_->triggerDocument_ != nullptr ? "triggers" : "objects");
     // 主窗口没显示（自检、截图、无界面验收）时没有“第一次显示”可等，照旧当场排好。
     if (isVisible()) objectsModule_->SelectFirstTypeWhenShown();
     else objectsModule_->SelectFirstType();

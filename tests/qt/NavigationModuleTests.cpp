@@ -79,7 +79,7 @@ bool Write(const QString& path, const QByteArray& bytes) {
     if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
     QFile file(path); return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
 }
-bool InstallTriggers(QtProject::EditorProject& project, const QTemporaryDir& root, bool large = false) {
+bool InstallTriggers(QtProject::EditorProject& project, const QTemporaryDir& root, bool large = false, int firstActions = 1, int secondActions = 0) {
     if (!Write(root.filePath("ui/config"), "base\n")
         || !Write(root.filePath("ui/base/define.txt"), "[TriggerTypes]\ninteger=0,1,1,整数\n")
         || !Write(root.filePath("ui/base/action.txt"), "[PlainAction]\ndescription=原创动作\n")) return false;
@@ -92,8 +92,9 @@ bool InstallTriggers(QtProject::EditorProject& project, const QTemporaryDir& roo
     for (int row = 0; row < 2; ++row) {
         w.Text(row == 0 ? "First" : "Second"); w.Text("");
         w.I32(0); w.I32(1); w.I32(0); w.I32(0); w.I32(0); w.I32(37);
-        w.I32(row == 0 ? 1 : 0);
-        if (row == 0) { w.I32(2); w.Text("PlainAction"); w.I32(1); w.I32(0); }
+        const int actions = row == 0 ? firstActions : secondActions;
+        w.I32(actions);
+        for (int action = 0; action < actions; ++action) { w.I32(2); w.Text("PlainAction"); w.I32(1); w.I32(0); }
     }
     const auto header = large ? "//" + std::string(2 * 1024 * 1024 + 100, 'x') + "\n"
         : std::string("// owned navigation fixture\n// another line\n");
@@ -106,9 +107,9 @@ bool InstallTriggers(QtProject::EditorProject& project, const QTemporaryDir& roo
     project.triggerUndoStack_ = new QUndoStack(&project);
     return true;
 }
-bool InstallObjects(QtProject::EditorProject& project) {
+bool InstallObjects(QtProject::EditorProject& project, const std::string& lni = "[hfoo]\nhp=250\n") {
     const std::string slk = "ID;PWXL\nC;X1;Y1;K\"alias\"\nC;X2;K\"Name\"\n"
-        "C;X1;Y2;K\"hfoo\"\nC;X2;K\"Owned footman\"\nE\n";
+        "C;X1;Y2;K\"hfoo\"\nC;X2;K\"Owned footman\"\nC;X1;Y3;K\"hrif\"\nC;X2;K\"Owned rifleman\"\nE\n";
     const auto reader = [slk](const std::string& path) {
         if (path != "owned-unit.slk") return Result<std::vector<std::byte>>::Failure("test", "missing", path);
         const auto bytes = std::as_bytes(std::span(slk.data(), slk.size()));
@@ -119,7 +120,6 @@ bool InstallObjects(QtProject::EditorProject& project) {
     auto catalog = ObjectData::StandardObjectCatalog::Load(reader, options);
     if (!catalog.Succeeded() || !catalog.value) return false;
     project.standardCatalog_ = std::make_unique<ObjectData::StandardObjectCatalog>(std::move(*catalog.value));
-    const std::string lni = "[hfoo]\nhp=250\n";
     auto parsed = ObjectData::LniObjectCodec(ObjectData::ObjectType::Unit).Parse(std::as_bytes(std::span(lni.data(), lni.size())));
     if (!parsed.Succeeded() || !parsed.document) return false;
     project.objectDocuments_[0].reset(dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.release()));
@@ -148,6 +148,8 @@ private slots:
     void VariableStableIdRawViewAndMissingAnchor();
     void ObjectSourceNeverFallsBack();
     void SelectionIsReportedToHost();
+    void TriggerPlaceSurvivesReloading();
+    void ObjectPlaceSurvivesReloading();
 private:
     QTemporaryDir settings_;
     QString oldOrganization_, oldApplication_;
@@ -469,6 +471,55 @@ void NavigationModuleTests::ObjectSourceNeverFallsBack() {
     wrong = standard; wrong.insert("source", "fallback"); QCOMPARE(module.RestoreNavigationBookmark(wrong), RestoreResult::Invalid);
     wrong = standard; wrong.insert("type", 0.5); QCOMPARE(module.RestoreNavigationBookmark(wrong), RestoreResult::Invalid);
 }
+// 同一张图重新载入以后编号全变了：触发器按名字认，语句按在树里的位置认，回到原来看着的地方。
+void NavigationModuleTests::TriggerPlaceSurvivesReloading() {
+    QTemporaryDir root; QtProject::EditorProject project; QVERIFY(InstallTriggers(project, root, false, 1, 3));
+    Modules::TriggerModule module(project); auto* page = module.Widget(); page->resize(900, 600); page->show();
+    const auto statement = [](const QtProject::EditorProject& from, std::size_t index) {
+        return from.triggerDocument_->ecaNodes[from.triggerDocument_->triggers[1].ecas[index]].id;
+    };
+    const auto was = statement(project, 2);
+    QVERIFY(module.Reveal({"triggers", "eca", QString::number(was), {{"stableIdentity", true}}}));
+    const auto place = module.CapturePlace(); QVERIFY(!place.isEmpty());
+    const auto shows = [&](int firstActions, int secondActions) { // 重新载入以后看着哪里：触发器/语句
+        QtProject::EditorProject reloaded;
+        if (!InstallTriggers(reloaded, root, false, firstActions, secondActions)) return QString();
+        Modules::TriggerModule again(reloaded); auto* shown = again.Widget(); shown->resize(900, 600); shown->show();
+        again.RestorePlace(place);
+        const auto bookmark = again.CaptureNavigationBookmark();
+        if (!bookmark || bookmark->value("trigger").toString() != QString::number(reloaded.triggerDocument_->triggers[1].id)) return QString();
+        for (int index = 0; index < secondActions; ++index)
+            if (bookmark->value("eca").toString() == QString::number(statement(reloaded, static_cast<std::size_t>(index))))
+                return QStringLiteral("第%1句%2").arg(index + 1).arg(statement(reloaded, static_cast<std::size_t>(index)) == was ? "" : "，换了编号");
+        return QStringLiteral("没有选中语句");
+    };
+    QCOMPARE(shows(1, 3), QStringLiteral("第3句"));
+    QCOMPARE(shows(2, 3), QStringLiteral("第3句，换了编号")); // 前面的触发器多了一条
+    QCOMPARE(shows(1, 1), QStringLiteral("没有选中语句"));    // 这一句没有了：停在这个触发器上
+    auto gone = place; gone.insert("trigger", "Third");        // 触发器没有了：停在打开时的样子
+    const auto before = module.CaptureNavigationBookmark();
+    module.RestorePlace(gone);
+    QVERIFY(module.CaptureNavigationBookmark() == before);
+}
+
+// 物编页没显示出来就先记着，等显示的时候再回到原来那个物体；再重新载入一次也还记得。
+void NavigationModuleTests::ObjectPlaceSurvivesReloading() {
+    const std::string two = "[hfoo]\nhp=250\n[hrif]\nhp=300\n";
+    QtProject::EditorProject project; QVERIFY(InstallObjects(project, two)); Modules::ObjectModule module(project);
+    (void)module.Widget(); module.UpdateObjectReferenceEntries(); module.SelectFirstType();
+    QVERIFY(module.Reveal({"objects", "object", "unit:hrif", {}}));
+    const auto place = module.CapturePlace(); QCOMPARE(place.value("rawcode").toString(), QString("hrif"));
+
+    QtProject::EditorProject reloaded; QVERIFY(InstallObjects(reloaded, two)); Modules::ObjectModule again(reloaded);
+    (void)again.Widget(); again.UpdateObjectReferenceEntries(); again.SelectFirstTypeWhenShown();
+    again.RestorePlace(place);
+    QVERIFY(again.CapturePlace() == place);
+    again.Widget()->show();
+    QTRY_VERIFY(again.CaptureNavigationBookmark());
+    QTRY_COMPARE(again.CaptureNavigationBookmark()->value("rawcode").toString(), QString("hrif"));
+    QCOMPARE(reloaded.objectDocuments_[0]->DocumentFingerprint(), project.objectDocuments_[0]->DocumentFingerprint());
+}
+
 // 选了什么，宿主收到的就是什么：模块在选区变了之后的下一轮事件里报一次当前选中。
 void NavigationModuleTests::SelectionIsReportedToHost() {
     {

@@ -169,6 +169,7 @@ void ObjectModule::ResetView() {
     DetachDocuments();
     shownFieldView_.clear();
     fieldSpot_ = {};
+    placeWhenShown_ = {};
     if (mapObjectSearch_ != nullptr) mapObjectSearch_->clear();
     lastSelectedObject_.fill({});
     currentObjectType_ = 0;
@@ -198,6 +199,7 @@ void ObjectModule::EnsureTypeShown() {
     if (!catalogRedrawDeferred_ || !page_) return;
     ShowObjectType(currentObjectType_);
     UpdateObjectFieldControls();
+    if (const auto place = std::exchange(placeWhenShown_, {}); !place.isEmpty()) (void)RestoreNavigationBookmark(place);
 }
 
 bool ObjectModule::eventFilter(QObject* watched, QEvent* event) {

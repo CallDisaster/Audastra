@@ -790,6 +790,7 @@
 | `lua_source.snapshot_sha256` | string |
 | `lua_source.source` | string |
 | `map` | string |
+| `map_file` | string |
 | `ok` | boolean |
 | `opened` | boolean |
 | `project_identity` | string |

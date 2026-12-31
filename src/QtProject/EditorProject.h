@@ -86,6 +86,7 @@ class TriggerGraphScalarEditReceipt;
 } // namespace War3Map
 
 namespace War3Map::QtProject {
+class MapFileWatch;
 class ProjectLuaFolder;
 class ProjectDocumentHistory;
 
@@ -739,6 +740,10 @@ public:
     bool editTrackingFailed_ = false;
 
     // ── 来源监视 ──
+    // 打开着的地图文件：整份在内存里，被别的程序改了不影响编辑，只是要说一声。
+    MapFileWatch* mapFileWatch_ = nullptr;
+    bool replaceChangedMapFile_ = false; // 这一次保存，被别的程序改过也照样换掉；助手说明过才打开
+    // 工程文件和展开的目录：变了就不能接着用，标成来源可疑，核对过才放行。
     QFileSystemWatcher* projectWatch_ = nullptr;
     // 只为“替换检测”而观察的父目录 → 其中被观察文件的大小与修改时间；目录事件仅在这些文件变化时才算来源变化。
     std::map<QString, std::vector<std::pair<QString, std::pair<qint64, qint64>>>> parentWatchStamps_;
