@@ -98,7 +98,9 @@ public:
     Shown shown = Shown::Hidden;
     // 作者在“显示位置”菜单最后选的呈现（AgentWindow::PresentationMode）；顶栏“助手”按它打开。侧栏放不下时的整页回退不改它。
     int preferred = 0;
-    // 只有正常启动读写用户设置（显示位置、独立窗口位置大小）；测试与探针不碰。
+    // 独立窗口钉在主窗口上面。
+    bool framePinned = false;
+    // 只有正常启动读写用户设置（显示位置、独立窗口位置大小和钉没钉住）；测试与探针不碰。
     bool persist = false;
     QPointer<Agent::AgentDetachedFrame> frame;
     // 上次保存的独立窗口位置大小（正常启动时从用户设置读入）。
@@ -154,6 +156,7 @@ namespace {
 constexpr int AgentSidebarTargetWidth = 420;
 constexpr auto kAssistantPresentationKey = "assistant/presentation";
 constexpr auto kAssistantWindowGeometryKey = "assistant/windowGeometry";
+constexpr auto kAssistantWindowPinnedKey = "assistant/windowPinned";
 
 // 把会话视图从整页、侧栏、独立窗口里取出，收起这三个宿主并恢复编辑区、状态栏与整页时收起的停靠面板。
 // 呈现切换和收起助手都只走这里，任何点击顺序都从同一个干净状态开始。
@@ -471,6 +474,7 @@ void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
         state->preferred = static_cast<int>(saved == QStringLiteral("sidebar") ? Mode::Sidebar
             : saved == QStringLiteral("window") ? Mode::Detached : Mode::Page);
         state->frameGeometry = stored.value(QString::fromLatin1(kAssistantWindowGeometryKey)).toByteArray();
+        state->framePinned = stored.value(QString::fromLatin1(kAssistantWindowPinnedKey)).toBool();
     }
     state->tools = std::make_unique<War3Map::QtApp::LiveEditorTools>(*project_);
     state->tools->Server().SetCampaign(campaignModule_->Session());
@@ -852,6 +856,13 @@ void MainWindow::PresentAgentWorkspace(int mode) {
         connect(state->window, &War3Map::Agent::AgentWindow::SettingsRequested, this, &MainWindow::ShowApplicationSettings);
         connect(state->window, &War3Map::Agent::AgentWindow::PresentationModeRequested, this,
             [this](War3Map::Agent::AgentWindow::PresentationMode requested) { ChooseAgentPresentation(static_cast<int>(requested)); });
+        state->window->SetPinned(state->framePinned);
+        connect(state->window, &War3Map::Agent::AgentWindow::PinRequested, this, [state](bool pinned) {
+            state->framePinned = pinned;
+            if (state->persist) QSettings().setValue(QString::fromLatin1(kAssistantWindowPinnedKey), pinned);
+            state->window->SetPinned(pinned);
+            if (state->frame) state->frame->SetPinned(pinned);
+        });
         connect(state->window, &War3Map::Agent::AgentWindow::BackRequested, this, &MainWindow::HideAgentWorkspace);
         connect(state->window, &War3Map::Agent::AgentWindow::PermissionsChangeRequested, this,
             [this, state](bool edits, bool save, bool commands) {
@@ -980,6 +991,7 @@ void MainWindow::PresentAgentWorkspace(int mode) {
         if (!state->frame) {
             state->frame = new War3Map::Agent::AgentDetachedFrame(this);
             state->frame->closeRequested = [this] { HideAgentWorkspace(); };
+            state->frame->SetPinned(state->framePinned);
         }
         state->frame->SetContent(state->window);
         // 第一次打开放到上次保存的位置；没有保存过（或那块屏幕已不在）时放在主窗口所在屏幕中央。

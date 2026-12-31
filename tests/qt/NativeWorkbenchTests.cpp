@@ -10269,7 +10269,21 @@ void NativeWorkbenchTests::StartupPageSharesEditorAndAssistantHost() {
         floatWindow.HideAgentWorkspace();
         floatWindow.ToggleAgentWorkspace();
         QCOMPARE(floatAgent->window()->objectName(), QStringLiteral("agentDetachedWindow"));
+        // 图钉：钉住就归到主窗口名下，点主窗口不会盖住它；收起再打开还钉着，整页时没有图钉。
+        const auto owner = [floatAgent] { QCoreApplication::processEvents(); return floatAgent->window()->windowHandle()->transientParent(); };
+        auto* pin = floatAgent->findChild<QToolButton*>(QStringLiteral("agentPin"));
+        QVERIFY(floatWindow.windowHandle() && pin && !pin->isHidden() && !pin->isChecked() && !owner());
+        pin->click();
+        QVERIFY(pin->isChecked());
+        QCOMPARE(owner(), floatWindow.windowHandle());
+        floatWindow.HideAgentWorkspace();
+        floatWindow.ToggleAgentWorkspace();
+        QVERIFY(!pin->isHidden() && pin->isChecked());
+        QCOMPARE(owner(), floatWindow.windowHandle());
+        pin->click();
+        QVERIFY(!pin->isChecked() && !owner());
         floatWindow.ShowAgentWindow();
+        QVERIFY(pin->isHidden());
         QCOMPARE(floatPages->currentWidget(), static_cast<QWidget*>(floatAgent));
         // 放回主区要看得见：离开助手页，主区显示触发器。
         floatWindow.PlaceModule("triggers", War3Map::Shell::Placement::Main());

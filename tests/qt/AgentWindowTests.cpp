@@ -217,15 +217,25 @@ void AgentWindowTests::ownWindowStaysUsableBesideATriggerDialog() {
         QCOMPARE(click(), 4);
         parameters.hide();
         QTRY_VERIFY(frame.windowHandle()->transientParent() == nullptr);
+        // 钉在编辑器上面的也一样，收起以后仍归编辑器。
+        frame.SetPinned(true);
+        QCOMPARE(frame.windowHandle()->transientParent(), editor.windowHandle());
+        open(parameters);
+        QCOMPARE(click(), 5);
+        parameters.hide();
+        QTRY_COMPARE(frame.windowHandle()->transientParent(), editor.windowHandle());
+        QCOMPARE(click(), 6);
+        frame.SetPinned(false);
+        QVERIFY(frame.windowHandle()->transientParent() == nullptr);
     }
-    QCOMPARE(click(), 5);
+    QCOMPARE(click(), 7);
     {
         QDialog own(&frame);
         own.setProperty(War3Map::UiKit::kLeavesAssistantOpen, true);
         open(own);
-        QCOMPARE(click(), 5);
+        QCOMPARE(click(), 7);
     }
-    QCOMPARE(click(), 6);
+    QCOMPARE(click(), 8);
 }
 
 void AgentWindowTests::initTestCase() {

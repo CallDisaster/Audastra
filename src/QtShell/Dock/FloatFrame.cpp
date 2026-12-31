@@ -1,16 +1,16 @@
 #include "Dock/FloatFrame.h"
 
 #include "Icons/SvgIcons.h"
+#include "Widgets/WindowOwner.h"
 
 #include <QCloseEvent>
-#include <QGuiApplication>
+#include <QCursor>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QSignalBlocker>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
-#include <QWindow>
 
 #include <windows.h>
 
@@ -124,19 +124,7 @@ void FloatFrame::SetPinned(bool pinned) {
 }
 
 // 钉住：归属主窗口，Windows 让它始终在主窗口之上；不钉：去掉归属，点主窗口会盖住它。
-void FloatFrame::ApplyOwner() {
-    QWindow* self = windowHandle();
-    if (self == nullptr) return; // 原生窗口建好（首次显示）后再套用
-    QWidget* owner = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
-    QWindow* ownerWindow = pinned_ && owner != nullptr ? owner->windowHandle() : nullptr;
-    if (self->transientParent() != ownerWindow) self->setTransientParent(ownerWindow);
-    // Qt 只在显示时把 transientParent 写成系统归属；已显示的窗口直接改系统归属。
-    if (QGuiApplication::platformName() != QStringLiteral("windows")) return;
-    const auto hwnd = reinterpret_cast<HWND>(self->winId());
-    const auto ownerHwnd = ownerWindow != nullptr ? reinterpret_cast<HWND>(ownerWindow->winId()) : nullptr;
-    if (reinterpret_cast<HWND>(GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT)) != ownerHwnd)
-        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(ownerHwnd));
-}
+void FloatFrame::ApplyOwner() { UiKit::SetWindowOwner(*this, pinned_ ? parentWidget() : nullptr); }
 
 void FloatFrame::ReportGeometry() {
     if (applying_ || !isVisible()) {

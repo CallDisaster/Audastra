@@ -360,6 +360,7 @@ struct AgentWindow::Private {
     QToolButton* newConversation = nullptr;
     QAction* followAction = nullptr;
     std::array<QAction*, 3> modeActions{};
+    QToolButton* pin = nullptr;
     QToolButton* presentation = nullptr;
     UiKit::PopoverSurface* sessionsPopover = nullptr;
     QListWidget* sessionList = nullptr;
@@ -779,6 +780,15 @@ void AgentWindow::Private::BuildHeader(QVBoxLayout* centerLayout) {
     QObject::connect(newConversation, &QToolButton::clicked, q, &AgentWindow::NewConversationRequested);
     headerLayout->addWidget(newConversation);
 
+    pin = new QToolButton(header); // 只有独立窗口才有，见 SetPresentationMode
+    pin->setObjectName(QStringLiteral("agentPin"));
+    pin->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/pin")));
+    pin->setIconSize(QSize(15, 15));
+    pin->setAccessibleName(QStringLiteral("钉在编辑器上面"));
+    pin->setCheckable(true);
+    QObject::connect(pin, &QToolButton::clicked, q, &AgentWindow::PinRequested);
+    headerLayout->addWidget(pin);
+
     presentation = new QToolButton(header); // 图标随现在的位置变，见 SetPresentationMode
     presentation->setObjectName(QStringLiteral("agentPresentation"));
     presentation->setIconSize(QSize(15, 15));
@@ -1156,12 +1166,13 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
         "QLabel#agentHistoryNotice { font-size:12px; color:%9; padding:0 2px 4px 2px; }"
         "QLabel#agentMessageAnnotation { font-size:11px; color:%8; }"
         "QToolButton#agentBack, QToolButton#agentConversations, QToolButton#agentNewConversation,"
-        " QToolButton#agentPresentation, QToolButton#agentSettings, QToolButton#agentExpandLeftRail {"
+        " QToolButton#agentPin, QToolButton#agentPresentation, QToolButton#agentSettings, QToolButton#agentExpandLeftRail {"
         " border:1px solid transparent; border-radius:7px; background:transparent; padding:0;"
         " min-width:30px; max-width:30px; min-height:30px; max-height:30px; }"
         "QToolButton#agentBack:hover, QToolButton#agentConversations:hover, QToolButton#agentNewConversation:hover,"
-        " QToolButton#agentPresentation:hover, QToolButton#agentSettings:hover, QToolButton#agentExpandLeftRail:hover {"
-        " background:%3; }"
+        " QToolButton#agentPin:hover, QToolButton#agentPresentation:hover, QToolButton#agentSettings:hover,"
+        " QToolButton#agentExpandLeftRail:hover { background:%3; }"
+        "QToolButton#agentPin:checked { background:%13; border-color:%12; }"
         "QToolButton#agentPresentation::menu-indicator { image:none; width:0; }"
         "QFrame#agentLeftSidebar > QWidget, QListWidget#agentSidebarSessionList QWidget,"
         " QScrollArea#agentConversation, QScrollArea#agentConversation > QWidget#qt_scrollarea_viewport,"
@@ -3060,6 +3071,7 @@ AgentWindow::AgentWindow(QWidget* parent) : QWidget(parent, Qt::Window), d_(std:
     d_->Build();
     setAcceptDrops(true);
     SetPresentationMode(PresentationMode::Detached);
+    SetPinned(false);
     SetSettings(AgentSettings{});
 }
 AgentWindow::~AgentWindow() = default;
@@ -3120,7 +3132,12 @@ void AgentWindow::SetPresentationMode(PresentationMode mode) {
     d_->back->setAccessibleName(backText);
     for (const auto each : kPresentationModes) d_->modeActions[static_cast<std::size_t>(each)]->setChecked(each == mode);
     d_->presentation->setIcon(UiKit::SvgIcon(PresentationIcon(mode)));
+    d_->pin->setVisible(mode == PresentationMode::Detached);
     d_->UpdateGeometry();
+}
+void AgentWindow::SetPinned(bool pinned) {
+    d_->pin->setChecked(pinned);
+    d_->pin->setToolTip(pinned ? QStringLiteral("取消钉住") : QStringLiteral("钉在编辑器上面"));
 }
 QString AgentWindow::PresentationName(PresentationMode mode) {
     return mode == PresentationMode::Page ? QStringLiteral("整页") : mode == PresentationMode::Sidebar ? QStringLiteral("侧栏") : QStringLiteral("独立窗口");

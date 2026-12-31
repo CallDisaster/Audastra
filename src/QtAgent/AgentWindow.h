@@ -44,6 +44,8 @@ public:
     void ClearConversation();
     void SetPresentationMode(PresentationMode mode);
     [[nodiscard]] PresentationMode Mode() const noexcept;
+    // 独立窗口标题栏上的图钉现在的样子；点它只发 PinRequested，由宿主改窗口、记住，再调这里。
+    void SetPinned(bool pinned);
     // 显示位置的次序、叫法和图标：窗口里的菜单和顶栏“助手”的右键菜单共用。
     static constexpr PresentationMode kPresentationModes[]{PresentationMode::Page, PresentationMode::Sidebar, PresentationMode::Detached};
     [[nodiscard]] static QString PresentationName(PresentationMode mode);
@@ -77,6 +79,7 @@ signals:
     // 标题栏显示位置菜单里的“跟随修改”开关；由宿主保存设置后经 SetSettings 回写。
     void FollowChangesChangeRequested(bool follow);
     void PresentationModeRequested(War3Map::Agent::AgentWindow::PresentationMode mode);
+    void PinRequested(bool pinned);
     void BackRequested();
     // 输入框权限菜单选择的新档位；由宿主保存设置并重新应用工具策略。
     void PermissionsChangeRequested(bool allowEdits, bool allowSave, bool allowCommands);
