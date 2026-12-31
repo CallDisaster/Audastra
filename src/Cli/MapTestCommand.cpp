@@ -56,10 +56,11 @@ struct Source { // 拿哪张图、用哪个游戏来测
     std::filesystem::path map, game, helpers, ydwe, dependencies, luaFolder;
     std::string luaDeletionApproval;
     Services::MapTestLuaEngine engine = Services::MapTestLuaEngine::Owned;
-    bool hotReload = true;
+    bool hotReload = true, slk = false;
     // 认得这个选项时读进来（index 跟着往后走）；写得不对时抛出异常。
     bool Read(const std::wstring& option, int argc, wchar_t** argv, int& index) {
         if (option == L"--no-hot-reload") { hotReload = false; return true; }
+        if (option == L"--slk") { slk = true; return true; }
         if (index + 1 >= argc) return false;
         const std::wstring value = argv[index + 1];
         if (option == L"--ydwe") ydwe = value;
@@ -113,6 +114,7 @@ std::optional<Prepared> Prepare(const Source& source, const Services::MapTestPro
     request.runtimeBridge = std::filesystem::absolute(source.helpers) / "audastra-warcraft-launcher.exe";
     request.runtimeBootstrap = std::filesystem::absolute(source.helpers) / "audastra-warcraft-bootstrap.dll";
     request.handwrittenLuaEngine = source.engine; request.handwrittenLuaHotReload = source.hotReload;
+    request.optimizeSlk = source.slk; // 与编辑器设置里的“SLK 优化”相同
     // Lua 文件夹输入与界面一样写进独立的输入目录再冻结：本次运行目录须在初次冻结时为空，
     // 冻结后的目录句柄也不允许候选保存再锁父目录。
     {
@@ -131,7 +133,7 @@ std::optional<Prepared> Prepare(const Source& source, const Services::MapTestPro
             request.expectedInputSha256 = staged.expectedInputSha256;
         }
     }
-    auto artifact = Services::PrepareLuaAwareMapTest(request, {}, progress);
+    auto artifact = Services::PrepareLuaAwareMapTest(request, Script::OptimizeMapTestSlk, progress);
     Print(artifact.diagnostics);
     if (!artifact.Succeeded() || !artifact.value) return std::nullopt;
     const auto refreshed = prepared.files->Refresh();
