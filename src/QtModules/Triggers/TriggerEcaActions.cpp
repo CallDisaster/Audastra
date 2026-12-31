@@ -340,12 +340,20 @@ void TriggerModule::EditEcaParameters(StableId ecaId) {
         dialog.SetResourcePickerFactory(resourcePickerFactory_);
         dialog.SetMapPick([this](const std::string& type, bool writable) { return MapPickAvailable(type, writable); });
         dialog.ShowPeople(Fields(), CellOf(ecaId));
+        // 窗口开着时助手和插件照样能动触发器。整份换掉（重新载入、换了函数库、恢复历史）以后窗口里的内容对不上了，收起它。
+        bool replaced = false;
+        connect(&project_, &QtProject::EditorProject::TriggerDocumentAboutToChange, &dialog,
+            [&replaced, window = static_cast<QDialog*>(&dialog)] { replaced = true; window->reject(); });
         std::optional<StableId> nested, index;
         int result = dialog.exec();
         // 在地图中选择：窗口先收起，点选结束后带着各参数尚未应用的修改回到同一窗口（与 WE 相同）。
         while (result == TriggerParameterDialog::kMapPickResult) {
             if (!WaitForDialogMapPick(ecaId, dialog)) return;
             result = dialog.exec();
+        }
+        if (replaced) {
+            ShowStatus(tr("触发器已重新载入，参数窗口已关闭，窗口里未应用的修改已放弃。"), 8000);
+            return;
         }
         if (result == QDialog::Accepted) {
             std::optional<StableId> newNestedEcaId, newIndexOwner;

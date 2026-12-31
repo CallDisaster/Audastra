@@ -1993,6 +1993,25 @@ void TriggerValueTests::ArrayVariablesTakeAnIndex() {
             return true;
         }, fillIndex(QStringLiteral("two"))}));
     QCOMPARE(sentence(), QStringLiteral("设置 Squad[2] 为 PickedUnit"));
+    // 下标的窗口开着时整份触发器被换掉：窗口收起，也不回到外层窗口，什么都不改。
+    bool reopened = false;
+    const auto before = bytes();
+    QVERIFY(DriveParameterDialog(logic, statement(), broker, {
+        [&](TriggerParameterDialog* dialog) {
+            if (dialog == nullptr) return false;
+            indexButton(dialog)->click();
+            return true;
+        },
+        [&](TriggerParameterDialog* dialog) {
+            if (dialog == nullptr || dialog->findChildren<QWidget*>(QStringLiteral("parameterRow")).size() != 1) return false;
+            dialog->findChild<QLineEdit*>(QStringLiteral("parameterScalarValue"))->setText(QStringLiteral("5"));
+            emit project.TriggerDocumentAboutToChange();
+            emit project.TriggerDocumentChanged();
+            return dialog->isHidden();
+        }}, &reopened));
+    QCoreApplication::processEvents();
+    QVERIFY(!reopened && QApplication::activeModalWidget() == nullptr);
+    QVERIFY(bytes() == before);
     while (stack->canUndo()) stack->undo();
     QVERIFY(bytes() == pristine);
 }

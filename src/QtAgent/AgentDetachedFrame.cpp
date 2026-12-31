@@ -1,5 +1,8 @@
 #include "AgentDetachedFrame.h"
 
+#include "Widgets/DialogReach.h"
+
+#include <QApplication>
 #include <QCloseEvent>
 #include <QGuiApplication>
 #include <QMoveEvent>
@@ -70,6 +73,7 @@ bool AgentDetachedFrame::event(QEvent* event) {
     const bool handled = QWidget::event(event);
     // Qt 显示时会按父控件把主窗口写成系统归属；显示完成后再去掉。
     if (event->type() == QEvent::Show) QTimer::singleShot(0, this, [this] { DropOwner(); });
+    if (event->type() == QEvent::WindowBlocked) QTimer::singleShot(0, this, [this] { StayReachable(); });
     return handled;
 }
 
@@ -110,6 +114,18 @@ void AgentDetachedFrame::DropOwner() {
     if (!OnWindowsPlatform()) return;
     const auto hwnd = reinterpret_cast<HWND>(self->winId());
     if (GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) != 0) SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
+}
+
+// 触发器的参数窗口开着时，作者常要抄内容给助手：在 Qt 里把这个窗口挂到它名下，就不算被它挡住。
+// 只改 Qt 里的从属关系，系统归属不动，前后次序不变；对话框收起后还原。
+void AgentDetachedFrame::StayReachable() {
+    QWindow* self = windowHandle();
+    const auto* dialog = QApplication::activeModalWidget();
+    if (self == nullptr || dialog == nullptr || !dialog->property(UiKit::kLeavesAssistantOpen).toBool()) return;
+    QWindow* modal = dialog->windowHandle();
+    if (modal == nullptr || self->transientParent() == modal || self->isAncestorOf(modal)) return;
+    connect(modal, &QWindow::visibleChanged, this, [this](bool visible) { if (!visible) DropOwner(); }, Qt::SingleShotConnection);
+    self->setTransientParent(modal);
 }
 
 } // namespace War3Map::Agent

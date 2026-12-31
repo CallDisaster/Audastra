@@ -50,6 +50,7 @@ qt_add_library(War3MapQtUiKit STATIC
     Widgets/RowMarks.cpp Widgets/RowMarks.h
     Widgets/FieldPresence.cpp Widgets/FieldPresence.h
     Widgets/FlowLayout.cpp Widgets/FlowLayout.h
+    Widgets/DialogReach.h
     Widgets/RoundedPopups.cpp
     Widgets/RoundedPopups.h
     Widgets/SearchField.cpp

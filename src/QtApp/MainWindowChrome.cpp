@@ -460,7 +460,11 @@ void MainWindow::BuildHeader() {
     connect(assistant, &QAction::triggered, this, &MainWindow::ToggleAgentWorkspace);
     RegisterCommandAction("assistant.open", assistant, tr("助手"));
     addAction(assistant);
-    header->AddAction(assistant)->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    auto* assistantButton = header->AddAction(assistant);
+    assistantButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    assistantButton->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(assistantButton, &QWidget::customContextMenuRequested, this,
+        [this, assistantButton](const QPoint& at) { ShowAssistantMenu(assistantButton->mapToGlobal(at)); });
 }
 
 void MainWindow::BuildStatusBar() {

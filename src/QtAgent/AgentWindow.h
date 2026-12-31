@@ -44,6 +44,10 @@ public:
     void ClearConversation();
     void SetPresentationMode(PresentationMode mode);
     [[nodiscard]] PresentationMode Mode() const noexcept;
+    // 显示位置的次序、叫法和图标：窗口里的菜单和顶栏“助手”的右键菜单共用。
+    static constexpr PresentationMode kPresentationModes[]{PresentationMode::Page, PresentationMode::Sidebar, PresentationMode::Detached};
+    [[nodiscard]] static QString PresentationName(PresentationMode mode);
+    [[nodiscard]] static QString PresentationIcon(PresentationMode mode);
 
 signals:
     void PromptSubmitted(QString text, QString providerId, QString modelId);

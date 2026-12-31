@@ -37,6 +37,7 @@
 #include "TriggerModule.h"
 #include "Dock/DockHost.h"
 #include "Fonts/FontLoader.h"
+#include "Icons/SvgIcons.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
 
 #include <QApplication>
@@ -54,6 +55,7 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QLabel>
+#include <QMenu>
 #include <QPointer>
 #include <QRandomGenerator>
 #include <QStackedWidget>
@@ -742,6 +744,32 @@ void MainWindow::ToggleAgentWorkspace() {
         : static_cast<int>(War3Map::Agent::AgentWindow::PresentationMode::Page));
 }
 
+void MainWindow::ChooseAgentPresentation(int mode) {
+    SetupAgentWorkspace();
+    if (aiWorkspace_) {
+        using Mode = War3Map::Agent::AgentWindow::PresentationMode;
+        aiWorkspace_->preferred = mode;
+        if (aiWorkspace_->persist) {
+            QSettings().setValue(QString::fromLatin1(kAssistantPresentationKey), mode == static_cast<int>(Mode::Sidebar)
+                ? QStringLiteral("sidebar") : mode == static_cast<int>(Mode::Detached) ? QStringLiteral("window") : QStringLiteral("page"));
+        }
+    }
+    PresentAgentWorkspace(mode);
+}
+
+void MainWindow::ShowAssistantMenu(QPoint globalPos) {
+    SetupAgentWorkspace();
+    using War3Map::Agent::AgentWindow;
+    QMenu menu(this);
+    for (const auto mode : AgentWindow::kPresentationModes) {
+        auto* action = menu.addAction(War3Map::UiKit::SvgIcon(AgentWindow::PresentationIcon(mode)), AgentWindow::PresentationName(mode));
+        action->setCheckable(true);
+        action->setChecked(aiWorkspace_ && aiWorkspace_->preferred == static_cast<int>(mode));
+        connect(action, &QAction::triggered, this, [this, mode] { ChooseAgentPresentation(static_cast<int>(mode)); });
+    }
+    menu.exec(globalPos);
+}
+
 void MainWindow::PresentAgentWorkspace(int mode) {
     SetupAgentWorkspace();
     if (!aiWorkspace_) { ShowStatusMessage(tr("启动探针不加载助手配置")); return; }
@@ -823,16 +851,7 @@ void MainWindow::PresentAgentWorkspace(int mode) {
         });
         connect(state->window, &War3Map::Agent::AgentWindow::SettingsRequested, this, &MainWindow::ShowApplicationSettings);
         connect(state->window, &War3Map::Agent::AgentWindow::PresentationModeRequested, this,
-            [this, state](War3Map::Agent::AgentWindow::PresentationMode requested) {
-                // 作者在菜单里选的位置记下来，顶栏“助手”下次按它打开。
-                using Mode = War3Map::Agent::AgentWindow::PresentationMode;
-                state->preferred = static_cast<int>(requested);
-                if (state->persist) {
-                    QSettings().setValue(QString::fromLatin1(kAssistantPresentationKey), requested == Mode::Sidebar
-                        ? QStringLiteral("sidebar") : requested == Mode::Detached ? QStringLiteral("window") : QStringLiteral("page"));
-                }
-                PresentAgentWorkspace(static_cast<int>(requested));
-            });
+            [this](War3Map::Agent::AgentWindow::PresentationMode requested) { ChooseAgentPresentation(static_cast<int>(requested)); });
         connect(state->window, &War3Map::Agent::AgentWindow::BackRequested, this, &MainWindow::HideAgentWorkspace);
         connect(state->window, &War3Map::Agent::AgentWindow::PermissionsChangeRequested, this,
             [this, state](bool edits, bool save, bool commands) {

@@ -786,13 +786,10 @@ void AgentWindow::Private::BuildHeader(QVBoxLayout* centerLayout) {
     presentation->setAccessibleName(QStringLiteral("显示位置"));
     presentation->setPopupMode(QToolButton::InstantPopup);
     auto* menu = new QMenu(presentation);
-    const std::array<QString, 3> labels{QStringLiteral("整页"), QStringLiteral("侧栏"), QStringLiteral("独立窗口")};
-    const std::array<PresentationMode, 3> modes{PresentationMode::Page, PresentationMode::Sidebar, PresentationMode::Detached};
-    for (std::size_t i = 0; i < modes.size(); ++i) {
-        QAction* action = menu->addAction(labels[i]);
+    for (const PresentationMode requested : kPresentationModes) {
+        QAction* action = menu->addAction(PresentationName(requested));
         action->setCheckable(true);
-        modeActions[i] = action;
-        const PresentationMode requested = modes[i];
+        modeActions[static_cast<std::size_t>(requested)] = action;
         QObject::connect(action, &QAction::triggered, q, [this, requested] { emit q->PresentationModeRequested(requested); });
     }
     menu->addSeparator();
@@ -3121,12 +3118,16 @@ void AgentWindow::SetPresentationMode(PresentationMode mode) {
     const QString backText = mode == PresentationMode::Sidebar ? QStringLiteral("收起 AI 侧栏") : QStringLiteral("返回地图编辑");
     d_->back->setToolTip(backText);
     d_->back->setAccessibleName(backText);
-    d_->modeActions[0]->setChecked(mode == PresentationMode::Page);
-    d_->modeActions[1]->setChecked(mode == PresentationMode::Sidebar);
-    d_->modeActions[2]->setChecked(mode == PresentationMode::Detached);
-    d_->presentation->setIcon(UiKit::SvgIcon(mode == PresentationMode::Page ? QStringLiteral("lucide/maximize-2")
-        : mode == PresentationMode::Sidebar ? QStringLiteral("lucide/panel-right") : QStringLiteral("lucide/app-window")));
+    for (const auto each : kPresentationModes) d_->modeActions[static_cast<std::size_t>(each)]->setChecked(each == mode);
+    d_->presentation->setIcon(UiKit::SvgIcon(PresentationIcon(mode)));
     d_->UpdateGeometry();
+}
+QString AgentWindow::PresentationName(PresentationMode mode) {
+    return mode == PresentationMode::Page ? QStringLiteral("整页") : mode == PresentationMode::Sidebar ? QStringLiteral("侧栏") : QStringLiteral("独立窗口");
+}
+QString AgentWindow::PresentationIcon(PresentationMode mode) {
+    return mode == PresentationMode::Page ? QStringLiteral("lucide/maximize-2")
+        : mode == PresentationMode::Sidebar ? QStringLiteral("lucide/panel-right") : QStringLiteral("lucide/app-window");
 }
 AgentWindow::PresentationMode AgentWindow::Mode() const noexcept { return d_->mode; }
 void AgentWindow::SetBusy(bool busy) {

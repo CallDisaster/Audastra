@@ -40,6 +40,7 @@ private:
     void RememberGeometry();
     void ApplyNativeStyle();
     void DropOwner();
+    void StayReachable();
 
     QVBoxLayout* layout_ = nullptr;
     QByteArray geometry_;

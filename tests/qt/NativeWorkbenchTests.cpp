@@ -10253,6 +10253,24 @@ void NativeWorkbenchTests::StartupPageSharesEditorAndAssistantHost() {
         QCoreApplication::processEvents();
         QCOMPARE(floatPages->currentWidget(), static_cast<QWidget*>(floatAgent));
         QVERIFY(floatWindow.AgentWorkspaceVisible());
+        // 顶栏“助手”的右键菜单：选独立窗口，下次从顶栏打开也按它。
+        QStringList places;
+        QTimer::singleShot(0, &floatWindow, [&places] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu) return;
+            for (const auto* action : menu->actions()) places << action->text() + (action->isChecked() ? QStringLiteral("*") : QString());
+            menu->actions().constLast()->trigger();
+            menu->close();
+        });
+        floatWindow.ShowAssistantMenu(QPoint(40, 40));
+        QCOMPARE(places, QStringList({QStringLiteral("整页*"), QStringLiteral("侧栏"), QStringLiteral("独立窗口")}));
+        QVERIFY(floatWindow.AgentWorkspaceVisible());
+        QCOMPARE(floatAgent->window()->objectName(), QStringLiteral("agentDetachedWindow"));
+        floatWindow.HideAgentWorkspace();
+        floatWindow.ToggleAgentWorkspace();
+        QCOMPARE(floatAgent->window()->objectName(), QStringLiteral("agentDetachedWindow"));
+        floatWindow.ShowAgentWindow();
+        QCOMPARE(floatPages->currentWidget(), static_cast<QWidget*>(floatAgent));
         // 放回主区要看得见：离开助手页，主区显示触发器。
         floatWindow.PlaceModule("triggers", War3Map::Shell::Placement::Main());
         QCoreApplication::processEvents();

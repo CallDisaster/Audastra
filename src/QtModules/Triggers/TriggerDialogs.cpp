@@ -8,6 +8,7 @@
 #include "War3MapCore/Trigger/TriggerTypes.h"
 #include "War3MapCore/Trigger/TriggerVariableReference.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
+#include "Widgets/DialogReach.h"
 #include "Widgets/FieldPresence.h"
 #include "Widgets/TablePopupAnchor.h"
 
@@ -115,6 +116,7 @@ UiDefinitionPickerDialog::UiDefinitionPickerDialog(
       functions_(catalog, std::move(categoryIcon)) {
     setWindowTitle(tr("选择函数"));
     setModal(true);
+    setProperty(War3Map::UiKit::kLeavesAssistantOpen, true);
     setSizeGripEnabled(true);
     setMinimumSize(640, 420);
     resize(1100, 720);
@@ -430,6 +432,7 @@ TriggerParameterDialog::TriggerParameterDialog(
     const auto* uiDefinition = catalog_.Find(eca->type, eca->name.text);
     setWindowTitle(tr("编辑参数 · %1").arg(Utf8(eca->name.text)));
     setModal(true);
+    setProperty(War3Map::UiKit::kLeavesAssistantOpen, true);
     setSizeGripEnabled(true);
 
     auto* layout = new QVBoxLayout(this);

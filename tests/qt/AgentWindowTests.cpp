@@ -1,5 +1,6 @@
 #include "AgentWindow.h"
 #include "AgentController.h"
+#include "AgentDetachedFrame.h"
 #include "AgentSessionStore.h"
 #include "AgentConversationView.h"
 #include "AgentLayoutDiagnostics.h"
@@ -9,6 +10,7 @@
 #include "RecycledFiles.h"
 #include "Fonts/FontLoader.h"
 #include "Theme/ThemeManager.h"
+#include "Widgets/DialogReach.h"
 #include "Widgets/ElidedLabel.h"
 #include "Widgets/Motion.h"
 #include "Widgets/PopoverSurface.h"
@@ -172,7 +174,59 @@ private slots:
     void activityCapsuleShimmersOnlyWhileRunning();
     void toolDetailsAreBuiltLazilyAndRefreshedInPlace();
     void retryResendsLastPromptAfterFailedRun();
+    void ownWindowStaysUsableBesideATriggerDialog();
 };
+
+// 触发器的参数窗口开着时，助手的独立窗口照样能点；别的对话框照旧挡住它，关掉以后一切还原。
+void AgentWindowTests::ownWindowStaysUsableBesideATriggerDialog() {
+    QWidget editor;
+    editor.resize(600, 400);
+    editor.show();
+    AgentDetachedFrame frame(&editor);
+    auto* button = new QPushButton(QStringLiteral("x"));
+    frame.SetContent(button);
+    frame.resize(400, 440);
+    frame.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&frame));
+    QTRY_VERIFY(frame.windowHandle()->transientParent() == nullptr);
+    int clicks = 0;
+    connect(button, &QPushButton::clicked, &frame, [&clicks] { ++clicks; });
+    const auto click = [&] {
+        QTest::qWait(20); // 窗口弹出、收起以后的处理都排在事件循环里
+        QTest::mouseClick(frame.windowHandle(), Qt::LeftButton, {}, button->geometry().center());
+        return clicks;
+    };
+    const auto open = [](QDialog& dialog) { dialog.setModal(true); dialog.show(); };
+    QCOMPARE(click(), 1);
+    {
+        QDialog question(&editor);
+        open(question);
+        QCOMPARE(click(), 1);
+    }
+    QCOMPARE(click(), 2);
+    {
+        QDialog parameters(&editor);
+        parameters.setProperty(War3Map::UiKit::kLeavesAssistantOpen, true);
+        open(parameters);
+        QCOMPARE(click(), 3);
+        {
+            QDialog question(&parameters);
+            open(question);
+            QCOMPARE(click(), 3);
+        }
+        QCOMPARE(click(), 4);
+        parameters.hide();
+        QTRY_VERIFY(frame.windowHandle()->transientParent() == nullptr);
+    }
+    QCOMPARE(click(), 5);
+    {
+        QDialog own(&frame);
+        own.setProperty(War3Map::UiKit::kLeavesAssistantOpen, true);
+        open(own);
+        QCOMPARE(click(), 5);
+    }
+    QCOMPARE(click(), 6);
+}
 
 void AgentWindowTests::initTestCase() {
     const QString directory = War3Map::UiKit::DefaultFontDirectory();
