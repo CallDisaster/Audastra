@@ -10242,6 +10242,17 @@ void NativeWorkbenchTests::StartupPageSharesEditorAndAssistantHost() {
         QCoreApplication::processEvents();
         QCOMPARE(floatPages->currentWidget(), static_cast<QWidget*>(floatAgent));
         QVERIFY(floatWindow.AgentWorkspaceVisible());
+        // 先在主区用过物编再开助手，然后点进浮动的触发器：助手页也留着。
+        floatWindow.ActivateModule("objects");
+        QVERIFY(!floatWindow.AgentWorkspaceVisible());
+        floatWindow.ShowAgentWindow();
+        QCoreApplication::processEvents();
+        QCOMPARE(floatWindow.CurrentModule(), std::optional<War3Map::Shell::ModuleId>("objects"));
+        emit qApp->focusChanged(nullptr, floatWindow.triggersModule_->Widget());
+        QCOMPARE(floatWindow.CurrentModule(), std::optional<War3Map::Shell::ModuleId>("triggers"));
+        QCoreApplication::processEvents();
+        QCOMPARE(floatPages->currentWidget(), static_cast<QWidget*>(floatAgent));
+        QVERIFY(floatWindow.AgentWorkspaceVisible());
         // 放回主区要看得见：离开助手页，主区显示触发器。
         floatWindow.PlaceModule("triggers", War3Map::Shell::Placement::Main());
         QCoreApplication::processEvents();

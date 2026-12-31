@@ -633,9 +633,9 @@ void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
             UndoGroup()->setActiveStack(stack);
         }
     });
-    connect(this, &ShellWindow::CurrentModuleChanged, state, [this](const auto&) {
-        if (aiWorkspace_->stack && aiWorkspace_->window &&
-            aiWorkspace_->stack->currentWidget() == aiWorkspace_->window) HideAgentWorkspace();
+    connect(this, &ShellWindow::CurrentModuleChanged, state, [this](const War3Map::Shell::ModuleId& id) {
+        // 点进浮动窗口也算换了模块，但它就在旁边看得见，助手整页留着；别的模块要回到编辑区才看得见。
+        if (AgentPageShown() && War3Map::Shell::WhereIs(Layout(), id) != War3Map::Shell::Area::Float) HideAgentWorkspace();
     });
     state->updatePresentation = [this]() {
         // 主窗口缩到放不下侧栏时临时改成整页；作者选的显示位置不变，下次从顶栏打开仍按它。
