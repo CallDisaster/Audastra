@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 void Need(bool ok, const char* text) { if (!ok) throw std::runtime_error(text); }
@@ -27,6 +28,7 @@ int main() {
         Need(OtherScreenshotWriters(42,true,different).value == std::optional{false} && OtherScreenshotWriters(42,false,own).value == std::optional{true}
             && !OtherScreenshotWriters(99,true,own).Succeeded(), "other-directory game is independent; partial enumeration counts as shared; absent original rejected");
         const auto sent=[](bool shared=false){return Result<ScreenshotSent>::Success({1,1,shared});};
+        std::filesystem::remove_all(root); // 上一次没过时会留下，进程号又会重复用
         Need(std::filesystem::create_directory(root), "fresh screenshot fixture");
         Tga(root / "old.tga");
         auto none=CollectNativeGameScreenshot(root,25,[&]{return sent();});
@@ -46,6 +48,11 @@ int main() {
         Need(ours.Succeeded() && ours.value->filename()=="ours.tga", "ours is told apart by its size");
         auto twins=CollectNativeGameScreenshot(root,25,[&]{Tga(root / "ours2.tga");Tga(root / "theirs2.tga");return sent(true);});
         Need(!twins.Succeeded() && twins.diagnostics.front().code=="MAP_TEST_SCREENSHOT_AMBIGUOUS" && std::filesystem::exists(root / "theirs2.tga"), "two of our size are left alone");
+        // 时限快到时才写出来的，看见了就等它稳下来
+        std::jthread later;
+        auto late=CollectNativeGameScreenshot(root,1000,[&]{later=std::jthread([&]{Sleep(1150);Tga(root / "late.tga");});return sent(true);});
+        later.join();
+        Need(late.Succeeded() && late.value->filename()=="late.tga", "a picture written shortly before the deadline is not lost");
         std::filesystem::remove_all(root);
         std::cout<<"Native screenshot collection fixtures passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

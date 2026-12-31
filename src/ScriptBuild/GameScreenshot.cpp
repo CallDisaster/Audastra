@@ -146,7 +146,7 @@ Result<std::filesystem::path> CollectNativeGameScreenshot(const std::filesystem:
     const ULONGLONG settle = sent.value->shared ? 500 : 0;
     const auto started = GetTickCount64();
     ULONGLONG seen = 0;
-    do {
+    for (;;) {
         std::optional<std::filesystem::path> completed;
         for (const auto& name : Screenshots(directory)) {
             if (before.contains(name)) continue;
@@ -167,11 +167,16 @@ Result<std::filesystem::path> CollectNativeGameScreenshot(const std::filesystem:
             if (completed) return Fail("MAP_TEST_SCREENSHOT_AMBIGUOUS", "本次请求产生多张新截图，未选择其中一张冒充确定帧。");
             completed = path;
         }
-        if (completed && !seen) seen = GetTickCount64();
-        if (completed && GetTickCount64() - seen >= settle) return Result<std::filesystem::path>::Success(*completed);
+        const auto now = GetTickCount64();
+        // 时限只管还没等到的；已经看见的就等满 settle，不然最后半秒里写出来的图会被说成没有。
+        if (completed) {
+            if (!seen) seen = now;
+            if (now - seen >= settle) return Result<std::filesystem::path>::Success(*completed);
+        } else if (now - started >= timeoutMs + settle) {
+            return Fail("MAP_TEST_SCREENSHOT_TIMEOUT", "游戏已收到本次原生截图键，但没有写出可确认的新TGA。");
+        }
         Sleep(25);
-    } while (GetTickCount64() - started < timeoutMs + settle);
-    return Fail("MAP_TEST_SCREENSHOT_TIMEOUT", "游戏已收到本次原生截图键，但没有写出可确认的新TGA。");
+    }
 #else
     (void)directory;(void)timeoutMs;(void)request;
     return Fail("MAP_TEST_SCREENSHOT_UNSUPPORTED", "当前平台不支持游戏截图。");
