@@ -228,11 +228,12 @@ QWidget* WorldModule::BuildTerrainBoundsControls(QWidget* parent) {
 void WorldModule::InvalidateTerrainBoundsControls() {
     ++terrainBoundsSerial_;
     terrainBoundsCommitToken_.reset();
+    const bool wasRead = terrainBoundsReadRequest_ != nullptr;
     terrainBoundsReadRequest_.reset();
     terrainBoundsRulesSha_.clear();
     if (terrainBoundsStatus_) {
         terrainBoundsStatus_->setProperty("outcome", "stale");
-        terrainBoundsStatus_->setText(tr("地图或修订已变化，请重新读取当前范围。"));
+        terrainBoundsStatus_->setText(wasRead ? tr("地图改过了，请重新读取当前范围。") : tr("先读取当前范围，再调整边界。"));
     }
     UpdateTerrainBoundsControls();
 }

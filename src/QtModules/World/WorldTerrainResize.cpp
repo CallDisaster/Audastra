@@ -80,11 +80,12 @@ QWidget* WorldModule::BuildTerrainResizeControls(QWidget* parent) {
 }
 
 void WorldModule::InvalidateTerrainResizeControls() {
+    const bool wasRead = terrainResizeReadRequest_ != nullptr;
     ++terrainResizeSerial_; terrainResizeReadRequest_.reset(); terrainResizeChecked_.reset(); terrainResizeRulesSha_.clear();
     terrainResizeCommitToken_.reset();
     if (terrainResizeStatus_) {
         terrainResizeStatus_->setProperty("outcome", "stale");
-        terrainResizeStatus_->setText(tr("地图或修订已变化，请重新读取当前尺寸。"));
+        terrainResizeStatus_->setText(wasRead ? tr("地图改过了，请重新读取当前尺寸。") : tr("先读取当前尺寸，再检查新外矩形。"));
     }
     UpdateTerrainResizeControls();
 }

@@ -6,6 +6,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSlider>
+#include <QStackedWidget>
 
 // 面板按钮跟着面板走：浮动以后点 ✗，按钮就灭；再点一下，面板回到停靠的位置。
 void WorldModuleTests::PanelButtonsBringClosedPanelsBack() {
@@ -107,6 +108,20 @@ void WorldModuleTests::LowWindowKeepsTheRegionCommands() {
     scatter->click();
     page->resize(1368, 1000); QTRY_VERIFY(minimap->isVisible() && inside(commands));
     page->setParent(nullptr);
+}
+
+// 笔刷那几页比面板宽时，右边的按钮和数字框会被切掉，又没有横向滚动条可拖：面板至少要和它们一样宽。
+void WorldModuleTests::ToolPagesFitThePanel() {
+    QtProject::EditorProject project; BackendState state; activeBackend = &state;
+    WorldModule module(project, &backend); auto* page = module.Widget(); state.viewport = module.Viewport();
+    page->resize(1200, 760); page->show();
+    auto* stack = page->findChild<QStackedWidget*>("worldToolStack"); QVERIFY(stack);
+    for (const auto* name : {"worldTerrainScroll", "worldScatterScroll"}) {
+        auto* scroll = page->findChild<QScrollArea*>(QLatin1String(name)); QVERIFY(scroll);
+        stack->setCurrentWidget(scroll); QTRY_VERIFY2(scroll->isVisible(), name);
+        QTRY_VERIFY2(scroll->widget()->width() <= scroll->viewport()->width(), qPrintable(QStringLiteral("%1: %2 > %3")
+            .arg(QLatin1String(name)).arg(scroll->widget()->width()).arg(scroll->viewport()->width())));
+    }
 }
 
 // 滚动一页时经过数字框、下拉框和滑条：没点进去就不改数值，滚轮留给页面。

@@ -23,7 +23,6 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
-#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
@@ -187,11 +186,6 @@ QIcon SwatchIcon(const Render::TerrainAtlasSnapshot& atlas) {
 } // namespace
 
 QWidget* WorldModule::BuildTerrainPage() {
-    auto* scroll = new QScrollArea;
-    scroll->setObjectName(QStringLiteral("worldTerrainScroll"));
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     terrainPalette_ = Surface();
     terrainPalette_->setObjectName(QStringLiteral("worldTerrainPalette"));
     auto* column = new QVBoxLayout(terrainPalette_);
@@ -207,7 +201,8 @@ QWidget* WorldModule::BuildTerrainPage() {
     terrainBlockPaste_->setObjectName(QStringLiteral("worldTerrainBlockPaste"));
     blockTools->addWidget(terrainBlockSelect_); blockTools->addWidget(terrainBlockCopy_); blockTools->addWidget(terrainBlockPaste_);
     column->addLayout(blockTools);
-    auto* blockOrientation = new QHBoxLayout;
+    auto* blockOrientation = new QGridLayout; // 四个排成一行放不进默认宽度的面板
+    blockOrientation->setSpacing(8);
     terrainBlockRotateLeft_ = new QPushButton(tr("左转90°"), terrainPalette_);
     terrainBlockRotateRight_ = new QPushButton(tr("右转90°"), terrainPalette_);
     terrainBlockFlipEastWest_ = new QPushButton(tr("左右翻转"), terrainPalette_);
@@ -216,8 +211,8 @@ QWidget* WorldModule::BuildTerrainPage() {
     terrainBlockRotateRight_->setObjectName(QStringLiteral("worldTerrainBlockRotateRight"));
     terrainBlockFlipEastWest_->setObjectName(QStringLiteral("worldTerrainBlockFlipEastWest"));
     terrainBlockFlipNorthSouth_->setObjectName(QStringLiteral("worldTerrainBlockFlipNorthSouth"));
-    for (auto* button : {terrainBlockRotateLeft_, terrainBlockRotateRight_, terrainBlockFlipEastWest_, terrainBlockFlipNorthSouth_})
-        blockOrientation->addWidget(button);
+    blockOrientation->addWidget(terrainBlockRotateLeft_, 0, 0); blockOrientation->addWidget(terrainBlockRotateRight_, 0, 1);
+    blockOrientation->addWidget(terrainBlockFlipEastWest_, 1, 0); blockOrientation->addWidget(terrainBlockFlipNorthSouth_, 1, 1);
     column->addLayout(blockOrientation);
     auto* heightfieldImport = new QPushButton(tr("导入高度场…"), terrainPalette_);
     heightfieldImport->setObjectName(QStringLiteral("worldTerrainHeightfieldImport"));
@@ -466,7 +461,6 @@ QWidget* WorldModule::BuildTerrainPage() {
     column->addWidget(BuildTerrainBoundsControls(terrainPalette_));
     column->addWidget(BuildTerrainResizeControls(terrainPalette_));
     column->addStretch(1);
-    scroll->setWidget(terrainPalette_);
 
     // 滑条与数值框双向同步；强度滑条覆盖常用区间（平滑 0–1，升降 0–256），数值框可输入更大值。
     connect(terrainRadiusSlider_, &QSlider::valueChanged, terrainRadius_, &QSpinBox::setValue);
@@ -491,8 +485,7 @@ QWidget* WorldModule::BuildTerrainPage() {
         swatchName_->setText(terrainSwatches_->button(id)->toolTip());
         UpdateToolHint();
     });
-    LeaveWheelToPage(*terrainPalette_);
-    return scroll;
+    return ScrollPage(terrainPalette_, "worldTerrainScroll");
 }
 
 // ── 地形笔刷 ──

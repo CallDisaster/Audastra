@@ -993,6 +993,7 @@ private slots:
     void PanelButtonsBringClosedPanelsBack();
     void LowWindowKeepsTheRegionCommands();
     void ScrollingPagesDoesNotChangeNumbers();
+    void ToolPagesFitThePanel();
     void ShadowRelationMemoRejectsForeignSourcesAndReusesRevision();
     void ShadowRelationMemoTracksHeightUndoRedoAndSavedBaseline();
     void ShadowRelationMemoTracksAttachGenerationsAndSessionIdentity();
