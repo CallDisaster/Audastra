@@ -6,6 +6,7 @@
 #include "GameObjectReading.h"
 
 #include <map>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,7 +16,7 @@ namespace War3Map::ObjectData::SlkText {
 using SlkTables = std::vector<std::pair<std::string, RawSlkTable>>;
 
 // 清空了的文字在表格里怎样写，照原版自己的：有的列写下划线，有的干脆没有这一格。
-// 两样都没有的列，游戏碰到空的会出错退出，清空了的只能留在物编文件里。
+// 两样都没有的列，游戏碰到空的会出错退出，清空了的只能留在物编文件里。几个线程可以同时问。
 class EmptyCells {
 public:
     enum class Style { Never, Underscore, Missing };
@@ -24,6 +25,7 @@ public:
 
 private:
     const SlkTables* tables_;
+    std::mutex mutex_;
     std::map<std::pair<std::size_t, int>, Style> known_;
 };
 

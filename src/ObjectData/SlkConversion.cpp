@@ -223,6 +223,7 @@ private:
 } // namespace
 
 EmptyCells::Style EmptyCells::Of(std::size_t table, int x) {
+    const std::lock_guard lock(mutex_);
     const auto [at, added] = known_.try_emplace({table, x}, Style::Never);
     if (!added) return at->second;
     const auto& source = (*tables_)[table].second;

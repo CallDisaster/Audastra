@@ -681,6 +681,56 @@ void QuotedNumbersKeepTheirAbility() {
         "the ability whose column is spelled in another way stays");
 }
 
+// 只有编号、什么都没改过的自定义技能，游戏当它不存在，写进表格反而会有；单位不是这样。
+void AnAbilityWithoutChangesStays() {
+    Fixture fixture;
+    AbilityTables(fixture);
+    if (!fixture.schema) return;
+    auto abilities = NativeObjectDocument::CreateEmpty(ObjectType::Ability);
+    Check(abilities.value->AddCustomObject("A001", "AHbz").Succeeded() && abilities.value->AddCustomObject("A002", "AHbz").Succeeded()
+        && abilities.value->AddModification({ObjectType::Ability, "A002"}, {"amcs", 1, 0}, NativeValueType::Int32, std::int32_t{25}).Succeeded(), "two abilities");
+    fixture.map["war3map.w3a"] = Encode(ObjectType::Ability, *abilities.value);
+    auto units = NativeObjectDocument::CreateEmpty(ObjectType::Unit);
+    Check(units.value->AddCustomObject("h001", "hfoo").Succeeded(), "a unit");
+    fixture.map["war3map.w3u"] = Encode(ObjectType::Unit, *units.value);
+    const auto result = OptimizeObjectDataToSlk(fixture.Input());
+    Check(result.Succeeded() && result.value->convertedObjects == 2 && result.value->keptCustomObjects == 1
+        && ObjectsLeft(*result.value, ObjectType::Ability, "war3map.w3a") == "A001<AHbz: ", "the ability nobody changed stays where it is");
+}
+
+// 级数多的技能还留在物编文件里：说明文字里引用它的数，先写成游戏显示的样子；读得快的、游戏不展开的照旧。
+void NumbersOfSlowAbilitiesAreWrittenOut() {
+    Fixture fixture;
+    AbilityTables(fixture);
+    if (!fixture.schema) return;
+    auto abilities = NativeObjectDocument::CreateEmpty(ObjectType::Ability);
+    const auto set = [&](const char* id, const char* field, std::uint32_t level, NativeValueType type, Value value) {
+        Check(abilities.value->AddModification({ObjectType::Ability, id}, {field, level, 0}, type, std::move(value)).Succeeded(), "change of an ability");
+    };
+    for (const auto* id : {"A001", "A002"}) Check(abilities.value->AddCustomObject(id, "AHbz").Succeeded(), "ability");
+    set("A001", "alev", 0, NativeValueType::Int32, std::int32_t{6});
+    for (const std::uint32_t level : {1u, 6u}) set("A001", "aare", level, NativeValueType::Unreal, level == 1 ? 250.0f : 900.25f);
+    set("A001", "aub1", 6, NativeValueType::String, std::string("Hits all around for <A001,area6,.>."));
+    set("A002", "amcs", 1, NativeValueType::Int32, std::int32_t{25});
+    set("A002", "aub1", 1, NativeValueType::String, std::string("<A001,Area1> at first, <A001,Area5> later, for <A002,Cost1>."));
+    set("A002", "atp1", 1, NativeValueType::String, std::string("Up to <A001,Area6>"));
+    fixture.map["war3map.w3a"] = Encode(ObjectType::Ability, *abilities.value);
+    auto units = NativeObjectDocument::CreateEmpty(ObjectType::Unit);
+    Check(units.value->AddCustomObject("h001", "hfoo").Succeeded()
+        && units.value->AddModification({ObjectType::Unit, "h001"}, {"utub"}, NativeValueType::String, std::string("Hits <A001,Area6>.")).Succeeded(), "a unit");
+    fixture.map["war3map.w3u"] = Encode(ObjectType::Unit, *units.value);
+    const auto result = OptimizeObjectDataToSlk(fixture.Input());
+    if (!result.Succeeded()) for (const auto& diagnostic : result.diagnostics) std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+    Check(result.Succeeded() && result.value->convertedObjects == 3 && ObjectsLeft(*result.value, ObjectType::Ability, "war3map.w3a") == "A001:aare6, ", "one level stays in the object file");
+    if (!result.Succeeded()) return;
+    const auto* file = "Units\\CampaignAbilityStrings.txt";
+    Same(SectionOf(*result.value, file, "a002")["ubertip"], "\"250 at first, 500 later, for <A002,Cost1>.\"", "the numbers of the slow ability are written out");
+    Check(SectionOf(*result.value, file, "a002")["tip"].starts_with("\"Up to <A001,Area6>\""), "a text the game shows as it is");
+    Check(SectionOf(*result.value, file, "a001")["ubertip"].ends_with("Hits all around for 900.3."), "its own text");
+    Same(SectionOf(*result.value, "Units\\CampaignUnitStrings.txt", "h001")["ubertip"], "Hits 900.", "a text of a unit");
+    Check(std::ranges::any_of(result.value->notes, [](const auto& note) { return note.find("先写成了数字：3 个物体") != std::string::npos; }), "a note says how many");
+}
+
 // 图里带着自己的字段定义表：只把引用的文字换成原文，物体都不搬。
 void OwnFieldTableIsRespected() {
     Fixture fixture;
@@ -709,6 +759,8 @@ int main() {
     OldTargetsCoverEveryLevel();
     WholeLinesAndUpgrades();
     QuotedNumbersKeepTheirAbility();
+    AnAbilityWithoutChangesStays();
+    NumbersOfSlowAbilitiesAreWrittenOut();
     OwnFieldTableIsRespected();
     LniRejected();
     NothingToConvert();

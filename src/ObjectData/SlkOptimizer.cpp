@@ -1,12 +1,15 @@
 #include "War3MapCore/ObjectData/SlkOptimizer.h"
 
+#include "QuotedNumbers.h"
 #include "SlkConversion.h"
 #include "War3MapCore/MapData/MapAuxiliary.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
+#include "War3MapCore/Parallel.h"
 #include "War3MapCore/Text/TextUtil.h"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <deque>
 #include <iterator>
 #include <map>
@@ -220,6 +223,7 @@ bool ValidId(std::string_view id) {
 struct Moved {
     std::string id;
     bool custom = false;
+    std::unique_ptr<GameRead::Section> section; // 沿用原版的说明里，引用的数写好了的一份
     std::unique_ptr<GameRead::Object> before;
     Conversion conversion;
 };
@@ -236,6 +240,7 @@ struct Family {
     std::unique_ptr<GameRead::Fields> fields;
     std::unique_ptr<EmptyCells> empty;
     std::vector<Moved> moved;
+    std::vector<std::unique_ptr<GameRead::Object>> stayed; // 看过以后留在物编文件里的
     std::set<std::string> originals;    // 留在物编文件里的自定义物体照着做的原版物体：表格里的这几行不能动
 };
 
@@ -315,24 +320,29 @@ private:
             family.tables = std::move(*tables.value);
             family.fields = std::make_unique<GameRead::Fields>(*input_.schema, family.type);
             family.empty = std::make_unique<EmptyCells>(family.tables);
-            for (const auto& record : objects) {
-                if (!record.parentRawcode) continue;
-                if (const auto reason = MoveOne(family, record); !reason.empty()) {
-                    ++result_.keptCustomObjects;
-                    family.originals.insert(*record.parentRawcode);
-                    result_.notes.push_back(record.key.rawcode + "：" + reason + "，保留在物编文件里。");
-                } else ++result_.convertedObjects;
+            std::vector<const ObjectRecord*> moving;
+            for (const auto& record : objects) if (record.parentRawcode) moving.push_back(&record);
+            auto reasons = MoveAll(family, moving);
+            for (std::size_t index = 0; index < moving.size(); ++index) {
+                if (reasons[index].empty()) { ++result_.convertedObjects; continue; }
+                ++result_.keptCustomObjects;
+                family.originals.insert(*moving[index]->parentRawcode);
+                result_.notes.push_back(moving[index]->key.rawcode + "：" + reasons[index] + "，保留在物编文件里。");
             }
             // 改过的原版物体：直接改表格里它自己的那一行。装饰物和可破坏物很少，照旧留着。
             if (!HasProfile(family.type) || input_.keepOriginals) continue;
-            for (const auto& record : objects) {
-                if (record.parentRawcode || record.modifications.empty() || family.originals.contains(record.key.rawcode)) continue;
-                // 编号在原版表里找不到的，改了游戏也用不上。
-                if (!family.tables.front().second.rows.contains(record.key.rawcode)) continue;
-                if (const auto reason = MoveOne(family, record); reason.empty()) ++result_.convertedOriginals;
-                else result_.notes.push_back(record.key.rawcode + "：" + reason + "，改过的值保留在物编文件里。");
+            moving.clear();
+            // 编号在原版表里找不到的，改了游戏也用不上。
+            for (const auto& record : objects)
+                if (!record.parentRawcode && !record.modifications.empty() && !family.originals.contains(record.key.rawcode)
+                    && family.tables.front().second.rows.contains(record.key.rawcode)) moving.push_back(&record);
+            reasons = MoveAll(family, moving);
+            for (std::size_t index = 0; index < moving.size(); ++index) {
+                if (reasons[index].empty()) ++result_.convertedOriginals;
+                else result_.notes.push_back(moving[index]->key.rawcode + "：" + reasons[index] + "，改过的值保留在物编文件里。");
             }
         }
+        WriteNumbers();
         for (const auto& [reason, tally] : kept_)
             result_.notes.push_back("留在物编文件的修改（" + reason + "）：" + std::to_string(tally.first) + " 项，例如 " + tally.second + "。");
         if (unread_.first > 0)
@@ -344,12 +354,90 @@ private:
         return HasProfile(type) ? LowerAscii(id) : std::string(ToString(type)) + ":" + id;
     }
 
-    // 搬一个物体；不能搬时返回原因。
-    std::string MoveOne(Family& family, const ObjectRecord& record) {
+    // 搬走的物体，说明文字里引用了还留在物编文件里的技能时，先把数写好。
+    void WriteNumbers() {
+        std::map<std::string, const GameRead::Object*, std::less<>> slow;
+        for (const auto& family : families_) if (family.type == ObjectType::Ability) {
+            for (const auto& object : family.stayed) slow.emplace(object->Source().id, object.get());
+            for (const auto& moved : family.moved) if (!moved.conversion.kept.empty()) slow.emplace(moved.id, moved.before.get());
+        }
+        if (slow.empty()) return;
+        const GameRead::QuotedNumber number = [&slow](const std::string& id, const std::string& column) -> std::optional<float> {
+            const auto found = slow.find(id);
+            const auto value = found == slow.end() ? GameRead::ReadValue{} : found->second->Quoted(column);
+            return value.kind == GameRead::ReadValue::Kind::Real ? std::optional(std::bit_cast<float>(value.bits)) : std::nullopt;
+        };
+        std::vector<std::pair<Family*, Moved*>> all;
+        for (auto& family : families_) if (HasProfile(family.type)) for (auto& moved : family.moved) all.emplace_back(&family, &moved);
+        std::vector<std::optional<Moved>> written(all.size()); // 都算完再换：上面还指着原来的
+        ParallelForIndex(all.size(), [&](std::size_t index) { written[index] = NumbersWritten(*all[index].first, *all[index].second, number); });
+        std::size_t objects = 0;
+        for (std::size_t index = 0; index < all.size(); ++index) if (written[index]) { *all[index].second = std::move(*written[index]); ++objects; }
+        if (objects > 0) result_.notes.push_back("说明文字里引用的技能数值先写成了数字：" + std::to_string(objects) + " 个物体的说明，显示的和原来一样，载入时不用现查。");
+    }
+
+    // 说明里的数写好以后重新换算的一份；没有要写的、换算不成一样的，给空。
+    static std::optional<Moved> NumbersWritten(const Family& family, const Moved& moved, const GameRead::QuotedNumber& number) {
+        const auto& before = moved.before->Source();
+        std::map<const GameRead::OwnValue*, std::string> changed;
+        for (const auto& own : before.own) {
+            if (!own.text || own.text->find('<') == std::string::npos) continue;
+            const auto* field = family.fields->Find(own.modification.key.fieldId);
+            if (!field || !field->profile || !GameRead::ShowsNumbers(family.type, field->base)) continue;
+            if (auto text = GameRead::WithNumbers(*own.text, number); text != *own.text) changed.emplace(&own, std::move(text));
+        }
+        // 写不进说明文件的文字留在物编文件里，不动它。
+        if (std::ranges::any_of(moved.conversion.kept, [&](const auto& kept) { return changed.contains(kept.first); })) return std::nullopt;
+        Moved again;
+        again.id = moved.id;
+        again.custom = moved.custom;
+        // 自定义物体没改过的说明沿用原版那一节。
+        if (moved.custom && before.section) for (const auto& [key, line] : *before.section) {
+            if (!GameRead::ShowsNumbers(family.type, key)) continue;
+            for (std::size_t index = 0; index < line.items.size(); ++index) {
+                auto text = GameRead::WithNumbers(line.items[index], number);
+                if (text == line.items[index]) continue;
+                if (!again.section) again.section = std::make_unique<GameRead::Section>(*before.section);
+                again.section->find(key)->second.items[index] = std::move(text);
+            }
+        }
+        if (changed.empty() && !again.section) return std::nullopt;
+        auto source = before;
+        for (std::size_t index = 0; index < source.own.size(); ++index)
+            if (const auto found = changed.find(&before.own[index]); found != changed.end()) source.own[index].text = std::move(found->second);
+        if (again.section) source.section = again.section.get();
+        again.before = std::make_unique<GameRead::Object>(std::move(source));
+        again.conversion = Convert(*again.before, *family.empty);
+        if (!again.conversion.refused.empty() || again.conversion.kept.size() != moved.conversion.kept.size()) return std::nullopt;
+        return again;
+    }
+
+    // 搬一批物体，返回每个不能搬的原因，能搬的是空的。换算一个物体和别的不相干，分给几个核一起做；前后都照物编文件里的先后。
+    std::vector<std::string> MoveAll(Family& family, const std::vector<const ObjectRecord*>& records) {
+        std::vector<std::string> reasons(records.size());
+        std::vector<GameRead::ObjectSource> sources(records.size());
+        std::vector<Moved> moving(records.size());
+        for (std::size_t index = 0; index < records.size(); ++index) reasons[index] = CannotMove(family, *records[index], sources[index]);
+        ParallelForIndex(records.size(), [&](std::size_t index) {
+            if (!reasons[index].empty()) return;
+            auto& moved = moving[index];
+            moved.id = sources[index].id;
+            moved.custom = sources[index].custom;
+            moved.before = std::make_unique<GameRead::Object>(std::move(sources[index]));
+            moved.conversion = Convert(*moved.before, *family.empty);
+        });
+        for (std::size_t index = 0; index < records.size(); ++index) if (reasons[index].empty()) reasons[index] = Settle(family, std::move(moving[index]));
+        return reasons;
+    }
+
+    // 不用换算就知道不能搬的，返回原因；能搬的把读它要用的都备好。
+    std::string CannotMove(Family& family, const ObjectRecord& record, GameRead::ObjectSource& source) {
         const auto& id = record.key.rawcode;
         const bool custom = record.parentRawcode.has_value();
         const auto& original = custom ? *record.parentRawcode : id;
         if (!ValidId(id)) return "ID 不能写入表格";
+        // 物编文件里只有编号的自定义技能，游戏当它不存在；写进表格反而有了。
+        if (custom && family.type == ObjectType::Ability && record.modifications.empty()) return "什么都没改过的自定义技能，游戏本来就不认";
         // 说明文件里的一节谁都能读到：编号一样或只差大小写的，改了一个会连累另一个。
         const auto rows = HasProfile(family.type) ? rows_.find(LowerAscii(id)) : rows_.end();
         if (uses_.at(UseKey(family.type, id)) > 1 || (rows != rows_.end() && rows->second > (custom ? 0 : 1))) return "还有一个物体的 ID 一样或只差大小写";
@@ -357,7 +445,6 @@ private:
         if (custom && std::ranges::any_of(family.tables, [&](const auto& table) { return table.second.rows.contains(id); })) return "表中已有同 ID 的行";
         if (custom && HasProfile(family.type) && !profiles_.Of(id).empty()) return "说明文件里已有同名的节";
 
-        GameRead::ObjectSource source;
         source.fields = family.fields.get();
         source.tables = &family.tables;
         source.id = id;
@@ -367,14 +454,19 @@ private:
         if (source.own.size() != record.modifications.size()) return "有的修改缺少存储类型";
         source.rows = RowsOf(family.tables, original);
         if (HasProfile(family.type)) source.section = &profiles_.Of(original);
-        Moved moved{id, custom, std::make_unique<GameRead::Object>(std::move(source)), {}};
-        moved.conversion = Convert(*moved.before, *family.empty);
-        if (!moved.conversion.refused.empty()) return moved.conversion.refused;
+        return {};
+    }
+
+    // 换算好的一个物体收下来；换算不成的留在物编文件里，返回原因。
+    std::string Settle(Family& family, Moved moved) {
+        const auto& id = moved.id;
+        const auto stay = [&](std::string why) { family.stayed.push_back(std::move(moved.before)); return why; };
+        if (!moved.conversion.refused.empty()) return stay(std::move(moved.conversion.refused));
         if (const auto columns = quoted_.find(id); columns != quoted_.end()) {
             GameRead::Section section;
             const auto after = Converted(*moved.before, moved.conversion, section);
             for (const auto& column : columns->second)
-                if (moved.before->Quoted(column) != after.Quoted(column)) return "有提示文字引用了它的 " + column + "，搬进表格以后显示的数会不一样";
+                if (moved.before->Quoted(column) != after.Quoted(column)) return stay("有提示文字引用了它的 " + column + "，搬进表格以后显示的数会不一样");
         }
         for (const auto& [own, reason] : moved.conversion.kept) {
             auto& tally = kept_[reason];
@@ -524,8 +616,9 @@ private:
                     return Fail("SLK_VERIFY_ORIGINAL_ROW", "SLK 优化改变了 " + family.tables[index].first + " 的已有行 " + std::to_string(row) + "。");
             }
         }
+        std::vector<GameRead::ObjectSource> sources;
         for (const auto& moved : family.moved) {
-            GameRead::ObjectSource source;
+            auto& source = sources.emplace_back();
             source.fields = family.fields.get();
             source.tables = &*tables.value;
             source.id = source.original = moved.id;
@@ -535,9 +628,16 @@ private:
                 source.own = OwnValues(*document, *record);
                 if (source.own.size() != record->modifications.size()) return Fail("SLK_VERIFY_OBJECT", moved.id + " 的修改回读后缺少存储类型。");
             }
-            const GameRead::Object after(std::move(source));
-            if (auto difference = GameRead::Difference(*moved.before, after, result_.verifiedValues))
-                return Fail("SLK_VERIFY_VALUE", "SLK 优化回读不一致，已停止：" + moved.id + " 的 " + *difference);
+        }
+        std::vector<std::optional<std::string>> differences(sources.size());
+        std::vector<std::size_t> checked(sources.size());
+        ParallelForIndex(sources.size(), [&](std::size_t index) {
+            const GameRead::Object after(std::move(sources[index]));
+            differences[index] = GameRead::Difference(*family.moved[index].before, after, checked[index]);
+        });
+        for (std::size_t index = 0; index < sources.size(); ++index) {
+            result_.verifiedValues += checked[index];
+            if (differences[index]) return Fail("SLK_VERIFY_VALUE", "SLK 优化回读不一致，已停止：" + family.moved[index].id + " 的 " + *differences[index]);
         }
         return Status::Ok();
     }

@@ -189,9 +189,11 @@ Result<MapTestArtifact> PrepareMapTest(const MapTestRequest& request,
     if (!WriteNew(copied, *bytes.value))
         return Fail<MapTestArtifact>("MAP_TEST_COPY", "独立测试副本写入失败，原地图保持不变。");
     bytes.value.reset();
-    auto verified = ReadVerifiedFile(copied, request.expectedInputSha256, request.maxMapBytes);
-    if (!verified.Succeeded()) { Result<MapTestArtifact> result; result.diagnostics = std::move(verified.diagnostics); return result; }
-    verified.value.reset();
+    // 要做 SLK 优化时不在这里核对：转换器自己打开副本时核对一遍，做完以后下面还要再读一遍。
+    if (!request.optimizeSlk) {
+        auto verified = ReadVerifiedFile(copied, request.expectedInputSha256, request.maxMapBytes);
+        if (!verified.Succeeded()) { Result<MapTestArtifact> result; result.diagnostics = std::move(verified.diagnostics); return result; }
+    }
     // 转换摘要等提示随成功结果返回给宿主显示。
     std::vector<Diagnostic> slkNotes;
     if (request.optimizeSlk) {

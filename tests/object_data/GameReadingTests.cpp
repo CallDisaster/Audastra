@@ -1,5 +1,6 @@
 // 游戏自己的读法：数字、说明文件里的一行、表格里原地改一格。样例都是原创的，期望值按 1.27a 的算法另外算出来。
 #include "../../src/ObjectData/GameNumbers.h"
+#include "../../src/ObjectData/QuotedNumbers.h"
 #include "../../src/ObjectData/SlkTableText.h"
 
 #include <bit>
@@ -62,6 +63,34 @@ void NumbersAreReadLikeTheGame() {
     Check(Bits(*GameNumbers::CellReal(GameNumbers::ReadCell("1e+09"))) == Bits(1.0f), "an exponent is not read");
     Check(GameNumbers::CellInteger(GameNumbers::ReadCell("2.9")) == 2 && GameNumbers::CellInteger(GameNumbers::ReadCell("abc")) == 0, "a cell read as an integer");
     Check(Bits(GameNumbers::FromInteger(16777217)) == Bits(16777216.0f) && GameNumbers::FromInteger(-5) == -5.0f && GameNumbers::FromInteger(0) == 0.0f, "integer to real cuts bits off");
+}
+
+// 说明文字里引用的数，照游戏显示的样子写成数字。
+void QuotedNumbersAreShownLikeTheGame() {
+    using namespace GameRead;
+    const QuotedNumber number = [](const std::string& id, const std::string& column) -> std::optional<float> {
+        if (id != "A001") return std::nullopt;
+        if (column == "DataA1") return 12.75f;
+        if (column == "DataB1") return 0.15f;
+        if (column == "DataC1") return -0.04f;
+        if (column == "DataD1") return 0.25f;
+        return column == "Dur1" ? 3e9f : 0.0f;
+    };
+    const auto shows = [&](std::string_view text, std::string_view expected) {
+        const auto written = WithNumbers(text, number);
+        Check(written == expected, "\"" + std::string(text) + "\" is shown as \"" + written + "\"");
+    };
+    shows("Deals <A001,DataA1> damage, <A001,DataB1,%>% of the time.", "Deals 12 damage, 15% of the time.");
+    shows("<A001,DataA1,.> and <A001,DataA1> and <A001,Area1>", "12.8 and 12.8 and 0"); // 小数点记号管到后面的
+    shows("<A001,DataD1,.> <A001,DataC1> <A001,DataC1,+>", "0.3 -0.0 0.0");
+    shows("<A001,DataA1> of <h001,HP>", "12 of <h001,HP>");
+    shows("<h001,HP> of <A001,DataA1,.>", "<h001,HP> of 12.8");
+    shows("<h001,HP,.> of <A001,DataA1>", "<h001,HP,.> of 12.8");
+    // 换掉前面的，留下的那一处就不写小数了；写得不规整的，游戏会吃掉一段；太大的写不出一样的。
+    for (const auto* text : {"<A001,DataA1,.> of <h001,HP>", "<b>Hits</b> for <A001,DataA1>", "<A001,DataA1", "<A001,DataA1,.%>", "a < b, <A001,DataA1>", "<A001,Dur1>", "No numbers."})
+        shows(text, text);
+    Check(ShowsNumbers(ObjectType::Item, "ubertip") && !ShowsNumbers(ObjectType::Item, "tip") && !ShowsNumbers(ObjectType::Unit, "unubertip")
+        && ShowsNumbers(ObjectType::Ability, "unubertip") && ShowsNumbers(ObjectType::Upgrade, "researchubertip") && !ShowsNumbers(ObjectType::Buff, "buffubertip"), "the texts the game puts numbers into");
 }
 
 void WrittenNumbersReadBackExactly() {
@@ -141,6 +170,7 @@ void TextFilesAreChangedInPlace() {
 int main() {
     NumbersAreReadLikeTheGame();
     WrittenNumbersReadBackExactly();
+    QuotedNumbersAreShownLikeTheGame();
     ListsAreSplitLikeTheGame();
     TablesAreChangedInPlace();
     TextFilesAreChangedInPlace();

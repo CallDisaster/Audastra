@@ -22,6 +22,7 @@ add_library(War3MapObjectData STATIC
     ReferenceAudit.cpp
     GameNumbers.cpp
     GameObjectReading.cpp
+    QuotedNumbers.cpp
     SlkTableText.cpp
     SlkConversion.cpp
     SlkOptimizer.cpp)
