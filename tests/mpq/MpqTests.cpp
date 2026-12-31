@@ -1203,12 +1203,12 @@ void TestStrictEncryptedTableMutations() {
         });
 
     RequireMutatedCandidateRejected(
-        temp.Path() / "sector-gap", 48, "SECTOR_OFFSET_INVALID",
-        "compressed sector offset gap",
+        temp.Path() / "sector-outside", 48, "SECTOR_OFFSET_INVALID",
+        "compressed sector offset inside the table",
         [](auto& image, MutableMpqTables& tables) {
             const std::uint32_t filePos = GetU32(tables.block, 0);
             const std::size_t firstOffset = tables.archiveBase + filePos;
-            PutU32(image, firstOffset, GetU32(image, firstOffset) + 1);
+            PutU32(image, firstOffset, GetU32(image, firstOffset) - 1);
         });
 
     RequireMutatedCandidateRejected(
@@ -1524,34 +1524,44 @@ void TestBoundedArchiveReads() {
             "sector table must fit the bounded member before its allocation/read");
 }
 
-void TestEmptySectorChecksumLayout() {
+// 游戏只看扇区表的「扇区数 + 1」个位置：表后空几个字、末尾多一截、带着扇区校验表，读出来都一样。
+void TestSectorTablesAreReadLikeTheGame() {
     using namespace War3Map::Mpq;
     TempDirectory temp;
     const std::string member = "models/synthetic.bin";
     std::vector<std::byte> original(5000);
     for (std::size_t i = 0; i < original.size(); ++i) original[i] = static_cast<std::byte>(i % 19);
-    // 两个数据扇区，另一个末偏移描述明确为空的校验区。两扇区都真正压缩。
-    std::vector<std::byte> raw(16);
-    PutU32(raw, 0, 16);
-    for (std::size_t sector = 0; sector < 2; ++sector) {
-        const auto start = sector * kMpqWriterSectorSize;
-        const auto source = std::span(original).subspan(start, (std::min)(original.size() - start,
-            static_cast<std::size_t>(kMpqWriterSectorSize)));
-        const auto compressed = Deflate(source);
-        Require(compressed.size() + 1 < source.size(), "checksum-layout fixture must exercise compressed sectors");
-        raw.push_back(std::byte{0x02}); raw.insert(raw.end(), compressed.begin(), compressed.end());
-        PutU32(raw, (sector + 1) * 4, static_cast<std::uint32_t>(raw.size()));
-    }
-    PutU32(raw, 12, static_cast<std::uint32_t>(raw.size()));
+    // 两个数据扇区，都真正压缩。entries 是表里写了几个位置，gap 是表后空出的字节，tail 是最后一个扇区后面多出的字节。
+    const auto build = [&](std::size_t entries, std::size_t gap, std::size_t tail) {
+        std::vector<std::byte> raw(entries * 4 + gap, std::byte{0xEE});
+        PutU32(raw, 0, static_cast<std::uint32_t>(raw.size()));
+        for (std::size_t sector = 0; sector < 2; ++sector) {
+            const auto start = sector * kMpqWriterSectorSize;
+            const auto source = std::span(original).subspan(start, (std::min)(original.size() - start,
+                static_cast<std::size_t>(kMpqWriterSectorSize)));
+            const auto compressed = Deflate(source);
+            Require(compressed.size() + 1 < source.size(), "sector-table fixture must exercise compressed sectors");
+            raw.push_back(std::byte{0x02}); raw.insert(raw.end(), compressed.begin(), compressed.end());
+            PutU32(raw, (sector + 1) * 4, static_cast<std::uint32_t>(raw.size()));
+        }
+        raw.insert(raw.end(), tail, std::byte{0xDD});
+        if (entries > 3) PutU32(raw, 12, static_cast<std::uint32_t>(raw.size()));
+        return raw;
+    };
     const auto write = [&](const std::string& name, std::vector<std::byte> bytes, std::uint32_t flags) {
         const auto path = temp.Path() / (name + ".mpq");
         const std::vector<MpqBuildFile> files{{member, {}, false, MpqRawBlock{
             std::move(bytes), static_cast<std::uint32_t>(original.size()), flags, kMpqWriterSectorSize}}};
-        Require(WriteMpqArchive(path, files).Succeeded(), "write original checksum-layout fixture");
+        Require(WriteMpqArchive(path, files).Succeeded(), "write original sector-table fixture");
         return path;
     };
-    const auto flags = kFileExists | kFileCompress | kFileSectorCrc;
-    for (const bool encrypted : {false, true}) {
+    constexpr auto plain = kFileExists | kFileCompress;
+    const struct { const char* name; std::size_t entries, gap, tail; std::uint32_t flags; } readable[]{
+        {"ordinary", 3, 0, 0, plain}, {"gap-after-table", 3, 12, 0, plain}, {"bytes-after-the-last-sector", 3, 0, 5, plain},
+        {"one-more-offset", 4, 0, 0, plain}, {"checksum-flag-only", 3, 0, 0, plain | kFileSectorCrc},
+        {"no-checksums", 4, 0, 0, plain | kFileSectorCrc}, {"checksums", 4, 0, 8, plain | kFileSectorCrc}};
+    for (const auto& layout : readable) for (const bool encrypted : {false, true}) {
+        const auto raw = build(layout.entries, layout.gap, layout.tail);
         auto bytes = raw;
         if (encrypted) {
             const auto key = MpqCrypt::Instance().HashString("synthetic.bin", MpqCrypt::HashType::FileKey);
@@ -1559,45 +1569,46 @@ void TestEmptySectorChecksumLayout() {
                 const auto start = GetU32(raw, sector * 4), end = GetU32(raw, (sector + 1) * 4);
                 EncryptBlock(bytes, start, end - start, key + static_cast<std::uint32_t>(sector));
             }
-            EncryptBlock(bytes, 0, 16, key - 1);
+            EncryptBlock(bytes, 0, layout.entries * 4, key - 1);
         }
-        auto archive = MpqArchive::OpenReadOnly(write(encrypted ? "encrypted-empty" : "empty", std::move(bytes),
-            flags | (encrypted ? kFileEncrypted : 0)));
-        Require(archive.Succeeded(), "empty checksum fixture opens");
+        const auto name = std::string(layout.name) + (encrypted ? "-encrypted" : "");
+        auto archive = MpqArchive::OpenReadOnly(write(name, std::move(bytes), layout.flags | (encrypted ? kFileEncrypted : 0)));
+        Require(archive.Succeeded(), name + " opens");
         const auto read = archive.value->ReadFileBounded(member, original.size());
-        Require(read.Succeeded() && *read.value == original, "explicit empty checksum layout must decode complete original bytes");
+        Require(read.Succeeded() && *read.value == original, name + " must decode to the original bytes: " + DiagnosticsText(read.diagnostics));
         const auto head = archive.value->ReadFileHead(member, 17);
         Require(head.Succeeded() && *head.value == std::vector<std::byte>(original.begin(), original.begin() + 17),
-            "empty checksum layout must retain prefix reading");
-        const auto strict = archive.value->ListFilesStrict();
-        Require(!strict.Succeeded() && HasDiagnostic(strict.diagnostics, "SECTOR_CRC_UNSUPPORTED"),
-            "read compatibility must not enable unchecked strict side-write");
+            name + " must keep prefix reading");
+        Require(archive.value->ListFilesStrict().Succeeded(), name + " can be saved, its bytes are taken over as they are");
         const auto bounded = archive.value->ReadFileBounded(member, original.size() - 1);
         Require(!bounded.Succeeded() && HasDiagnostic(bounded.diagnostics, "FILE_READ_BUDGET_EXCEEDED"),
-            "checksum flag must not bypass decoded size budget");
+            name + " must not bypass the decoded size budget");
     }
-    const auto rejects = [&](const std::string& name, std::vector<std::byte> bytes, std::uint32_t blockFlags,
-        const std::string& code) {
-        const auto archive = MpqArchive::OpenReadOnly(write(name, std::move(bytes), blockFlags));
-        Require(archive.Succeeded(), "invalid checksum fixture metadata may open");
-        const auto read = archive.value->ReadFileBounded(member, original.size());
-        Require(!read.Succeeded() && HasDiagnostic(read.diagnostics, code), name + " must reject full reading");
-        const auto head = archive.value->ReadFileHead(member, 1);
-        Require(!head.Succeeded() && HasDiagnostic(head.diagnostics, code), name + " must reject prefix reading too");
+    // 没压缩的文件后面多出几个字节，也只读文件自己的那一段。
+    auto padded = original; padded.insert(padded.end(), 7, std::byte{0xDD});
+    const auto stored = MpqArchive::OpenReadOnly(write("stored-with-padding", padded, kFileExists));
+    Require(stored.Succeeded() && stored.value->ReadFileBounded(member, padded.size()).value == std::optional(original),
+        "bytes behind an uncompressed member do not matter");
+    // 位置指到别处、扇区是空的、表都装不下：游戏也读不出来，写明是哪个文件。
+    const auto rejects = [&](const std::string& name, std::vector<std::byte> bytes) {
+        const auto archive = MpqArchive::OpenReadOnly(write(name, std::move(bytes), plain));
+        Require(archive.Succeeded(), "metadata of a damaged member may open");
+        for (const auto& read : {archive.value->ReadFileBounded(member, original.size()), archive.value->ReadFileHead(member, 1)})
+            Require(!read.Succeeded() && HasDiagnostic(read.diagnostics, "SECTOR_OFFSET_INVALID")
+                && read.diagnostics.front().message.find(member) != std::string::npos, name + " must be refused by name");
     };
-    auto invalid = raw; PutU32(invalid, 0, 17);
-    rejects("table-gap", invalid, flags, "SECTOR_OFFSET_INVALID");
-    invalid = raw; PutU32(invalid, 8, GetU32(invalid, 4));
-    rejects("empty-data-sector", invalid, flags, "SECTOR_OFFSET_INVALID");
-    invalid = raw; PutU32(invalid, 8, static_cast<std::uint32_t>(invalid.size() + 1));
-    rejects("checksum-offset-outside-member", invalid, flags, "SECTOR_OFFSET_INVALID");
-    invalid = raw; PutU32(invalid, 12, static_cast<std::uint32_t>(invalid.size() - 1));
-    rejects("checksum-end-outside-block", invalid, flags, "SECTOR_OFFSET_INVALID");
-    rejects("extra-offset-without-flag", raw, flags & ~kFileSectorCrc, "SECTOR_OFFSET_INVALID");
-    rejects("truncated-offset-table", std::vector<std::byte>(12), flags, "SECTOR_OFFSET_INVALID");
-    invalid = raw; invalid.insert(invalid.end(), 8, std::byte{});
-    PutU32(invalid, 12, static_cast<std::uint32_t>(invalid.size()));
-    rejects("nonempty-checksums", invalid, flags, "SECTOR_CRC_UNSUPPORTED");
+    const auto raw = build(3, 0, 0);
+    auto damaged = raw; PutU32(damaged, 0, 8);
+    rejects("data-over-the-table", damaged);
+    damaged = raw; PutU32(damaged, 4, 12);
+    rejects("empty-first-sector", damaged);
+    damaged = raw; PutU32(damaged, 8, GetU32(damaged, 4));
+    rejects("empty-last-sector", damaged);
+    damaged = raw; PutU32(damaged, 4, GetU32(damaged, 8) + 1);
+    rejects("going-back", damaged);
+    damaged = raw; PutU32(damaged, 8, static_cast<std::uint32_t>(damaged.size() + 1));
+    rejects("outside-the-member", damaged);
+    rejects("truncated-table", std::vector<std::byte>(8));
 }
 
 void TestGameBoundedReadPriority() {
@@ -2464,7 +2475,7 @@ int main() {
         TestStrictListfileRedundantDuplicate();
         TestStrictListfileWithBlankLines();
         TestBoundedArchiveReads();
-        TestEmptySectorChecksumLayout();
+        TestSectorTablesAreReadLikeTheGame();
         TestGameBoundedReadPriority();
         TestGameCoreArchivePrecedence();
         TestGameLocalArchiveStrictBoundary();

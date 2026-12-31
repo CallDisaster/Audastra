@@ -26,7 +26,7 @@ inline constexpr std::uint32_t kFileEncrypted = 0x00010000;  // 数据经典加�
 inline constexpr std::uint32_t kFileFixKey = 0x00020000;     // 加密 key 随文件位置/大小调整
 inline constexpr std::uint32_t kFilePatch = 0x00100000;      // 增量补丁（本读取器不支持）
 inline constexpr std::uint32_t kFileSingleUnit = 0x01000000; // 整文件作为单个块，不分扇区
-inline constexpr std::uint32_t kFileSectorCrc = 0x04000000;  // 扇区偏移表尾部附带 CRC 表
+inline constexpr std::uint32_t kFileSectorCrc = 0x04000000;  // 扇区偏移表尾部附带 CRC 表；游戏不看，我们也只原样带着
 inline constexpr std::uint32_t kFileExists = 0x80000000;     // 块有效存在
 
 // 单个可命名文件的元信息（来自块表 + 可选的 (listfile)）。
@@ -203,12 +203,6 @@ public:
     // 大小、标志和在哈希表里的位置不变；换的和加的能正确回读，删掉的找不到，清单和实际一致。
     [[nodiscard]] Status VerifyOpaquePreservingPatch(const MpqArchive& candidate, std::span<const MpqBuildFile> edits,
         std::span<const std::string> removals = {}) const;
-
-    // 将指定名字的文件解压提取到 outDir（保持相对路径，'\' 归一为子目录）。
-    // 只提取实际存在的文件；缺失的文件记录诊断但不视为致命错误。
-    [[nodiscard]] Status ExtractTo(
-        const std::filesystem::path& outDir,
-        std::span<const std::string> names) const;
 
     // 扇区大小（512 << 头中的扇区位移）。
     [[nodiscard]] std::uint32_t SectorSize() const noexcept;

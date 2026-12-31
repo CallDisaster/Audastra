@@ -307,6 +307,72 @@ void TestViewOnlyMapIsNotHeld() {
         && std::ranges::count(extracted.diagnostics, std::string("FILE_ABSENT"), &Diagnostic::code) == 10, "all standard files that exist");
 }
 
+// 分段位置写得不规整的文件，游戏读得了，我们也读得了；没动过的，保存以后原始内容一个字节都不变。
+void TestLooseFilesOpenAndAreKept() {
+    TempDirectory directory;
+    const auto text = Bytes("loose-abilities");
+    // 表里两个位置，后面空 4 个字节才是内容，末尾再多 3 个字节。
+    std::vector<std::byte> raw(12, std::byte{0xEE});
+    const auto put = [&raw](std::size_t at, std::size_t value) { for (int i = 0; i < 4; ++i) raw[at + i] = static_cast<std::byte>(value >> (8 * i)); };
+    put(0, raw.size()); put(4, raw.size() + text.size());
+    raw.insert(raw.end(), text.begin(), text.end()); raw.insert(raw.end(), 3, std::byte{0xDD});
+    const Mpq::MpqRawBlock block{raw, static_cast<std::uint32_t>(text.size()),
+        Mpq::kFileExists | Mpq::kFileCompress | Mpq::kFileSectorCrc, Mpq::kMpqWriterSectorSize};
+    const auto map = directory.Path() / "map.w3x";
+    const std::vector<Mpq::MpqBuildFile> files{{"war3map.j", Bytes("first-script"), true, std::nullopt}, {"war3map.w3a", {}, false, block}};
+    Require(Mpq::WriteMpqArchive(map, files).Succeeded(), "write a map with a loosely written file");
+    auto session = MapArchiveSession::OpenForEditing(map);
+    RequireSuccess(session, "the map opens for editing");
+    Require(session.value->ReadMember("war3map.w3a").value == std::optional(text), "its content is read");
+    const std::vector<MemberReplacement> edits{{"war3map.j", Bytes("our-edit")}};
+    RequireSuccess(session.value->SaveCandidate(directory.Path() / "copy.w3x", edits), "save as");
+    InPlaceSaveOptions options; options.backupDirectory = directory.Path() / "backups";
+    RequireSuccess(session.value->SaveInPlace(edits, {}, options), "save");
+    for (const auto& saved : {directory.Path() / "copy.w3x", map}) {
+        const auto archive = Mpq::MpqArchive::OpenReadOnly(saved);
+        RequireSuccess(archive, "open the saved map");
+        const auto kept = archive.value->ReadRawBlock("war3map.w3a");
+        Require(kept.Succeeded() && kept.value->bytes == raw && kept.value->flags == block.flags, "the stored bytes stay as they were");
+        Require(archive.value->ReadFile("war3map.w3a").value == std::optional(text)
+            && archive.value->ReadFile("war3map.j").value == std::optional(Bytes("our-edit")), "old and new content");
+    }
+}
+
+// 只能看的图：清单坏了，或者某个文件读不出来，别的照样取得出来，并写明是哪个文件。
+void TestUnreadableFilesDoNotBlockViewing() {
+    TempDirectory directory;
+    constexpr auto packed = Mpq::kFileExists | Mpq::kFileCompress; // 内容只有几个字节，连扇区表都装不下
+    const auto extract = [&](const std::filesystem::path& map) {
+        const auto view = MpqWorkspace::OpenReadOnly(map);
+        RequireSuccess(view, "open for viewing");
+        const auto folder = directory.Path() / (map.stem().string() + "-out");
+        const auto status = view.value->ExtractMapData(folder);
+        Require(status.Succeeded() && Sha256File(folder / "map" / "war3map.w3i").value == Sha256Text("info").value, "the other files are there");
+        return status;
+    };
+    const auto broken = PlacedArchive::PlaceArchive(directory.Path() / "broken.w3x", {{"war3map.w3i", Bytes("info")}, {"war3map.w3a", Bytes("????"), packed},
+        {"(listfile)", Bytes("war3map.w3i\r\nwar3map.w3a\r\n")}, {"#hash", {}}, {"#blocks", {}}});
+    const auto refused = MapArchiveSession::OpenForEditing(broken);
+    Require(!refused.Succeeded() && Code(refused.diagnostics) == "SECTOR_OFFSET_INVALID"
+        && refused.diagnostics.front().message.find("war3map.w3a") != std::string::npos, "saving would lose the file, so the map is only for viewing");
+    const auto told = extract(broken);
+    Require(std::ranges::count(told.diagnostics, std::string("MAP_FILE_UNREADABLE"), &Diagnostic::code) == 1
+        && std::ranges::any_of(told.diagnostics, [](const auto& item) { return item.message.find("war3map.w3a") != std::string::npos
+            && item.severity == DiagnosticSeverity::Warning; }), "it names the file");
+    const auto list = PlacedArchive::PlaceArchive(directory.Path() / "list.w3x", {{"war3map.w3i", Bytes("info")},
+        {"(listfile)", Bytes("????"), packed}, {"#hash", {}}, {"#blocks", {}}});
+    Require(Code(MapArchiveSession::OpenForEditing(list).diagnostics) == "LISTFILE_UNREADABLE", "the list of files is damaged");
+    Require(std::ranges::none_of(extract(list).diagnostics, [](const auto& item) { return item.severity != DiagnosticSeverity::Info; }),
+        "the damaged list was named when opening");
+    // 清单没写、又读不出来的：能编辑的那条路说得出是哪个文件，由界面退到只能看。
+    const auto hidden = PlacedArchive::PlaceArchive(directory.Path() / "hidden.w3x", {{"war3map.w3i", Bytes("info")}, {"war3map.w3a", Bytes("????"), packed},
+        {"(listfile)", Bytes("war3map.w3i\r\n")}, {"#hash", {}}, {"#blocks", {}}});
+    const auto status = MpqWorkspace::ExtractMapData(OpenSnapshot(hidden), directory.Path() / "hidden-out");
+    Require(!status.Succeeded() && std::ranges::any_of(status.diagnostics, [](const auto& item) {
+        return item.severity == DiagnosticSeverity::Error && item.message.find("war3map.w3a") != std::string::npos; }), "an unlisted damaged file is named too");
+    extract(hidden);
+}
+
 void TestLostAndPutBack() {
     TempDirectory directory;
     const auto map = WriteMap(directory.Path() / "map.w3x", Members());
@@ -389,6 +455,8 @@ int main() {
         TestLimitsAreKept();
         TestUnlistedMembersAreKept();
         TestViewOnlyMapIsNotHeld();
+        TestLooseFilesOpenAndAreKept();
+        TestUnreadableFilesDoNotBlockViewing();
         TestSameContentInAnotherFile();
         TestLostAndPutBack();
         TestWriteBackWhereTheFileWas();

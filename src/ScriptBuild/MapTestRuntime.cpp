@@ -424,9 +424,9 @@ Result<RuntimeRequirement> InspectMapRuntime(const Services::MapTestArtifact& ar
             ((block.flags & Mpq::kFileImplode) != 0 && (block.flags & Mpq::kFileCompress) != 0))
             return Failure<RuntimeRequirement>("FILE_FLAGS_UNSUPPORTED",
                 std::string("明确来源块标志不受支持：") + names[i]);
-        if ((block.flags & (Mpq::kFilePatch | Mpq::kFileSectorCrc)) != 0)
+        if ((block.flags & Mpq::kFilePatch) != 0)
             return Failure<RuntimeRequirement>("EXACT_MEMBER_ENCODING_UNSUPPORTED",
-                std::string("明确来源为未支持的增量补丁或扇区 CRC 块：") + names[i]);
+                std::string("明确来源为未支持的增量补丁：") + names[i]);
         // 自有 Lua 与实际宿主保持单模块4MiB、总32MiB，W3I和清单独立有界。
         const auto maximum = i == 10 ? std::size_t{8192} : i >= 5 ? (std::min)(luaRemaining, std::size_t{4u * 1024u * 1024u})
             : artifact.useOwnedLuaRuntime && i == 4 ? std::size_t{1024u * 1024u} : kScriptBytes;

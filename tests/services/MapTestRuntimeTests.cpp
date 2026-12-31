@@ -1300,12 +1300,16 @@ void AnonymousScriptFlagsAreCheckedBeforeDecoding() {
         const auto sha = Sha256File(map.testMap); Success(sha, "recheck rejected anonymous-script test-map bytes");
         Require(*sha.value == map.testMapSha256, "anonymous storage rejection preserves frozen map SHA");
     }
-    for (const auto flags : {ordinary | Mpq::kFilePatch, ordinary | Mpq::kFileSectorCrc}) {
-        const auto map = artifact(flags);
+    {
+        const auto map = artifact(ordinary | Mpq::kFilePatch);
         FailureCode(Script::BuildIndependentMapTestLaunchPlan(map), "EXACT_MEMBER_ENCODING_UNSUPPORTED",
-            "anonymous script refuses patch or sector CRC encodings before decode");
+            "anonymous script refuses patch encodings before decode");
         fixture.Unchanged(map);
     }
+    // 带扇区校验标志的，游戏照读，我们也照读。
+    const auto checksums = artifact(ordinary | Mpq::kFileSectorCrc);
+    Success(Script::BuildIndependentMapTestLaunchPlan(checksums), "the checksum flag does not matter to the game");
+    fixture.Unchanged(checksums);
     const auto missingListfile = artifact(ordinary | 0x00000001u, false);
     FailureCode(Script::BuildIndependentMapTestLaunchPlan(missingListfile), "LISTFILE_MISSING",
         "archive without any listfile is explicitly rejected by the prior structural gate");

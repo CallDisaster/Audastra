@@ -13,7 +13,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
-#include <fstream>
 #include <functional>
 #include <limits>
 #include <map>
@@ -222,11 +221,11 @@ public:
         if (control && !control->Checkpoint(ProjectSaveStage::Read)) return {{}, ProjectSaveCancelledStatus().diagnostics};
         if ((block.flags & kFileExists) == 0) {
             return Result<std::vector<std::byte>>::Failure(
-                "Mpq", "FILE_NOT_EXISTS", "block is not marked as existing");
+                "Mpq", "FILE_NOT_EXISTS", "“" + std::string(name) + "”在归档里已经删掉了。");
         }
         if ((block.flags & kFilePatch) != 0) {
             return Result<std::vector<std::byte>>::Failure(
-                "Mpq", "FILE_PATCH_UNSUPPORTED", "incremental patch files are unsupported");
+                "Mpq", "FILE_PATCH_UNSUPPORTED", "“" + std::string(name) + "”只存了和旧版的差别，读不出来。");
         }
         const auto& crypt = MpqCrypt::Instance();
         const std::uint64_t dataPos = archiveBase + block.filePos;
@@ -242,17 +241,18 @@ public:
             }
         }
 
+        const auto badSize = [&] {
+            return Result<std::vector<std::byte>>::Failure("Mpq", "STORED_SIZE_INVALID",
+                "“" + std::string(name) + "”在归档里记的大小不对，读不出来。");
+        };
+
         // 单块文件：整段一次解压。
         if ((block.flags & kFileSingleUnit) != 0) {
-            if (!compressed && !imploded && block.compressedSize != block.fileSize) {
-                return Result<std::vector<std::byte>>::Failure(
-                    "Mpq", "STORED_SIZE_INVALID",
-                    "stored single-unit compressedSize must equal fileSize");
-            }
+            if (!compressed && !imploded && block.compressedSize != block.fileSize) return badSize();
             std::vector<std::byte> raw;
             if (!ReadAt(dataPos, block.compressedSize, raw, control)) {
                 return Result<std::vector<std::byte>>::Failure(
-                    "Mpq", "READ_FAILED", "failed to read single-unit file data");
+                    "Mpq", "READ_FAILED", "“" + std::string(name) + "”读不出来，归档可能不完整。");
             }
             if (encrypted) {
                 crypt.DecryptBlock(raw.data(), raw.size(), key);
@@ -272,22 +272,18 @@ public:
             if (block.compressedSize != 0) {
                 return Result<std::vector<std::byte>>::Failure(
                     "Mpq", "EMPTY_FILE_SIZE_INVALID",
-                    "an empty member must not hide non-empty archive bytes");
+                    "“" + std::string(name) + "”在归档里记成空的，后面却还有内容，读不出来。");
             }
             return Result<std::vector<std::byte>>::Success({});
         }
 
         if (!compressed && !imploded) {
-            if (block.compressedSize != block.fileSize) {
-                return Result<std::vector<std::byte>>::Failure(
-                    "Mpq", "STORED_SIZE_INVALID",
-                    "stored sector file compressedSize must equal fileSize");
-            }
+            if (block.compressedSize < block.fileSize) return badSize();
             // 未压缩分扇区文件：直接读原始数据。
             std::vector<std::byte> raw;
             if (!ReadAt(dataPos, block.fileSize, raw, control)) {
                 return Result<std::vector<std::byte>>::Failure(
-                    "Mpq", "READ_FAILED", "failed to read stored file data");
+                    "Mpq", "READ_FAILED", "“" + std::string(name) + "”读不出来，归档可能不完整。");
             }
             if (encrypted) {
                 for (std::uint32_t i = 0; i < sectorCount; ++i) {
@@ -302,19 +298,20 @@ public:
             return Result<std::vector<std::byte>>::Success(std::move(raw));
         }
 
-        // 经典校验标志会多存一个校验区末偏移；原版包也会保留标志但让校验区为空。
-        const bool sectorChecksums = (block.flags & kFileSectorCrc) != 0;
-        const std::size_t offsetCount = static_cast<std::size_t>(sectorCount) + (sectorChecksums ? 2 : 1);
+        // 和游戏一样读：扇区表只看「扇区数 + 1」个位置，一段比一段靠后就行。表后空几个字、末尾多一截、
+        // 带着扇区校验表，游戏都不看，读出来的内容一样；保存时这些字节跟着原始块一起带走。
+        const std::size_t offsetCount = static_cast<std::size_t>(sectorCount) + 1;
         const std::size_t offsetTableBytes = offsetCount * sizeof(std::uint32_t);
+        const auto misplaced = [&] {
+            return Result<std::vector<std::byte>>::Failure("Mpq", "SECTOR_OFFSET_INVALID",
+                "“" + std::string(name) + "”在归档里的分段位置不对，读不出来。");
+        };
         // 所有入口（包括预读清单和只读文件头）都先核对成员边界，不能读到下一成员。
-        if (offsetTableBytes > block.compressedSize) {
-            return Result<std::vector<std::byte>>::Failure(
-                "Mpq", "SECTOR_OFFSET_INVALID", "sector offset table exceeds member storage");
-        }
+        if (offsetTableBytes > block.compressedSize) return misplaced();
         std::vector<std::byte> offsetBytes;
         if (!ReadAt(dataPos, offsetTableBytes, offsetBytes, control)) {
             return Result<std::vector<std::byte>>::Failure(
-                "Mpq", "READ_FAILED", "failed to read sector offset table");
+                "Mpq", "READ_FAILED", "“" + std::string(name) + "”读不出来，归档可能不完整。");
         }
         if (encrypted) {
             crypt.DecryptBlock(offsetBytes.data(), offsetBytes.size(), key - 1);
@@ -325,23 +322,9 @@ public:
                 return {{}, ProjectSaveCancelledStatus().diagnostics};
             offsets[i] = ReadU32(offsetBytes.data() + i * 4);
         }
-        if (offsets.front() != offsetTableBytes ||
-            offsets.back() != block.compressedSize) {
-            return Result<std::vector<std::byte>>::Failure(
-                "Mpq", "SECTOR_OFFSET_INVALID",
-                "sector offsets must start exactly after the table and end at compressedSize");
-        }
-        for (std::uint32_t i = 0; i < sectorCount; ++i) {
-            if (offsets[i + 1] <= offsets[i] || offsets[i + 1] > block.compressedSize) {
-                return Result<std::vector<std::byte>>::Failure(
-                    "Mpq", "SECTOR_OFFSET_INVALID", "sector offset table is inconsistent");
-            }
-        }
-        if (sectorChecksums && offsets[sectorCount] != offsets.back()) {
-            // 非空校验数组尚未实现，必须明确拒绝，不能把未校验的内容交给调用方。
-            return Result<std::vector<std::byte>>::Failure(
-                "Mpq", "SECTOR_CRC_UNSUPPORTED", "non-empty sector checksum tables are unsupported");
-        }
+        if (offsets.front() < offsetTableBytes) return misplaced();
+        for (std::uint32_t i = 0; i < sectorCount; ++i)
+            if (offsets[i + 1] <= offsets[i] || offsets[i + 1] > block.compressedSize) return misplaced();
 
         std::vector<std::byte> out;
         out.reserve(std::min<std::size_t>(block.fileSize, limit));
@@ -352,7 +335,7 @@ public:
             std::vector<std::byte> sector;
             if (!ReadAt(dataPos + offsets[i], rawLen, sector, control)) {
                 return Result<std::vector<std::byte>>::Failure(
-                    "Mpq", "READ_FAILED", "failed to read sector data");
+                    "Mpq", "READ_FAILED", "“" + std::string(name) + "”读不出来，归档可能不完整。");
             }
             if (encrypted) {
                 crypt.DecryptBlock(sector.data(), sector.size(), key + i);
@@ -459,7 +442,7 @@ Result<MpqArchive> MpqArchive::OpenReadOnly(const std::filesystem::path& archive
         const DWORD error = GetLastError();
         return Result<MpqArchive>::Failure(
             "Mpq", "OPEN_FAILED",
-            "cannot open archive: " + IO::PathUtf8(archivePath) + " (Win32=" + std::to_string(error) + ")");
+            "打不开这个文件：" + IO::PathUtf8(archivePath) + "（Win32=" + std::to_string(error) + "）");
     }
     auto result = OpenReadOnlyHandle(handle, archivePath);
     CloseHandle(handle);
@@ -566,17 +549,17 @@ Result<MpqArchive> MpqArchive::OpenParsed(std::unique_ptr<Impl> impl, const MpqO
                 fileSize > limits.maxArchivePrefixBytes) {
                 return Result<MpqArchive>::Failure(
                     "Mpq", "ARCHIVE_PREFIX_SCAN_LIMIT_EXCEEDED",
-                    "no MPQ header was found within the bounded prefix scan");
+                    "文件里找不到归档的开头，可能不是 w3x、w3m 或 mpq 文件。");
             }
             return Result<MpqArchive>::Failure(
                 "Mpq", "SIGNATURE_NOT_FOUND",
-                "no MPQ archive header found (not a w3x/w3m/MPQ file?)");
+                "文件里找不到归档的开头，可能不是 w3x、w3m 或 mpq 文件。");
         }
 
         std::vector<std::byte> header;
         if (!impl->ReadAt(headerOffset, 32, header)) {
             return Result<MpqArchive>::Failure("Mpq", "HEADER_READ_FAILED",
-                                               "failed to read MPQ header");
+                                               "归档的开头读不出来，文件可能不完整。");
         }
         const std::uint16_t formatVersion = ReadU16(header.data() + 0x0C);
         const std::uint16_t blockSizeShift = ReadU16(header.data() + 0x0E);
@@ -589,35 +572,35 @@ Result<MpqArchive> MpqArchive::OpenParsed(std::unique_ptr<Impl> impl, const MpqO
         if (formatVersion != 0) {
             // v1+ 含本读取器尚未解析的扩展头/高位偏移，严格拒绝半支持。
             return Result<MpqArchive>::Failure("Mpq", "FORMAT_UNSUPPORTED",
-                                               "MPQ format version " +
-                                                   std::to_string(formatVersion) + " unsupported");
+                                               "不认识这种归档（格式版本 " +
+                                                   std::to_string(formatVersion) + "）。");
         }
         if (headerSize != 32 || archiveSize < headerSize || headerOffset > fileSize ||
             archiveSize > fileSize - headerOffset) {
             return Result<MpqArchive>::Failure(
                 "Mpq", "ARCHIVE_BOUNDS_INVALID",
-                "MPQ v0 requires a 32-byte header fully contained by archiveSize and the source");
+                "归档开头写的大小和文件对不上：文件可能没下载完，也可能做过保护。");
         }
         if (archiveSize > limits.maxDeclaredArchiveBytes) {
             return Result<MpqArchive>::Failure(
                 "Mpq", "DECLARED_ARCHIVE_BUDGET_EXCEEDED",
-                "declared MPQ size exceeds the caller's bounded open contract");
+                "归档太大，超过了能处理的大小。");
         }
         if (blockSizeShift > 15) {
             return Result<MpqArchive>::Failure("Mpq", "BLOCK_SHIFT_INVALID",
-                                               "MPQ blockSizeShift is unsafe");
+                                               "归档开头写的分段大小不对：文件可能坏了，也可能做过保护。");
         }
         if (hashTableCount == 0 || (hashTableCount & (hashTableCount - 1)) != 0 ||
             blockTableCount == 0 || hashTableCount > (1u << 20) || blockTableCount > (1u << 20)) {
             return Result<MpqArchive>::Failure(
                 "Mpq", "TABLE_COUNT_INVALID",
-                "hash table must be a non-empty power of two and block table must be non-empty");
+                "归档开头写的文件表大小不对：文件可能坏了，也可能做过保护。");
         }
         if (hashTableCount > limits.maxHashTableEntries ||
             blockTableCount > limits.maxBlockTableEntries) {
             return Result<MpqArchive>::Failure(
                 "Mpq", "TABLE_COUNT_LIMIT_EXCEEDED",
-                "MPQ table entries exceed the caller's bounded open contract");
+                "归档里登记的文件太多，超过了能处理的数量。");
         }
         const std::uint64_t hashBytesSize =
             static_cast<std::uint64_t>(hashTableCount) * kHashEntrySize;
@@ -626,7 +609,7 @@ Result<MpqArchive> MpqArchive::OpenParsed(std::unique_ptr<Impl> impl, const MpqO
         if (hashTablePos > archiveSize || hashBytesSize > archiveSize - hashTablePos ||
             blockTablePos > archiveSize || blockBytesSize > archiveSize - blockTablePos) {
             return Result<MpqArchive>::Failure("Mpq", "TABLE_BOUNDS_INVALID",
-                                               "MPQ tables exceed archiveSize");
+                                               "归档里的文件表写到了外面：文件可能没下载完，也可能做过保护。");
         }
         const auto overlaps = [](std::uint64_t aStart, std::uint64_t aSize, std::uint64_t bStart,
                                  std::uint64_t bSize) {
@@ -636,7 +619,7 @@ Result<MpqArchive> MpqArchive::OpenParsed(std::unique_ptr<Impl> impl, const MpqO
             overlaps(0, headerSize, hashTablePos, hashBytesSize) ||
             overlaps(0, headerSize, blockTablePos, blockBytesSize)) {
             return Result<MpqArchive>::Failure("Mpq", "TABLE_OVERLAP_INVALID",
-                                               "MPQ metadata ranges overlap");
+                                               "归档的几张文件表叠在一起：文件可能坏了，也可能做过保护。");
         }
 
         impl->archiveBase = headerOffset;
@@ -658,7 +641,7 @@ Result<MpqArchive> MpqArchive::OpenParsed(std::unique_ptr<Impl> impl, const MpqO
         if (!impl->ReadAt(headerOffset + hashTablePos,
                           static_cast<std::size_t>(hashTableCount) * kHashEntrySize, hashBytes)) {
             return Result<MpqArchive>::Failure("Mpq", "HASH_TABLE_READ_FAILED",
-                                               "failed to read hash table");
+                                               "归档的文件表读不出来，文件可能不完整。");
         }
         crypt.DecryptBlock(hashBytes.data(), hashBytes.size(),
                            crypt.HashString("(hash table)", MpqCrypt::HashType::FileKey));
@@ -675,7 +658,7 @@ Result<MpqArchive> MpqArchive::OpenParsed(std::unique_ptr<Impl> impl, const MpqO
                           static_cast<std::size_t>(blockTableCount) * kBlockEntrySize,
                           blockBytes)) {
             return Result<MpqArchive>::Failure("Mpq", "BLOCK_TABLE_READ_FAILED",
-                                               "failed to read block table");
+                                               "归档的文件表读不出来，文件可能不完整。");
         }
         crypt.DecryptBlock(blockBytes.data(), blockBytes.size(),
                            crypt.HashString("(block table)", MpqCrypt::HashType::FileKey));
@@ -689,14 +672,14 @@ Result<MpqArchive> MpqArchive::OpenParsed(std::unique_ptr<Impl> impl, const MpqO
                 (block.filePos > archiveSize ||
                  block.compressedSize > archiveSize - block.filePos)) {
                 return Result<MpqArchive>::Failure("Mpq", "BLOCK_BOUNDS_INVALID",
-                                                   "existing MPQ block exceeds archiveSize");
+                                                   "归档里有内容写到了外面：文件可能没下载完，也可能做过保护。");
             }
             if ((block.flags & kFileExists) != 0 && block.compressedSize != 0 &&
                 (overlaps(block.filePos, block.compressedSize, 0, headerSize) ||
                  overlaps(block.filePos, block.compressedSize, hashTablePos, hashBytesSize) ||
                  overlaps(block.filePos, block.compressedSize, blockTablePos, blockBytesSize))) {
                 return Result<MpqArchive>::Failure("Mpq", "BLOCK_TABLE_OVERLAP_INVALID",
-                                                   "existing MPQ block overlaps metadata ranges");
+                                                   "归档里有内容和文件表叠在一起：文件可能坏了，也可能做过保护。");
             }
         }
         std::vector<std::pair<std::uint64_t, std::uint64_t>> liveRanges;
@@ -711,7 +694,7 @@ Result<MpqArchive> MpqArchive::OpenParsed(std::unique_ptr<Impl> impl, const MpqO
         for (std::size_t i = 1; i < liveRanges.size(); ++i) {
             if (liveRanges[i].first < liveRanges[i - 1].second) {
                 return Result<MpqArchive>::Failure("Mpq", "BLOCK_OVERLAP_INVALID",
-                                                   "existing MPQ data blocks overlap");
+                                                   "归档里有两段内容叠在一起：文件可能坏了，也可能做过保护。");
             }
         }
 
@@ -721,7 +704,7 @@ Result<MpqArchive> MpqArchive::OpenParsed(std::unique_ptr<Impl> impl, const MpqO
         return Result<MpqArchive>::Failure("Mpq", "OPEN_EXCEPTION", exception.what());
     } catch (...) {
         return Result<MpqArchive>::Failure("Mpq", "OPEN_EXCEPTION",
-                                           "unknown exception while opening archive");
+                                           "打开归档时出错。");
     }
 }
 
@@ -739,7 +722,7 @@ Result<std::vector<std::byte>> MpqArchive::ReadFile(std::string_view name, const
     const BlockEntry* block = impl_->FindBlock(name);
     if (block == nullptr) {
         return Result<std::vector<std::byte>>::Failure(
-            "Mpq", "FILE_NOT_FOUND", "file not present in archive: " + std::string(name));
+            "Mpq", "FILE_NOT_FOUND", "归档里没有“" + std::string(name) + "”。");
     }
     auto result = impl_->ReadFileBlock(name, *block, (std::numeric_limits<std::size_t>::max)(), control);
     if (control && control->CancellationRequested()) return {{}, ProjectSaveCancelledStatus().diagnostics};
@@ -751,7 +734,7 @@ Result<std::vector<std::byte>> MpqArchive::ReadFileBounded(
     const BlockEntry* block = impl_->FindBlock(name);
     if (block == nullptr) {
         return Result<std::vector<std::byte>>::Failure(
-            "Mpq", "FILE_NOT_FOUND", "file not present in archive: " + std::string(name));
+            "Mpq", "FILE_NOT_FOUND", "归档里没有“" + std::string(name) + "”。");
     }
     // 不能用 ReadFileHead 截断代替门禁：单块与未压缩成员会一次读入整个数据区。
     if (block->fileSize > maxBytes || block->compressedSize > maxBytes) {
@@ -768,16 +751,15 @@ Result<std::vector<std::byte>> MpqArchive::ReadFileBounded(
             (static_cast<std::uint64_t>(block->fileSize) + impl_->sectorSize - 1) /
             impl_->sectorSize;
         // 在 ReadFileBlock 分配偏移表前拒绝连偏移表也装不下的块，避免越过成员边界。
-        const auto offsetCount = sectorCount + ((block->flags & kFileSectorCrc) ? 2 : 1);
-        if (offsetCount * sizeof(std::uint32_t) > block->compressedSize) {
-            return Result<std::vector<std::byte>>::Failure(
-                "Mpq", "SECTOR_OFFSET_INVALID", "sector offset table exceeds member storage");
+        if ((sectorCount + 1) * sizeof(std::uint32_t) > block->compressedSize) {
+            return Result<std::vector<std::byte>>::Failure("Mpq", "SECTOR_OFFSET_INVALID",
+                "“" + std::string(name) + "”在归档里的分段位置不对，读不出来。");
         }
     }
     auto result = impl_->ReadFileBlock(name, *block);
     if (result.Succeeded() && result.value->size() != block->fileSize) {
         return Result<std::vector<std::byte>>::Failure(
-            "Mpq", "FILE_DECODE_SIZE_INVALID", "decoded member size differs from block table");
+            "Mpq", "FILE_DECODE_SIZE_INVALID", "“" + std::string(name) + "”解开以后的大小和归档里记的不一样。");
     }
     return result;
 }
@@ -786,7 +768,7 @@ Result<MpqRawBlock> MpqArchive::ReadRawBlock(std::string_view name) const {
     const BlockEntry* block = impl_->FindBlock(name);
     if (block == nullptr) {
         return Result<MpqRawBlock>::Failure(
-            "Mpq", "FILE_NOT_FOUND", "file not present in archive: " + std::string(name));
+            "Mpq", "FILE_NOT_FOUND", "归档里没有“" + std::string(name) + "”。");
     }
     // FixKey 的密钥含块位置；补丁块不是完整内容。分扇区块记下本归档的扇区大小，
     // 写出器只把它写进扇区大小相同的归档。
@@ -804,7 +786,7 @@ Result<MpqRawBlock> MpqArchive::ReadRawBlock(std::string_view name) const {
     raw.sectorSize = impl_->sectorSize;
     if (!impl_->ReadAt(impl_->archiveBase + block->filePos, block->compressedSize, raw.bytes)) {
         return Result<MpqRawBlock>::Failure(
-            "Mpq", "READ_FAILED", "failed to read raw block: " + std::string(name));
+            "Mpq", "READ_FAILED", "“" + std::string(name) + "”读不出来，归档可能不完整。");
     }
     return Result<MpqRawBlock>::Success(std::move(raw));
 }
@@ -813,7 +795,7 @@ Result<std::vector<std::byte>> MpqArchive::ReadFileHead(std::string_view name, s
     const BlockEntry* block = impl_->FindBlock(name);
     if (block == nullptr) {
         return Result<std::vector<std::byte>>::Failure(
-            "Mpq", "FILE_NOT_FOUND", "file not present in archive: " + std::string(name));
+            "Mpq", "FILE_NOT_FOUND", "归档里没有“" + std::string(name) + "”。");
     }
     auto head = impl_->ReadFileBlock(name, *block, maxBytes);
     if (head.Succeeded() && head.value->size() > maxBytes) head.value->resize(maxBytes);
@@ -927,7 +909,7 @@ Result<std::vector<MpqStrictFileInfo>> MpqArchive::ListFilesValidated(bool allow
     if (existingFileCount > impl_->strictMemberLimit) {
         return Result<std::vector<MpqStrictFileInfo>>::Failure(
             "Mpq", "STRICT_MEMBER_LIMIT_EXCEEDED",
-            "existing MPQ blocks exceed the caller's bounded strict inventory");
+            "归档里的文件太多，超过了能处理的数量。");
     }
 
     std::size_t activeHashCount = 0;
@@ -945,24 +927,24 @@ Result<std::vector<MpqStrictFileInfo>> MpqArchive::ListFilesValidated(bool allow
             (impl_->blockTable[entry.blockIndex].flags & kFileExists) == 0) {
             return Result<std::vector<MpqStrictFileInfo>>::Failure(
                 "Mpq", "HASH_ENTRY_UNSUPPORTED",
-                "active hash entries must use locale/platform zero and reference an existing block");
+                "文件表里有不认识的条目，里面有哪些文件认不全，多半是做过保护。");
         }
         if (allowOpaque && !activeBlockIndices.insert(entry.blockIndex).second) {
             return Result<std::vector<MpqStrictFileInfo>>::Failure(
-                "Mpq", "OPAQUE_HASH_BLOCK_ALIAS", "opaque-preserving patch requires one hash entry per existing block");
+                "Mpq", "OPAQUE_HASH_BLOCK_ALIAS", "有文件在文件表里登记了两次，分不清该用哪个名字，多半是做过保护。");
         }
     }
     if (activeHashCount != existingFileCount) {
         return Result<std::vector<MpqStrictFileInfo>>::Failure(
             "Mpq", "HASH_BLOCK_BIJECTION_FAILED",
-            "active hash entries and existing blocks are not a strict bijection");
+            "文件表里登记的和归档里实际有的文件对不上，多半是做过保护。");
     }
     if (allowOpaque) {
         for (const auto& [pair, entries] : hashPairs) {
             if (entries.size() != 1) {
                 return Result<std::vector<MpqStrictFileInfo>>::Failure(
                     "Mpq", "OPAQUE_HASH_PAIR_AMBIGUOUS",
-                    "opaque-preserving patch requires unique active name hash pairs");
+                    "文件表里有两个文件用同一个名字，分不清是哪个，多半是做过保护。");
             }
         }
     }
@@ -1018,7 +1000,7 @@ Result<std::vector<MpqStrictFileInfo>> MpqArchive::ListFilesValidated(bool allow
                 match->blockIndex >= impl_->blockTable.size()) {
                 return Result<std::vector<MpqStrictFileInfo>>::Failure(
                     "Mpq", "LISTFILE_HASH_AMBIGUOUS",
-                    "listed member must resolve to exactly one hash entry: " + name);
+                    "“" + name + "”在文件表里登记了不止一次，分不清是哪个，多半是做过保护。");
             }
             const std::uint32_t mask = static_cast<std::uint32_t>(impl_->hashTable.size() - 1);
             const std::uint32_t start =
@@ -1039,7 +1021,7 @@ Result<std::vector<MpqStrictFileInfo>> MpqArchive::ListFilesValidated(bool allow
             if (!reachable) {
                 return Result<std::vector<MpqStrictFileInfo>>::Failure(
                     "Mpq", "HASH_ENTRY_UNREACHABLE",
-                    "listed member hash entry is not reachable from its TableOffset bucket: " + name);
+                    "“" + name + "”在文件表里放错了地方，游戏也找不到它。");
             }
             blockIndex = match->blockIndex;
         } else if (const auto editor = impl_->editorNames.find(*canonical.value); editor != impl_->editorNames.end()) {
@@ -1054,7 +1036,7 @@ Result<std::vector<MpqStrictFileInfo>> MpqArchive::ListFilesValidated(bool allow
         if (!blockNames.emplace(blockIndex, name).second) {
             return Result<std::vector<MpqStrictFileInfo>>::Failure(
                 "Mpq", "BLOCK_NAME_DUPLICATE",
-                "multiple listed names resolve to one block");
+                "“" + name + "”和另一个名字指着同一个文件，分不清该用哪个。");
         }
         const BlockEntry& block = impl_->blockTable[blockIndex];
         if ((block.flags & ~kKnownFileFlags) != 0 ||
@@ -1062,16 +1044,11 @@ Result<std::vector<MpqStrictFileInfo>> MpqArchive::ListFilesValidated(bool allow
             ((block.flags & kFileImplode) != 0 && (block.flags & kFileCompress) != 0)) {
             return Result<std::vector<MpqStrictFileInfo>>::Failure(
                 "Mpq", "FILE_FLAGS_UNSUPPORTED",
-                "strict side-write rejects unknown or ambiguous member flags");
+                "“" + name + "”的存放方式不认识。");
         }
         if ((block.flags & kFilePatch) != 0) {
             return Result<std::vector<MpqStrictFileInfo>>::Failure(
-                "Mpq", "FILE_PATCH_UNSUPPORTED", "patch members cannot be side-written");
-        }
-        if ((block.flags & kFileSectorCrc) != 0) {
-            return Result<std::vector<MpqStrictFileInfo>>::Failure(
-                "Mpq", "SECTOR_CRC_UNSUPPORTED",
-                "strict side-write rejects unimplemented sector CRC tables");
+                "Mpq", "FILE_PATCH_UNSUPPORTED", "“" + name + "”只存了和旧版的差别，读不出来。");
         }
         result.push_back(MpqStrictFileInfo{
             name, blockIndex, block.compressedSize, block.fileSize, block.flags});
@@ -1080,7 +1057,7 @@ Result<std::vector<MpqStrictFileInfo>> MpqArchive::ListFilesValidated(bool allow
     if (!allowOpaque && blockNames.size() != existingFileCount) {
         return Result<std::vector<MpqStrictFileInfo>>::Failure(
             "Mpq", "ANONYMOUS_BLOCK_REJECTED",
-            "(listfile) does not uniquely name every existing block");
+            "有的文件不在文件清单 (listfile) 里，不知道叫什么名字。");
     }
     auto success = Result<std::vector<MpqStrictFileInfo>>::Success(std::move(result));
     const bool keepsList = blockNames.size() != existingFileCount; // 有文件认不出名字：清单里原来的行都留着
@@ -1412,49 +1389,6 @@ Status MpqArchive::VerifyOpaquePreservingPatch(const MpqArchive& candidate, std:
         if (!unchanged.Succeeded()) return unchanged;
     }
     return Status::Ok();
-}
-
-Status MpqArchive::ExtractTo(
-    const std::filesystem::path& outDir,
-    std::span<const std::string> names) const {
-    Status status = Status::Ok();
-    std::error_code ec;
-    std::filesystem::create_directories(outDir, ec);
-    if (ec) {
-        return Status::Failure("Mpq", "EXTRACT_MKDIR_FAILED",
-                               "cannot create output directory: " + IO::SystemErrorText(ec));
-    }
-    for (const std::string& name : names) {
-        const BlockEntry* block = impl_->FindBlock(name);
-        if (block == nullptr) {
-            status.diagnostics.push_back(Diagnostic{
-                DiagnosticSeverity::Info, "Mpq", "FILE_ABSENT",
-                "archive does not contain: " + name});
-            continue;
-        }
-        auto data = impl_->ReadFileBlock(name, *block);
-        if (!data.Succeeded() || !data.value.has_value()) {
-            for (auto& diag : data.diagnostics) {
-                status.diagnostics.push_back(std::move(diag));
-            }
-            continue;
-        }
-        // 归一路径分隔符为子目录。
-        std::string relative = name;
-        std::replace(relative.begin(), relative.end(), '\\', '/');
-        const std::filesystem::path outPath = outDir / IO::PathFromUtf8(relative);
-        std::filesystem::create_directories(outPath.parent_path(), ec);
-        std::ofstream out(outPath, std::ios::binary);
-        if (!out) {
-            status.diagnostics.push_back(Diagnostic{
-                DiagnosticSeverity::Warning, "Mpq", "EXTRACT_WRITE_FAILED",
-                "cannot write extracted file: " + IO::PathUtf8(outPath)});
-            continue;
-        }
-        out.write(reinterpret_cast<const char*>(data.value->data()),
-                  static_cast<std::streamsize>(data.value->size()));
-    }
-    return status;
 }
 
 const std::shared_ptr<const std::vector<std::byte>>& MpqArchive::MemoryBytes() const noexcept { return impl_->memory; }

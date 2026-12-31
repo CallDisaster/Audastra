@@ -1402,6 +1402,25 @@ void NativeWorkbenchTests::MapsThatCannotBeSavedSaySoWhenOpened() {
     QCOMPARE(window.project_->archiveSession_->OpaqueMemberCount(), std::size_t{1});
     QCOMPARE(rows(QStringLiteral("有 1 个文件认不出名字")), QStringList{QStringLiteral("信息")});
     QVERIFY(rows(QStringLiteral("这张图只能看")).isEmpty());
+
+    // 清单坏了（保护过的图常见）、有文件读不出来，都照样打得开，并写明原因。
+    const auto damaged = [&](const char* name, std::vector<PlacedArchive::Placed> files) {
+        files.insert(files.begin(), {"war3map.w3i", settings}); files.push_back({"#hash", {}}); files.push_back({"#blocks", {}});
+        return PlacedArchive::PlaceArchive(NativePath(fixture.filePath(QString::fromLatin1(name))), files);
+    };
+    const auto text = [](const QByteArray& bytes) {
+        const auto* data = reinterpret_cast<const std::byte*>(bytes.constData()); return std::vector<std::byte>(data, data + bytes.size());
+    };
+    constexpr auto packed = War3Map::Mpq::kFileExists | War3Map::Mpq::kFileCompress; // 几个字节，连扇区表都装不下
+    QVERIFY(window.OpenMapArchivePath(damaged("broken-list.w3x", {{"(listfile)", text("????"), packed}})));
+    QVERIFY(!window.project_->archiveSession_ && window.project_->readOnlyArchive_);
+    QCOMPARE(rows(QStringLiteral("这张图只能看，不能保存，也不能测试：归档里的文件清单 (listfile) 读不出来")), QStringList{QStringLiteral("错误")});
+    for (const auto* listed : {"war3map.w3i\r\nwar3map.w3a\r\n", "war3map.w3i\r\n"}) {
+        QVERIFY(window.OpenMapArchivePath(damaged("broken-abilities.w3x", {{"war3map.w3a", text("????"), packed}, {"(listfile)", text(listed)}})));
+        QVERIFY(!window.project_->archiveSession_ && window.project_->readOnlyArchive_);
+        QCOMPARE(rows(QStringLiteral("这张图只能看，不能保存，也不能测试：“war3map.w3a”")), QStringList{QStringLiteral("错误")});
+        QVERIFY(rows(QStringLiteral("“war3map.w3a”")).isEmpty()); // 同一个文件不说两遍
+    }
 }
 
 void NativeWorkbenchTests::ResetClearsArchiveImportsAndVisibleList() {

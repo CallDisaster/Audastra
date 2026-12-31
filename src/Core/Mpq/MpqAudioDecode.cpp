@@ -192,7 +192,7 @@ BytesResult DecodeHuffman(std::span<const std::byte> input, std::uint32_t capaci
     unsigned type = 0;
     AudioHuffmanTree tree;
     if (!bits.Read(8, type) || !tree.Build(type)) {
-        return AudioFailure("AUDIO_HUFFMAN_HEADER", "invalid or truncated MPQ Huffman distribution header");
+        return AudioFailure("AUDIO_HUFFMAN_HEADER", "压缩的声音坏了，解不开。");
     }
     const bool sparse = type == 0;
     std::vector<std::byte> output;
@@ -200,23 +200,23 @@ BytesResult DecodeHuffman(std::span<const std::byte> input, std::uint32_t capaci
     for (;;) {
         unsigned value = 0;
         if (!tree.Decode(bits, value)) {
-            return AudioFailure("AUDIO_HUFFMAN_TRUNCATED", "MPQ Huffman stream ended before its termination symbol");
+            return AudioFailure("AUDIO_HUFFMAN_TRUNCATED", "压缩的声音坏了，解不开。");
         }
         if (value == 256) return BytesResult::Success(std::move(output));
         if (value == 257) {
             if (!bits.Read(8, value)) {
-                return AudioFailure("AUDIO_HUFFMAN_TRUNCATED", "MPQ Huffman NYT byte is truncated");
+                return AudioFailure("AUDIO_HUFFMAN_TRUNCATED", "压缩的声音坏了，解不开。");
             }
             if (!tree.AddByte(value) || (!sparse && !tree.Increment(value))) {
-                return AudioFailure("AUDIO_HUFFMAN_TREE", "invalid or duplicate MPQ Huffman NYT byte");
+                return AudioFailure("AUDIO_HUFFMAN_TREE", "压缩的声音坏了，解不开。");
             }
         }
         if (output.size() == capacity) {
-            return AudioFailure("AUDIO_HUFFMAN_CAPACITY", "MPQ Huffman stage exceeds the sector output capacity");
+            return AudioFailure("AUDIO_HUFFMAN_CAPACITY", "压缩的声音坏了，解不开。");
         }
         output.push_back(static_cast<std::byte>(value));
         if (sparse && !tree.Increment(value)) {
-            return AudioFailure("AUDIO_HUFFMAN_TREE", "invalid adaptive MPQ Huffman tree");
+            return AudioFailure("AUDIO_HUFFMAN_TREE", "压缩的声音坏了，解不开。");
         }
     }
 }
@@ -238,12 +238,12 @@ constexpr std::array<int, 89> kStepSize{
 BytesResult DecodeAdpcm(std::span<const std::byte> input, std::uint32_t expectedSize, unsigned channels) {
     const std::size_t headerSize = 2 + channels * 2;
     if (input.size() < headerSize || expectedSize < channels * 2 || (expectedSize & 1u) != 0) {
-        return AudioFailure("AUDIO_ADPCM_HEADER", "truncated MPQ ADPCM header or invalid PCM output size");
+        return AudioFailure("AUDIO_ADPCM_HEADER", "压缩的声音坏了，解不开。");
     }
     // 第一字节为保留字节，Storm 忽略它。第二字节是非负步长右移量。
     const auto shift = static_cast<unsigned>(input[1]);
     if (shift >= 32) {
-        return AudioFailure("AUDIO_ADPCM_SHIFT", "MPQ ADPCM bit shift exceeds the 32-bit sample arithmetic");
+        return AudioFailure("AUDIO_ADPCM_SHIFT", "压缩的声音坏了，解不开。");
     }
     std::array<int, 2> predicted{};
     std::array<int, 2> indexes{44, 44};
@@ -261,7 +261,7 @@ BytesResult DecodeAdpcm(std::span<const std::byte> input, std::uint32_t expected
         const int value = static_cast<int>(static_cast<unsigned>(input[offset]) | (static_cast<unsigned>(input[offset + 1]) << 8));
         predicted[channel] = value >= 32768 ? value - 65536 : value;
         if (!writeSample(predicted[channel])) {
-            return AudioFailure("AUDIO_ADPCM_CAPACITY", "MPQ ADPCM initial samples exceed output capacity");
+            return AudioFailure("AUDIO_ADPCM_CAPACITY", "压缩的声音坏了，解不开。");
         }
     }
     unsigned channel = channels - 1;
@@ -286,11 +286,11 @@ BytesResult DecodeAdpcm(std::span<const std::byte> input, std::uint32_t expected
             indexes[channel] = std::clamp(indexes[channel] + kNextStep[encoded & 0x1Fu], 0, 88);
         }
         if (!writeSample(predicted[channel])) {
-            return AudioFailure("AUDIO_ADPCM_CAPACITY", "MPQ ADPCM samples exceed sector output capacity");
+            return AudioFailure("AUDIO_ADPCM_CAPACITY", "压缩的声音坏了，解不开。");
         }
     }
     if (output.size() != expectedSize) {
-        return AudioFailure("AUDIO_ADPCM_SIZE", "MPQ ADPCM samples do not fill the declared sector output size");
+        return AudioFailure("AUDIO_ADPCM_SIZE", "压缩的声音坏了，解不开。");
     }
     return BytesResult::Success(std::move(output));
 }
@@ -300,10 +300,10 @@ BytesResult DecodeAdpcm(std::span<const std::byte> input, std::uint32_t expected
 Result<std::vector<std::byte>> DecodeAudioSector(
     std::span<const std::byte> payload, std::uint32_t expectedSize, std::uint8_t mask) {
     if (mask != 0x01 && mask != 0x40 && mask != 0x80 && mask != 0x41 && mask != 0x81) {
-        return AudioFailure("AUDIO_UNSUPPORTED_MASK", "unsupported MPQ audio compression chain");
+        return AudioFailure("AUDIO_UNSUPPORTED_MASK", "不认识这种声音压缩方式。");
     }
     if (expectedSize == 0) {
-        return AudioFailure("AUDIO_OUTPUT_EMPTY", "MPQ audio sector must declare a nonempty output");
+        return AudioFailure("AUDIO_OUTPUT_EMPTY", "压缩的声音坏了，解不开。");
     }
     std::vector<std::byte> intermediate;
     if ((mask & 0x01u) != 0) {
@@ -314,7 +314,7 @@ Result<std::vector<std::byte>> DecodeAudioSector(
     }
     if (mask == 0x01) {
         if (intermediate.size() != expectedSize) {
-            return AudioFailure("AUDIO_HUFFMAN_SIZE", "MPQ Huffman output does not match the declared sector size");
+            return AudioFailure("AUDIO_HUFFMAN_SIZE", "压缩的声音坏了，解不开。");
         }
         return BytesResult::Success(std::move(intermediate));
     }

@@ -115,7 +115,7 @@ Result<std::vector<std::byte>> PkwareExplode(
     const int dictBits = r.Bits(8);    // 4/5/6
     if (r.error || literalMode > 1 || dictBits < 4 || dictBits > 6) {
         return Result<std::vector<std::byte>>::Failure(
-            "Mpq", "EXPLODE_BAD_HEADER", "invalid PKWARE DCL header");
+            "Mpq", "EXPLODE_BAD_HEADER", "压缩的内容坏了，解不开。");
     }
 
     PkHuffman litCode;
@@ -134,7 +134,7 @@ Result<std::vector<std::byte>> PkwareExplode(
             const int lenSym = lenCode.Decode(r);
             if (lenSym < 0) {
                 return Result<std::vector<std::byte>>::Failure(
-                    "Mpq", "EXPLODE_FAILED", "bad length symbol");
+                    "Mpq", "EXPLODE_FAILED", "压缩的内容坏了，解不开。");
             }
             const int length = kBase[lenSym] + r.Bits(kExtra[lenSym]);
             if (length == 519) {
@@ -146,7 +146,7 @@ Result<std::vector<std::byte>> PkwareExplode(
             ++distance;
             if (r.error || static_cast<std::size_t>(distance) > out.size()) {
                 return Result<std::vector<std::byte>>::Failure(
-                    "Mpq", "EXPLODE_FAILED", "invalid back-reference distance");
+                    "Mpq", "EXPLODE_FAILED", "压缩的内容坏了，解不开。");
             }
             const std::size_t from = out.size() - static_cast<std::size_t>(distance);
             for (int i = 0; i < length; ++i) {
@@ -157,13 +157,13 @@ Result<std::vector<std::byte>> PkwareExplode(
             const int symbol = literalMode != 0 ? litCode.Decode(r) : r.Bits(8);
             if (symbol < 0 || r.error) {
                 return Result<std::vector<std::byte>>::Failure(
-                    "Mpq", "EXPLODE_FAILED", "bad literal");
+                    "Mpq", "EXPLODE_FAILED", "压缩的内容坏了，解不开。");
             }
             out.push_back(static_cast<std::byte>(symbol));
         }
         if (r.error) {
             return Result<std::vector<std::byte>>::Failure(
-                "Mpq", "EXPLODE_TRUNCATED", "PKWARE stream truncated");
+                "Mpq", "EXPLODE_TRUNCATED", "压缩的内容坏了，解不开。");
         }
         if (out.size() >= expectedSize) {
             break;

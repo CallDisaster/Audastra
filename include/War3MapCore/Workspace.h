@@ -57,7 +57,7 @@ public:
 
     // 提取触发器（wtg/wct/wts）、物体数据（w3u/w3t/w3a/w3b/w3d/w3h/w3q）、
     // 地图信息（w3i）等标准文件到 outDir/map/ 下，保持原始文件名。
-    // 缺失的可选文件只记录诊断，不视为失败。
+    // 缺失的可选文件只记录诊断，不视为失败；只看的图里读不出来的文件也只提醒一声，别的照样取出来。
     [[nodiscard]] Status ExtractMapData(const std::filesystem::path& outDir) const;
     [[nodiscard]] static Status ExtractMapData(const MapArchiveSession& session, const std::filesystem::path& outDir);
 

@@ -270,24 +270,23 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath, co
         auto snapshot = War3Map::MapArchiveSession::OpenForEditing(archivePath, observer);
         snapshotTiming.Finish();
         std::optional<War3Map::MpqWorkspace> readOnly; // 建不了会话的图只能看
+        const auto openReadOnly = [&]() -> bool {
+            War3Map::QtCommon::DiagnosticTimingScope workspaceTiming("open-readonly-workspace");
+            auto opened = War3Map::MpqWorkspace::OpenReadOnly(archivePath);
+            if (opened.Succeeded() && opened.value) { readOnly.emplace(std::move(*opened.value)); return true; }
+            result.diagnostics = std::move(opened.diagnostics);
+            for (auto& diagnostic : result.diagnostics) diagnostic.severity = War3Map::DiagnosticSeverity::Error;
+            result.diagnostics.push_back({War3Map::DiagnosticSeverity::Error, "地图", "MPQ_OPEN_FAILED",
+                "无法解析地图归档，可能不是有效的 w3x/w3m。"});
+            return false;
+        };
         if (snapshot.Succeeded() && snapshot.value) {
             War3Map::QtProject::EditorProject::RememberDisplayMembers(*snapshot.value);
         } else if (std::ranges::any_of(snapshot.diagnostics, [](const auto& item) { return item.code == "SOURCE_BEING_WRITTEN"; })) {
             // 别的程序正在写：不是图有问题，不能当成只能看的打开。
             result.diagnostics = std::move(snapshot.diagnostics);
             return result;
-        } else {
-            War3Map::QtCommon::DiagnosticTimingScope workspaceTiming("open-readonly-workspace");
-            auto opened = War3Map::MpqWorkspace::OpenReadOnly(archivePath);
-            if (!opened.Succeeded() || !opened.value) {
-                result.diagnostics = std::move(opened.diagnostics);
-                for (auto& diagnostic : result.diagnostics) diagnostic.severity = War3Map::DiagnosticSeverity::Error;
-                result.diagnostics.push_back({War3Map::DiagnosticSeverity::Error, "地图", "MPQ_OPEN_FAILED",
-                    "无法解析地图归档，可能不是有效的 w3x/w3m。"});
-                return result;
-            }
-            readOnly.emplace(std::move(*opened.value));
-        }
+        } else if (!openReadOnly()) return result;
 
         // 源归档只读：提取到临时工作目录后走标准目录管线。
         auto workspace = std::make_unique<QTemporaryDir>(War3Map::QtCommon::TemporaryFolderTemplate(War3Map::QtCommon::kMapFolderPrefix));
@@ -299,8 +298,14 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath, co
         const std::filesystem::path workDir(workspace->path().toStdWString());
         stageSink->store(StageExtractData, std::memory_order_relaxed);
         War3Map::QtCommon::DiagnosticTimingScope extractTiming("open-extract-map-data");
-        const War3Map::Status extractStatus = readOnly ? readOnly->ExtractMapData(workDir)
+        auto extractStatus = readOnly ? readOnly->ExtractMapData(workDir)
             : War3Map::MpqWorkspace::ExtractMapData(*snapshot.value, workDir);
+        if (!readOnly && !extractStatus.Succeeded()) {
+            // 清单里没写的文件读不出来：改了会盖掉它，所以只能看。
+            snapshot = {std::nullopt, std::move(extractStatus.diagnostics)};
+            if (!openReadOnly()) return result;
+            extractStatus = readOnly->ExtractMapData(workDir);
+        }
         extractTiming.Finish();
         if (!extractStatus.Succeeded()) {
             result.diagnostics = extractStatus.diagnostics;
@@ -395,7 +400,10 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath, co
             binding.readOnly = std::make_shared<const War3Map::MpqWorkspace>(std::move(*readOnly));
             // 里面的文件认不全（例如没有文件清单）：能看能改，但存不了也测不了。打开时就说，不等改完保存才发现。
             const auto reason = std::ranges::find(snapshot.diagnostics, War3Map::DiagnosticSeverity::Error, &War3Map::Diagnostic::severity);
-            if (reason != snapshot.diagnostics.end()) reason->message = "这张图只能看，不能保存，也不能测试：" + reason->message;
+            if (reason != snapshot.diagnostics.end()) {
+                std::erase_if(extractStatus.diagnostics, [&](const auto& item) { return item.message == reason->message; }); // 同一个文件不说两遍
+                reason->message = "这张图只能看，不能保存，也不能测试：" + reason->message;
+            }
         }
         if (binding.session && prepareCatalog)
             binding.catalog = War3Map::QtProject::PrepareProjectObjectCatalog(*binding.session, gameRoot, strings);

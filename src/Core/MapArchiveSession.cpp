@@ -47,6 +47,14 @@ Result<T> ForwardFailure(std::vector<Diagnostic> diagnostics) {
     return result;
 }
 
+// 一个文件读不出来时，每条原因都带上它的名字。asked 是去读时用的写法，shown 是给人看的。
+void NameTheFile(std::vector<Diagnostic>& reasons, const std::string& asked, const std::string& shown) {
+    for (auto& reason : reasons) {
+        if (const auto at = reason.message.find(asked); at != std::string::npos) reason.message.replace(at, asked.size(), shown);
+        else reason.message = "“" + shown + "”读不出来：" + reason.message;
+    }
+}
+
 // 打开来源失败时写明系统原因与路径，避免把“找不到文件”误报成“正在被写入”。
 std::string SourceOpenFailure(std::string_view action, DWORD error, const std::filesystem::path& path) {
     std::string reason;
@@ -635,8 +643,11 @@ Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::pat
         members.reserve(decodeNames.size());
         for (std::size_t index = 0; index < decodeNames.size(); ++index) {
             auto& bytes = *decoded[index];
-            if (!bytes.Succeeded()) return ForwardFailure<MapArchiveSession>(std::move(bytes.diagnostics));
             const auto& name = *decodeNames[index];
+            if (!bytes.Succeeded()) {
+                if (!control || !control->CancellationRequested()) NameTheFile(bytes.diagnostics, name, name);
+                return ForwardFailure<MapArchiveSession>(std::move(bytes.diagnostics));
+            }
             if (Canonical(name) == "(LISTFILE)") session.listfile_ = std::move(*bytes.value);
             else members.push_back({name, std::move(*bytes.value)});
         }
@@ -929,13 +940,16 @@ Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureFromArchive(co
                     ((block.flags & Mpq::kFileFixKey) != 0 && (block.flags & Mpq::kFileEncrypted) == 0) ||
                     ((block.flags & Mpq::kFileImplode) != 0 && (block.flags & Mpq::kFileCompress) != 0))
                     return fail("FILE_FLAGS_UNSUPPORTED", "明确来源块标志不受支持：" + names[index]);
-                if ((block.flags & (Mpq::kFilePatch | Mpq::kFileSectorCrc)) != 0)
-                    return fail("EXACT_MEMBER_ENCODING_UNSUPPORTED", "明确来源为未支持的增量补丁或扇区 CRC 块：" + names[index]);
+                if ((block.flags & Mpq::kFilePatch) != 0)
+                    return fail("EXACT_MEMBER_ENCODING_UNSUPPORTED", "明确来源为未支持的增量补丁：" + names[index]);
                 const auto remaining = limits.totalBytes - retained;
                 const auto maximum = (std::min)(limits.memberBytes, remaining);
                 // ReadFileBounded 在读取、偏移表分配和解码前检查存储与输出长度。
                 auto bytes = archive.ReadFileBounded(name, maximum);
-                if (!bytes.Succeeded()) return ForwardFailure<Output>(std::move(bytes.diagnostics));
+                if (!bytes.Succeeded()) {
+                    NameTheFile(bytes.diagnostics, name, names[index]); // 规范名全是大写，给人看的用来问时的写法
+                    return ForwardFailure<Output>(std::move(bytes.diagnostics));
+                }
                 retained += bytes.value->size();
                 member.bytes = std::move(*bytes.value);
             }

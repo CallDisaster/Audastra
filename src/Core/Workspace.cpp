@@ -299,28 +299,48 @@ const std::vector<std::string>& StandardFiles() {
     };
     return names;
 }
-} // namespace
 
-Status MpqWorkspace::ExtractMapData(const MapArchiveSession& session, const std::filesystem::path& outDir) {
+// 把标准文件写到 outDir/map。read 给出一个文件的内容；没有这个文件就给一条说明，不给内容。
+template <class Read>
+Status WriteStandardFiles(const std::filesystem::path& outDir, const Read& read) {
     Status result;
     const auto folder = outDir / "map";
     std::error_code error;
     std::filesystem::create_directories(folder, error);
     if (error) return Status::Failure("Workspace", "EXTRACT_MKDIR_FAILED", "cannot create output directory: " + IO::SystemErrorText(error));
     for (const auto& name : StandardFiles()) {
-        auto bytes = Result<std::vector<std::byte>>{};
-        if (name == "(listfile)" || session.HasMember(name)) bytes = session.ReadMember(name);
-        else if (auto member = session.ReadExactMember(name, ScriptMemberLimits()); !member.Succeeded() || !member.value) bytes.diagnostics = std::move(member.diagnostics);
-        else if (member.value->present) bytes.value = std::move(member.value->bytes);
-        else bytes.diagnostics.push_back({DiagnosticSeverity::Info, "Mpq", "FILE_ABSENT", "archive does not contain: " + name});
+        Result<std::vector<std::byte>> bytes = read(name);
         if (bytes.value) bytes.diagnostics = IO::WriteFileBytes(folder / IO::PathFromUtf8(name), *bytes.value).diagnostics;
         result.diagnostics.insert(result.diagnostics.end(), bytes.diagnostics.begin(), bytes.diagnostics.end());
     }
     return result;
 }
+Diagnostic Absent(const std::string& name) {
+    return {DiagnosticSeverity::Info, "Mpq", "FILE_ABSENT", "archive does not contain: " + name};
+}
+} // namespace
+
+Status MpqWorkspace::ExtractMapData(const MapArchiveSession& session, const std::filesystem::path& outDir) {
+    return WriteStandardFiles(outDir, [&session](const std::string& name) -> Result<std::vector<std::byte>> {
+        if (name == "(listfile)" || session.HasMember(name)) return session.ReadMember(name);
+        auto member = session.ReadExactMember(name, ScriptMemberLimits());
+        if (!member.Succeeded() || !member.value) return {std::nullopt, std::move(member.diagnostics)};
+        if (!member.value->present) return {std::nullopt, {Absent(name)}};
+        return Result<std::vector<std::byte>>::Success(std::move(member.value->bytes));
+    });
+}
 
 Status MpqWorkspace::ExtractMapData(const std::filesystem::path& outDir) const {
-    return state_->archive->ExtractTo(outDir / "map", StandardFiles());
+    return WriteStandardFiles(outDir, [this](const std::string& name) -> Result<std::vector<std::byte>> {
+        if (!state_->archive->HasFile(name)) return {std::nullopt, {Absent(name)}};
+        auto bytes = state_->archive->ReadFile(name);
+        if (bytes.Succeeded() && bytes.value) return bytes;
+        // 只看的图，一个文件读不出来不挡住别的。清单读不出来，正是这张图只能看的原因，打开时已经说过。
+        if (name == "(listfile)") return {};
+        const auto reason = bytes.diagnostics.empty() ? std::string{} : bytes.diagnostics.front().message;
+        return {std::nullopt, {{DiagnosticSeverity::Warning, "Workspace", "MAP_FILE_UNREADABLE",
+            reason.find(name) != std::string::npos ? reason : "“" + name + "”读不出来：" + reason, {}}}};
+    });
 }
 
 } // namespace War3Map

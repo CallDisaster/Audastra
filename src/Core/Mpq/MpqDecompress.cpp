@@ -19,7 +19,7 @@ Result<std::vector<std::byte>> DecompressSector(
     }
     if (input.empty()) {
         return Result<std::vector<std::byte>>::Failure(
-            "Mpq", "SECTOR_EMPTY", "compressed sector is empty");
+            "Mpq", "SECTOR_EMPTY", "压缩的内容是空的，解不开。");
     }
 
     // 整文件 implode 标志：无压缩掩码字节，直接 explode。
@@ -45,7 +45,7 @@ Result<std::vector<std::byte>> DecompressSector(
         // 0x10 bzip2 及未明确接入的组合掩码仍不支持，保持失败封闭。
         return Result<std::vector<std::byte>>::Failure(
             "Mpq", "SECTOR_UNSUPPORTED_COMPRESSION",
-            "unsupported MPQ compression mask 0x" +
+            "不认识这种压缩方式：0x" +
                 std::string(1, "0123456789ABCDEF"[(mask >> 4) & 0xF]) +
                 std::string(1, "0123456789ABCDEF"[mask & 0xF]));
     }

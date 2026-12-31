@@ -79,30 +79,21 @@ Result<std::filesystem::path> ResolveArchivePath(
 std::string DescribeArchiveOpenFailure(const Diagnostic& diag) {
     if (diag.code == "OPEN_FAILED") {
         // OPEN_FAILED 原始消息带本机完整路径，面向界面与反馈摘要只保留 Win32 错误号。
-        const auto pos = diag.message.rfind("(Win32=");
-        const auto end = pos == std::string::npos ? std::string::npos : diag.message.find(')', pos);
-        const std::string win32 = (pos != std::string::npos && end != std::string::npos)
-            ? "，" + diag.message.substr(pos + 1, end - pos - 1) : std::string{};
+        constexpr std::string_view mark = "Win32=";
+        const auto at = diag.message.rfind(mark);
+        const std::string win32 = at == std::string::npos ? std::string{}
+            : "，" + diag.message.substr(at, diag.message.find_first_not_of("0123456789", at + mark.size()) - at);
         return "无法读取文件，可能被其他程序独占占用或权限不足" + win32;
     }
     if (diag.code == "SIGNATURE_NOT_FOUND") {
         return "未找到 MPQ 文件头，文件可能为空、损坏或不是 MPQ 归档";
     }
-    if (diag.code == "FORMAT_UNSUPPORTED") {
-        return "MPQ 格式版本不受支持，仅支持经典 v0 格式（" + diag.message + "）";
-    }
     if (diag.code == "ARCHIVE_BOUNDS_INVALID") {
         return "MPQ 归档头声明大小超出文件实际长度，文件可能不完整或已截断";
     }
-    if (diag.code == "BLOCK_OVERLAP_INVALID" || diag.code == "BLOCK_TABLE_OVERLAP_INVALID" ||
-        diag.code == "BLOCK_BOUNDS_INVALID") {
-        return "MPQ 块表或数据区结构异常（" + diag.message + "）";
-    }
-    if (diag.code == "TABLE_COUNT_INVALID" || diag.code == "TABLE_BOUNDS_INVALID" ||
-        diag.code == "TABLE_OVERLAP_INVALID") {
-        return "MPQ 哈希表或块表结构异常（" + diag.message + "）";
-    }
-    return diag.message;
+    // 其余的原因已经是完整的一句话；摘要把它放在括号里，去掉句号。
+    constexpr std::string_view stop = "。";
+    return diag.message.ends_with(stop) ? diag.message.substr(0, diag.message.size() - stop.size()) : diag.message;
 }
 
 } // namespace

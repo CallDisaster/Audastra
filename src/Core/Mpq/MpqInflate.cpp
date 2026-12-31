@@ -264,7 +264,7 @@ static Result<std::vector<std::byte>> InflateStream(
     }
     if (start > input.size()) {
         return Result<std::vector<std::byte>>::Failure(
-            "Mpq", "INFLATE_BAD_HEADER", "zlib header exceeds input");
+            "Mpq", "INFLATE_BAD_HEADER", "压缩的内容坏了，解不开。");
     }
 
     BitReader br;
@@ -279,24 +279,24 @@ static Result<std::vector<std::byte>> InflateStream(
         const int type = br.GetBits(2);
         if (br.error) {
             return Result<std::vector<std::byte>>::Failure(
-                "Mpq", "INFLATE_TRUNCATED", "DEFLATE stream truncated in block header");
+                "Mpq", "INFLATE_TRUNCATED", "压缩的内容坏了，解不开。");
         }
         if (type == 0) {
             br.AlignToByte();
             if (br.pos + 4 > br.in.size()) {
                 return Result<std::vector<std::byte>>::Failure(
-                    "Mpq", "INFLATE_TRUNCATED", "stored block header truncated");
+                    "Mpq", "INFLATE_TRUNCATED", "压缩的内容坏了，解不开。");
             }
             const int len = static_cast<unsigned char>(br.in[br.pos]) |
                 (static_cast<unsigned char>(br.in[br.pos + 1]) << 8);
             br.pos += 4; // 跳过 LEN + NLEN
             if (br.pos + static_cast<std::size_t>(len) > br.in.size()) {
                 return Result<std::vector<std::byte>>::Failure(
-                    "Mpq", "INFLATE_TRUNCATED", "stored block data truncated");
+                    "Mpq", "INFLATE_TRUNCATED", "压缩的内容坏了，解不开。");
             }
             if (static_cast<std::size_t>(len) > limit - out.size()) {
                 return Result<std::vector<std::byte>>::Failure(
-                    "Mpq", "INFLATE_OUTPUT_LIMIT", "inflated data exceeds the allowed size");
+                    "Mpq", "INFLATE_OUTPUT_LIMIT", "解开以后比记着的大小还长，解不开。");
             }
             for (int i = 0; i < len; ++i) {
                 out.push_back(br.in[br.pos + static_cast<std::size_t>(i)]);
@@ -311,7 +311,7 @@ static Result<std::vector<std::byte>> InflateStream(
             static const FixedTables tables;
             if (!InflateBlock(br, tables.litLen, tables.dist, out, limit)) {
                 return Result<std::vector<std::byte>>::Failure(
-                    "Mpq", "INFLATE_FAILED", "fixed Huffman block decode failed");
+                    "Mpq", "INFLATE_FAILED", "压缩的内容坏了，解不开。");
             }
         } else if (type == 2) {
             Huffman litLen;
@@ -319,11 +319,11 @@ static Result<std::vector<std::byte>> InflateStream(
             if (!BuildDynamicTables(br, litLen, dist) ||
                 !InflateBlock(br, litLen, dist, out, limit)) {
                 return Result<std::vector<std::byte>>::Failure(
-                    "Mpq", "INFLATE_FAILED", "dynamic Huffman block decode failed");
+                    "Mpq", "INFLATE_FAILED", "压缩的内容坏了，解不开。");
             }
         } else {
             return Result<std::vector<std::byte>>::Failure(
-                "Mpq", "INFLATE_BAD_BLOCK", "reserved DEFLATE block type");
+                "Mpq", "INFLATE_BAD_BLOCK", "压缩的内容坏了，解不开。");
         }
         if (out.size() > expectedSize) {
             break; // 已够，多余可能是 adler32 之外的填充
