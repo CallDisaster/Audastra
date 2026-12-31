@@ -7,6 +7,7 @@
 #include "WorldModule.h"
 #include "../QtCommon/OwnedWork.h"
 #include "War3MapCore/Feedback/RunLog.h"
+#include "War3MapCore/IO/FileHolders.h"
 #include "War3MapCore/Script/MapTestToolchain.h"
 
 #include <QAbstractItemView>
@@ -130,14 +131,53 @@ SourceFileState MainWindow::ReadMapFileState() {
     });
 }
 
+MainWindow::MapFileAnswer MainWindow::AskAboutHeldMapFile(bool mayAsk) {
+    const auto path = project_->archiveSession_->SourcePath();
+    const QPointer<MainWindow> window(this);
+    while (War3Map::IO::WhoHolds(path).held) {
+        // 杀毒、备份之类的只占一小会儿，先等它一秒。
+        const auto holders = War3Map::QtCommon::RunOwnedWork([path] {
+            auto found = War3Map::IO::WhoHolds(path);
+            for (int attempt = 0; found.held && attempt < 4; ++attempt) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                found = War3Map::IO::WhoHolds(path);
+            }
+            return found;
+        });
+        if (!window) return MapFileAnswer::Cancel;
+        if (!holders.held) break;
+        const auto who = QString::fromStdString(holders.Names());
+        if (!mayAsk) {
+            project_->AddDiagnostic(tr("错误"), tr("地图"), QStringLiteral("MAP_FILE_HELD"),
+                tr("%1 正开着这张地图，不让别的程序换掉它，所以没有保存。先在那边关掉这张图再保存，或者另存为别的文件。").arg(who));
+            return MapFileAnswer::Refused;
+        }
+        QMessageBox box(QMessageBox::Warning, tr("地图正被别的程序开着"),
+            tr("%1 正开着这张地图，不让别的程序换掉它：\n%2\n\n先在那边关掉这张图，再点“再试一次”；或者另存为别的文件。")
+                .arg(who, QString::fromStdWString(path.wstring())), QMessageBox::NoButton, this);
+        box.setObjectName(QStringLiteral("mapFileHeldQuestion"));
+        const auto* again = box.addButton(tr("再试一次"), QMessageBox::AcceptRole);
+        const auto* another = box.addButton(tr("另存为…"), QMessageBox::ActionRole);
+        box.setDefaultButton(box.addButton(tr("取消"), QMessageBox::RejectRole));
+        box.exec();
+        if (!window) return MapFileAnswer::Cancel;
+        if (box.clickedButton() == another) return MapFileAnswer::SaveAs;
+        if (box.clickedButton() != again) return MapFileAnswer::Cancel;
+    }
+    return MapFileAnswer::Same;
+}
+
 MainWindow::MapFileAnswer MainWindow::AskAboutMapFile(bool mayAsk) {
     const auto map = project_->archiveSession_;
-    if (!map || !map->AnswersFromSnapshot() || map->SourceLooksUntouched()) return MapFileAnswer::Same;
+    if (!map || !map->AnswersFromSnapshot()) return MapFileAnswer::Same;
+    // 换不掉就先说，不等脚本编译、打包都做完了才在最后一步被拒绝。
+    const QPointer<MainWindow> window(this);
+    if (const auto held = AskAboutHeldMapFile(mayAsk); !window || held != MapFileAnswer::Same) return held;
+    if (map->SourceLooksUntouched()) return MapFileAnswer::Same;
     if (project_->replaceChangedMapFile_) return MapFileAnswer::Replace;
     const auto seen = War3Map::IO::GlanceAt(map->SourcePath());
     if (seen && mapFileAgreed_ == seen) return MapFileAnswer::Replace; // 这一版刚问过
     // 大小、时间变了，或者换了一个文件：读一遍内容才知道是不是真的变了。
-    const QPointer<MainWindow> window(this);
     const auto state = ReadMapFileState();
     if (!window) return MapFileAnswer::Cancel;
     // 文件没有了：没有要问的，保存时在原处重新写一份。

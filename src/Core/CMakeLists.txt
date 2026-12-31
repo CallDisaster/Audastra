@@ -107,6 +107,7 @@ add_library(War3MapCore STATIC
     Text/TextFile.cpp
     Text/SlkCells.cpp
     IO/FileBytes.cpp
+    IO/FileHolders.cpp
     IO/FileVersion.cpp
     IO/SharedFile.cpp
     IO/WriteAccess.cpp
@@ -160,7 +161,7 @@ target_compile_definitions(War3MapCore
         WIN32_LEAN_AND_MEAN)
 
 target_compile_options(War3MapCore PRIVATE /W4 /permissive- /utf-8)
-target_link_libraries(War3MapCore PRIVATE bcrypt advapi32 version)
+target_link_libraries(War3MapCore PRIVATE bcrypt advapi32 rstrtmgr version)
 target_link_libraries(War3MapCore PUBLIC audastra-version)
 target_sources(War3MapCore PRIVATE
     Update/SemanticVersion.cpp Update/UpdateManifest.cpp Update/UpdateSignature.cpp

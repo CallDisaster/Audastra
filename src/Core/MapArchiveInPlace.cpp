@@ -1,6 +1,8 @@
 #include "IO/PosixDelete.h"
 #include "MapBackupStorage.h"
 
+#include "War3MapCore/IO/FileHolders.h"
+
 #include <exception>
 #include <optional>
 #include <system_error>
@@ -421,10 +423,11 @@ Result<InPlaceSaveResult> MapArchiveSession::SaveInPlace(std::span<const MemberR
         discardBackup();
         discardTemporary();
         discardRecoveryDirectory();
+        const auto holders = IO::WhoHolds(target);
         return withCleanupDiagnostics(Fail<InPlaceSaveResult>("REPLACE_FAILED", code == ERROR_SHARING_VIOLATION || code == ERROR_ACCESS_DENIED
                 || code == ERROR_UNABLE_TO_REMOVE_REPLACED
-            ? "地图文件正被其他程序占用（例如 World Editor 开着这张图），地图未保存。先在那边关掉这张图再保存，或者另存为别的文件。"
-                + FailureDetails("source-replace", code, target)
+            ? "地图文件正被" + (holders.programs.empty() ? std::string("其他程序占用（例如 World Editor 开着这张图）") : " " + holders.Names() + " 开着")
+                + "，地图未保存。先在那边关掉这张图再保存，或者另存为别的文件。" + FailureDetails("source-replace", code, target)
             : "替换地图文件失败，原图保持不变。" + FailureDetails("source-replace", code, target)));
     }
 

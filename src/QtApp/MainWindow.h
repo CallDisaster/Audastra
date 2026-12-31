@@ -588,8 +588,9 @@ private:
     [[nodiscard]] bool MapFileIsAsOpened(); // 磁盘上的这张图还是不是打开时的那一份
     [[nodiscard]] War3Map::SourceFileState ReadMapFileState();
     enum class MapFileAnswer { Same, Replace, SaveAs, Cancel, Refused };
-    // 写回之前：文件不是打开时的那一份就问作者；不能问（助手、无界面）就拒绝，原因进错误列表。
+    // 写回之前：文件被别的程序占着，或者不是打开时的那一份，就问作者；不能问（助手、无界面）就拒绝，原因进错误列表。
     [[nodiscard]] MapFileAnswer AskAboutMapFile(bool mayAsk);
+    [[nodiscard]] MapFileAnswer AskAboutHeldMapFile(bool mayAsk);
 
     QLineEdit* globalSearch_ = nullptr;
     QAction* saveProjectAction_ = nullptr;

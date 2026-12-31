@@ -258,7 +258,7 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
     }
     if (onDisk == MapFileAnswer::Cancel || onDisk == MapFileAnswer::SaveAs) {
         saveCancelledByUser_ = true;
-        runLog.Failed(onDisk == MapFileAnswer::SaveAs ? "地图文件被别的程序改过，作者改为另存" : "作者取消：地图文件被别的程序改过");
+        runLog.Failed(onDisk == MapFileAnswer::SaveAs ? "地图文件被别的程序改过或占着，作者改为另存" : "作者取消：地图文件被别的程序改过或占着");
         statusBar()->clearMessage();
         if (onDisk == MapFileAnswer::Cancel) return false;
         project_->savingMap_ = false;

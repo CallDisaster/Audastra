@@ -142,6 +142,7 @@ private slots:
     void OutsideSaveIsReloadedByItself();
     void OutsideSaveKeepsUnsavedEdits();
     void MapWhoseFileWentAwayIsWrittenAgain();
+    void MapHeldByAnotherProgramIsNamedBeforeSaving();
 private:
     static bool ChangeHealth(MainWindow& window, std::int32_t health);
     static qint32 Health(const MainWindow& window);
@@ -494,6 +495,46 @@ void ProjectWatchTests::MapWhoseFileWentAwayIsWrittenAgain() {
     MainWindow second(MainWindow::StartupMode::HeadlessProbe);
     QVERIFY(second.OpenEditorProjectPath(kept));
     QCOMPARE(Health(second), 555);
+}
+
+// 原版编辑器开着图的时候不让别人换掉它：一按保存就说是谁占着，那边关掉以后接着存。
+void ProjectWatchTests::MapHeldByAnotherProgramIsNamedBeforeSaving() {
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    const auto key = QStringLiteral("mapSave/backupDirectory"); const auto backups = QSettings{}.value(key);
+    const auto restore = qScopeGuard([&] { if (backups.isValid()) QSettings{}.setValue(key, backups); else QSettings{}.remove(key); });
+    QSettings{}.setValue(key, fixture.filePath("backups"));
+    const auto map = NativePath(fixture.filePath("open.w3x"));
+    QVERIFY(WriteMap(map, 420));
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    QVERIFY(window.OpenMapArchivePath(map));
+    QVERIFY(War3Map::Tests::InstallOwnedGameBase(*window.project_, War3Map::ObjectData::ObjectType::Unit, "hfoo"));
+    QVERIFY(ChangeHealth(window, 555));
+    HANDLE other = CreateFileW(map.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    QVERIFY(other != INVALID_HANDLE_VALUE);
+    const auto letGo = qScopeGuard([&] { if (other) CloseHandle(other); });
+    QVERIFY(!window.RunMapSave({}, true, false)); // 没有人能回答
+    QVERIFY(HasCode(window, "MAP_FILE_HELD") && !HasCode(window, "REPLACE_FAILED"));
+    {
+        const Answer answer(QStringLiteral("取消"));
+        QVERIFY(!window.RunMapSave({}, true, true));
+        QCOMPARE(answer.asked, QStringLiteral("地图正被别的程序开着"));
+        QVERIFY(window.saveCancelledByUser_);
+    }
+    const auto mine = fixture.filePath("mine.w3x");
+    {
+        const Answer answer(QStringLiteral("再试一次"));
+        QTimer::singleShot(1800, &window, [&] { CloseHandle(std::exchange(other, nullptr)); });
+        QVERIFY(window.RunMapSave({}, true, true));
+        QCOMPARE(answer.asked, QStringLiteral("地图正被别的程序开着"));
+    }
+    QVERIFY(HoldsHealth(map, 555) && window.EditsSaved());
+    other = CreateFileW(map.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    QVERIFY(other != INVALID_HANDLE_VALUE && ChangeHealth(window, 600));
+    {
+        const Answer answer(QStringLiteral("另存为…"), mine);
+        QVERIFY(window.RunMapSave({}, true, true));
+    }
+    QVERIFY(HoldsHealth(map, 555) && HoldsHealth(NativePath(mine), 600));
 }
 
 void ProjectWatchTests::DirectoryEventsDoNotDiscardEdits() {

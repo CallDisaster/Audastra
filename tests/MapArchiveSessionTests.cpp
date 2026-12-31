@@ -1,6 +1,7 @@
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/DiagnosticTrace.h"
+#include "War3MapCore/IO/FileHolders.h"
 #include "War3MapCore/ProjectSaveControl.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/Mpq/MpqWriter.h"
@@ -1630,8 +1631,20 @@ void TestSaveInPlaceKeepsSourceWhenLocked() {
     Require(lock != INVALID_HANDLE_VALUE, "lock source");
     const std::vector<MemberReplacement> edits{{"war3map.j", Bytes("locked-script")}};
     const auto saved = opened.value->SaveInPlace(edits);
+    const auto holders = IO::WhoHolds(source);
     CloseHandle(lock);
     Require(!saved.Succeeded(), "locked source cannot be replaced");
+    // 占着它的就是这个测试程序，名字写得出来。
+    Require(holders.held && holders.programs.size() == 1 && holders.Names().find("MapArchiveSession") != std::string::npos, "the program in the way has a name");
+    Require(holders.Names().find("（") == std::string::npos, "a program named like its file is written once");
+    Require(saved.diagnostics.front().message.find(holders.Names()) != std::string::npos, "the message names the program");
+    Require(!IO::WhoHolds(source).held && !IO::WhoHolds(directory.Path() / L"nothing-there.w3x").held, "nobody is in the way any more");
+    {
+        const HANDLE polite = CreateFileW(source.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        Require(polite != INVALID_HANDLE_VALUE && !IO::WhoHolds(source).held && IO::WhoHolds(source).Names() == "别的程序", "a reader that lets others replace the file");
+        CloseHandle(polite);
+    }
     Require(std::any_of(saved.diagnostics.begin(), saved.diagnostics.end(),
         [](const Diagnostic& item) { return item.code == "REPLACE_FAILED"; }), "failure reported as replace failure");
     Require(ReadBytes(source) == originalBytes, "locked source bytes unchanged");
