@@ -223,10 +223,8 @@ private:
 
     void ReadText(std::vector<Diagnostic>& diagnostics, std::unordered_set<std::uint32_t>& identifiers) {
         const auto open = position_++;
-        // 左花括号后面只有空白时，正文从下一行开始。
-        const auto after = text_.find_first_not_of(" \t", position_);
-        if (after != std::string_view::npos && (text_[after] == '\r' || text_[after] == '\n')) { position_ = after; Newline(); }
-        const auto begin = position_;
+        // 左花括号后面的换行全部跳过；跟在它后面的空格算正文。
+        const auto begin = (std::min)(text_.find_first_not_of("\r\n", position_), text_.size());
         auto close = text_.find('}', begin);
         while (close != std::string_view::npos && close > begin && text_[close - 1] == '\\') close = text_.find('}', close + 1);
         if (close == std::string_view::npos) {
@@ -236,15 +234,9 @@ private:
             position_ = text_.size();
             return;
         }
-        // 右花括号独占一行时，它前面的缩进和换行不算正文；正文自己的空行和缩进保留。
+        // 右花括号前面最多去掉两个换行字符；再往前的空行和它前面的缩进都是正文。
         auto end = close;
-        auto line = close;
-        while (line > begin && HorizontalSpace(text_[line - 1])) --line;
-        if (line == begin) end = begin;
-        else if (text_[line - 1] == '\n' || text_[line - 1] == '\r') {
-            end = line - 1;
-            if (text_[end] == '\n' && end > begin && text_[end - 1] == '\r') --end;
-        }
+        for (int i = 0; i < 2 && end > begin && (text_[end - 1] == '\r' || text_[end - 1] == '\n'); ++i) --end;
         position_ = close + 1;
         const auto rest = text_.find_first_not_of(" \t", position_);
         SkipLine();
@@ -255,15 +247,6 @@ private:
         if (!identifiers.insert(id_).second)
             Warn(diagnostics, "WTS_DUPLICATE_ID", "重复字符串 ID " + std::to_string(id_) + "，引用解析将拒绝猜测", *declared_);
         declared_.reset();
-    }
-
-    void Newline() {
-        if (text_[position_] == '\r') {
-            ++position_;
-            if (position_ < text_.size() && text_[position_] == '\n') ++position_;
-        } else {
-            ++position_;
-        }
     }
 
     std::string_view text_;

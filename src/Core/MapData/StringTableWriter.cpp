@@ -28,10 +28,15 @@ std::string_view Text(std::span<const std::byte> bytes) {
     return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
 }
 
-bool SameEntries(std::span<const StringTableEntry> left, std::span<const StringTableEntry> right) {
-    if (left.size() != right.size()) return false;
-    for (std::size_t i = 0; i < left.size(); ++i)
-        if (left[i].id != right[i].id || left[i].value != right[i].value) return false;
+// 开头的空行游戏和 World Editor 都不读，写出去也一样，所以不写。
+std::string_view Readable(std::string_view value) {
+    return value.substr((std::min)(value.find_first_not_of("\r\n"), value.size()));
+}
+
+bool SameEntries(std::span<const StringTableEntry> wanted, std::span<const StringTableEntry> read) {
+    if (wanted.size() != read.size()) return false;
+    for (std::size_t i = 0; i < wanted.size(); ++i)
+        if (wanted[i].id != read[i].id || Readable(wanted[i].value) != read[i].value) return false;
     return true;
 }
 
@@ -110,7 +115,7 @@ Result<std::vector<std::byte>> StringTableDocument::Serialize() const {
         std::size_t cursor = 0;
         for (std::size_t i = 0; i < originals.size(); ++i) {
             const auto& base = originals[i];
-            const auto& value = entries[i].value;
+            const auto value = Readable(entries[i].value);
             if (value != base.value)
                 if (auto failure = Unwritable(value)) return std::move(*failure);
             if (base.contentOffset < cursor || base.contentOffset > source.size()
@@ -135,7 +140,7 @@ Result<std::vector<std::byte>> StringTableDocument::Serialize() const {
             Append(output, newline);
             Append(output, "{");
             Append(output, newline);
-            Append(output, entry.value);
+            Append(output, Readable(entry.value));
             Append(output, newline);
             Append(output, "}");
             Append(output, newline);

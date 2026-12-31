@@ -353,8 +353,8 @@ void StringsRejectAmbiguityAndDamage() {
         "duplicate IDs must preserve both definitions and report ambiguity");
     Require(!duplicate.value->Resolve("TRIGSTR_4").Succeeded(), "duplicate lookup must not choose a record");
     Require(ParseWts("").Succeeded() && ParseWts("\xef\xbb\xbf// empty\n").Succeeded(), "explicit empty WTS is valid");
-    const auto twoBlanks = ParseWts("STRING 1\n{\n\n\n}\n");
-    Require(twoBlanks.Succeeded() && twoBlanks.value->entries[0].value == "\n", "meaningful blank content line lost");
+    const auto onlyBlanks = ParseWts("STRING 1\n{\n\n\n}\n");
+    Require(onlyBlanks.Succeeded() && onlyBlanks.value->entries[0].value.empty(), "the game skips every line break after the opening brace");
 }
 
 MapFieldValue TextValue(std::string text) {
@@ -376,7 +376,10 @@ void StringsAreReadLikeTheGame() {
         {"STRING 5\r\n{\r\nshown } not shown\r\n}\r\nSTRING 6\r\n{\r\nsixth\r\n}\r\n", {{5, "shown "}, {6, "sixth"}}, "WTS_STRAY_TEXT"},
         {"STRING 7\r\n{\r\nkept \\} whole\r\n}\r\n", {{7, "kept \\} whole"}}, ""},
         {"STRING 8\r\n{inline}\r\nSTRING9\r\n{\r\nno id\r\n}\r\n", {{8, "inline"}}, "WTS_STRAY_TEXT"},
-        {"STRING 10 // note 99\r\n{   \r\nspaces after the brace\r\n  }  \r\n", {{10, "spaces after the brace"}}, ""},
+        // 跟在左花括号后面的空格、右花括号前面的缩进都算正文；开头的空行不算，结尾只去掉一个换行。
+        {"STRING 10 // note 99\r\n{   \r\nspaces after the brace\r\n  }  \r\n", {{10, "   \r\nspaces after the brace\r\n  "}}, ""},
+        {"STRING 16\r\n{\r\n\r\n\r\nempty lines around it\r\n\r\n}\r\n", {{16, "empty lines around it\r\n"}}, ""},
+        {"STRING 17\n// note\n{\nshort line ends\n\n}\n", {{17, "short line ends"}}, ""},
         {"STRING 11\r\nforgotten brace\r\nSTRING 12\r\n{\r\ntwelfth\r\n}\r\n", {{12, "twelfth"}}, "WTS_STRAY_TEXT"},
         {"STRING 13\r\n{\r\nthirteenth\r\n}\r\nSTRING 14\r\n{\r\nnever closed", {{13, "thirteenth"}}, "WTS_CLOSE_BRACE_MISSING"},
         {"STRING 1234567890\r\n{\r\nnine digits count\r\n}\r\n", {{123456789, "nine digits count"}}, ""},
@@ -431,6 +434,14 @@ void NewStringsUseTheLineEndingTheGameNeeds() {
     table.value->entries.front().value = "a } b";
     const auto refused = table.value->Serialize();
     Require(!refused.Succeeded() && refused.diagnostics.front().code == "WTS_VALUE_BRACE", "editing cannot introduce such a text either");
+    // 开头的空行写出去游戏也不读，去掉它再写，不算失败。
+    auto indented = ParseWts("STRING 1\r\n{\r\nold\r\n}\r\n");
+    indented.value->entries.front().value = "\r\n\r\nfirst line";
+    const auto added = indented.value->AddString("\nsecond line");
+    const auto trimmed = indented.value->Serialize();
+    Require(added.Succeeded() && trimmed.Succeeded(), "a text that starts with an empty line can be saved");
+    Require(std::string_view(reinterpret_cast<const char*>(trimmed.value->data()), trimmed.value->size())
+        == "STRING 1\r\n{\r\nfirst line\r\n}\r\nSTRING 2\r\n{\r\nsecond line\r\n}\r\n", "without the lines nobody reads");
     Require(GameReadsWholeString("a \\} b") && GameReadsWholeString("｝") && !GameReadsWholeString("}"), "rule for closing braces");
     Require(!ValidateMapFieldValue(MapDataKind::Strings, "value", TextValue("a } b")).Succeeded()
         && ValidateMapFieldValue(MapDataKind::Strings, "value", TextValue("a ｝ b")).Succeeded(), "the field rule says the same");
