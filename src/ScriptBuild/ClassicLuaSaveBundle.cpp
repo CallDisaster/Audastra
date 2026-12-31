@@ -52,15 +52,22 @@ ClassicLuaSaveBundle BuildClassicLuaSaveBundle(const MapInitializationPlan& plan
         result.diagnostics = compatibility.diagnostics;
         if (!compatibility.Succeeded()) return result;
         std::set<std::string> allowed;
-        for (const auto* names : {&generated.requiredApis, &generated.requiredGlobals, &generated.requiredConstants}) {
-            for (const auto& name : *names) {
-                if (!Identifier(name)) {
-                    fail("CLASSIC_LUA_BINDING_INVALID", "Lua目标包含无效的公开符号名。");
-                    return result;
-                }
-                allowed.insert(name);
+        const auto allow = [&](const std::string& name) {
+            if (!Identifier(name)) {
+                fail("CLASSIC_LUA_BINDING_INVALID", "Lua目标包含无效的公开符号名。");
+                return false;
             }
+            allowed.insert(name);
+            return true;
+        };
+        for (const auto* names : {&generated.requiredApis, &generated.requiredGlobals, &generated.requiredConstants})
+            for (const auto& name : *names) if (!allow(name)) return result;
+        // 测试时热重载和测试步骤会用到地图自己没用过的函数；它们发送前走同一套依赖核验，这里先都放行。
+        if (generated.triggers.testHotReload) {
+            for (const auto& api : target.apis) if (!allow(api.name)) return result;
+            for (const auto& constant : target.constants) if (!allow(constant.name)) return result;
         }
+        result.bindings.assign(allowed.begin(), allowed.end());
         // Lua配置不执行，不能将它的局部槽登记混入实际JASS大厅配置。
         for (const auto& api : generated.triggers.requiredApis) {
             if (api == "SetPlayerSlotAvailable" || api == "InitGenericPlayerSlots" || api == "InitBlizzard"

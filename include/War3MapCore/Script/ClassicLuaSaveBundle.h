@@ -12,6 +12,8 @@ struct ClassicLuaSaveBundle {
     std::string jassEntry, jassSha256;
     std::string generatedScriptSha256, sourceMapSha256;
     std::vector<ClassicLuaModule> modules;
+    // 进游戏以后 Lua 叫得到的名字，按字母排好。存图时只有地图用到的；测试用的图还有目标里声明的全部。
+    std::vector<std::string> bindings;
     std::vector<Diagnostic> diagnostics;
     [[nodiscard]] bool Succeeded() const noexcept;
 };

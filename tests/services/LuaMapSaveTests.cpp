@@ -526,22 +526,36 @@ void ClassicSaveTransactions(Fixture& fixture) {
         "classic test save omitted its installed runtime bindings: " + Codes(reloadTask));
     const auto reloadArchive = MapArchiveSession::Open(reloadTask.target);
     Require(reloadArchive.Succeeded() && reloadArchive.value, Codes(reloadArchive));
-    const auto bootstrapBytes = reloadArchive.value->ReadMember("audastra\\bootstrap.lua");
-    Require(bootstrapBytes.Succeeded() && bootstrapBytes.value, Codes(bootstrapBytes));
-    const std::string bootstrap(reinterpret_cast<const char*>(bootstrapBytes.value->data()), bootstrapBytes.value->size());
-    std::vector<std::string> actualBindings;
-    std::size_t at = 0;
-    const std::string marker = "    ['", ending = "'] = true,\n";
-    while ((at = bootstrap.find(marker, at)) != std::string::npos) {
-        const auto begin = at + marker.size(), end = bootstrap.find(ending, begin);
-        Require(end != std::string::npos, "saved bootstrap has an incomplete whitelist entry");
-        actualBindings.push_back(bootstrap.substr(begin, end - begin)); at = end + ending.size();
-    }
+    const auto bindingsIn = [](const MapArchiveSession& archive) {
+        const auto bytes = archive.ReadMember("audastra\\bootstrap.lua");
+        Require(bytes.Succeeded() && bytes.value, Codes(bytes));
+        const std::string bootstrap(reinterpret_cast<const char*>(bytes.value->data()), bytes.value->size());
+        std::vector<std::string> names;
+        std::size_t at = 0;
+        const std::string marker = "    ['", ending = "'] = true,\n";
+        while ((at = bootstrap.find(marker, at)) != std::string::npos) {
+            const auto begin = at + marker.size(), end = bootstrap.find(ending, begin);
+            Require(end != std::string::npos, "saved bootstrap has an incomplete whitelist entry");
+            names.push_back(bootstrap.substr(begin, end - begin)); at = end + ending.size();
+        }
+        return names;
+    };
+    const auto actualBindings = bindingsIn(*reloadArchive.value);
     Require(actualBindings == *reloadTask.luaTestInstalledBindings,
         "controller bindings differ from the actual saved full-map bootstrap whitelist");
     Require(actualBindings.size() > reloadTask.generatedLuaTestUnit->requiredApis.size()
         + reloadTask.generatedLuaTestUnit->requiredGlobals.size() + reloadTask.generatedLuaTestUnit->requiredConstants.size(),
         "fixture did not distinguish map initialization dependencies from trigger dependencies");
+    // 正式存的图只放行用到的；测试用的图放行目标里声明的全部，测试步骤才叫得到地图没用过的函数。
+    const auto savedBindings = bindingsIn(*reopened.value);
+    const auto& declared = selection.profile.target;
+    Require(savedBindings.size() < actualBindings.size()
+        && std::includes(actualBindings.begin(), actualBindings.end(), savedBindings.begin(), savedBindings.end()),
+        "formal save opened more names than the map uses");
+    for (const auto& api : declared.apis) Require(std::binary_search(actualBindings.begin(), actualBindings.end(), api.name),
+        "test map does not open a declared native: " + api.name);
+    for (const auto& constant : declared.constants) Require(std::binary_search(actualBindings.begin(), actualBindings.end(), constant.name),
+        "test map does not open a declared constant: " + constant.name);
     PreservedSource(source);
     std::vector<MemberReplacement> owned;
     for (const auto* name : {"war3map.j", "audastra\\map.lua", "audastra\\compat.lua", "audastra\\bootstrap.lua",
