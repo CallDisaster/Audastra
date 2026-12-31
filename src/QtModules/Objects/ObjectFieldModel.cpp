@@ -215,6 +215,15 @@ void ObjectFieldModel::RebuildRows() {
             if (!skin.editable && existing->reason.isEmpty()) existing->reason = skin.reason;
         }
         if (base && schema_) AppendUnsetRows(*base);
+        // 老图里不写等级的那一条管着每一级：没有单独写过的各级显示它的值。
+        for (std::size_t i = 0; i < rows_.size(); ++i) {
+            if (!CoversEveryLevel(object->key.type, rows_[i].canonicalKey)) continue;
+            for (auto& row : rows_) if (row.canonicalKey.fieldId == rows_[i].canonicalKey.fieldId && !row.stored) {
+                row.effective.value = rows_[i].effective.value;
+                row.valueSource = rows_[i].valueSource;
+                row.unset = false;
+            }
+        }
         if (base && !base->nativeOverridesSupported) {
             for (auto& row : rows_) {
                 row.editable = false;

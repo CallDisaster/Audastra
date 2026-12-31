@@ -274,6 +274,26 @@ void TestShortFieldId() {
         && again->Objects()[0].modifications[0].key == ModificationKey{"Crs", 1, 1}, "and read back under the same name");
 }
 
+// 很老的地图里“目标允许”不写等级，管着每一级；同一级有两条时游戏认前面的，所以单独给某一级写的要排在它前面。
+void TestTargetsWithoutLevel() {
+    auto created = NativeObjectDocument::CreateEmpty(ObjectType::Ability);
+    const ObjectKey key{ObjectType::Ability, "A001"};
+    const auto add = [&](const char* field, std::uint32_t level, const char* value) {
+        Check(created.value->AddModification(key, {field, level, 0}, NativeValueType::String, std::string(value)).Succeeded(), "a field of an old ability");
+    };
+    Check(created.value->AddCustomObject("A001", "AHbz").Succeeded(), "an old ability");
+    add("anam", 0, "Old"); add("atar", 0, "alive,dead"); add("aart", 0, "icon");
+    add("atar", 1, "air"); add("atar", 3, "ground"); add("ansf", 0, "suffix");
+    Check(created.value->SetModification(key, {"aart", 0, 0}, std::string("other")).Succeeded() && created.value->RemoveModification(key, {"anam", 0, 0}).Succeeded(), "the fields behind it are still found");
+    const auto bytes = NativeObjectCodec(ObjectType::Ability).Serialize(*created.value);
+    const NativeObjectCodec codec(ObjectType::Ability);
+    const auto again = bytes.Succeeded() ? ParseOwned(codec, *bytes.value) : nullptr;
+    std::string order;
+    if (again) for (const auto& field : again->Objects()[0].modifications)
+        order += field.key.fieldId + std::to_string(field.key.level.value_or(0)) + "=" + std::get<std::string>(field.value) + " ";
+    Check(order == "atar1=air atar3=ground atar0=alive,dead aart0=other ansf0=suffix ", "a level of its own stands before the one for all levels");
+}
+
 void TestSingleFieldEdit() {
     constexpr std::array types{
         ObjectType::Unit,
@@ -2313,6 +2333,7 @@ void TestNewCustomFromModifiedOriginalKeepsActualWireTypes() {
 int main(int argc, char** argv) {
     TestSevenTypesRoundTrip();
     TestShortFieldId();
+    TestTargetsWithoutLevel();
     TestSingleFieldEdit();
     TestStringEditPreservesNeighbors();
     TestFailClosedInputs();

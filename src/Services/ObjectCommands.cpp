@@ -90,6 +90,14 @@ void SortByAddress(std::vector<ObjectFieldRow>& rows) {
             std::tie(b.key.fieldId, b.key.level, b.key.dataIndex, b.key.variation);
     });
 }
+// 老图里不写等级的那一条管着每一级：没有单独写过的各级显示它的值。
+void SpreadOverLevels(ObjectType type, std::span<const ObjectFieldRow> written, std::span<ObjectFieldRow> rows) {
+    for (const auto& all : written) if (CoversEveryLevel(type, all.key))
+        for (auto& row : rows) if (row.key.fieldId == all.key.fieldId && !row.overridden) {
+            row.value = all.value;
+            row.valueSource = all.valueSource;
+        }
+}
 ObjectFieldMatch MatchModification(const ObjectCommandContext& context, const Chain& chain,
     const ModificationKey& key) {
     auto match = context.schema->MatchNativeField(context.type, key, chain.field);
@@ -421,6 +429,7 @@ Result<std::vector<ObjectFieldRow>> ReadObjectFields(const ObjectCommandContext&
             return !row.overridden && row.definition && row.definition->repeat > 0 && RepeatIndex(row.key) > *count;
         });
     }
+    SpreadOverLevels(context.type, rows, rows);
     SortByAddress(rows);
     if (!chain.value->base->nativeOverridesSupported) for (auto& row : rows) {
         row.editable = false;
@@ -443,6 +452,7 @@ std::vector<ObjectFieldRow> UnsetObjectFields(const ObjectCommandContext& contex
         auto sourceKey = SourceKeyOf(*field.definition, RepeatIndex(field.key));
         unset.push_back({std::move(field.key), std::move(sourceKey), field.definition, field.value, field.value, false, editable, "unset", {}});
     }
+    SpreadOverLevels(context.type, fields, unset);
     SortByAddress(unset);
     return unset;
 }

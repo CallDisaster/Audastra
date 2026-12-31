@@ -746,7 +746,11 @@ Status NativeObjectDocument::AddModification(
     newStorage.endMarker = effectiveId;
     newStorage.sourceOffset = 0;
     newStorage.sourceLength = 0;
-    newStorage.publicModificationIndex = publicObject->modifications.size();
+    // 单独给某一级写的，要放在管着每一级的那一条前面，不然游戏不认。
+    const auto place = std::find_if(publicObject->modifications.begin(), publicObject->modifications.end(),
+        [&](const ObjectModification& current) { return current.key.fieldId == modification.fieldId && CoversEveryLevel(type_, current.key); });
+    const auto position = static_cast<std::size_t>(place - publicObject->modifications.begin());
+    newStorage.publicModificationIndex = position;
     newStorage.value = *normalized.value;
     newStorage.changed = true;
     newStorage.isNew = true;
@@ -757,8 +761,12 @@ Status NativeObjectDocument::AddModification(
     publicModification.value = *normalized.value;
     publicModification.sourceKey = modification.fieldId;
 
-    storedObject->modifications.push_back(std::move(newStorage));
-    publicObject->modifications.push_back(std::move(publicModification));
+    const auto storedPlace = std::find_if(storedObject->modifications.begin(), storedObject->modifications.end(),
+        [position](const ModificationStorage& current) { return current.publicModificationIndex == position; });
+    for (auto& current : storedObject->modifications)
+        if (current.publicModificationIndex >= position) ++current.publicModificationIndex;
+    storedObject->modifications.insert(storedPlace, std::move(newStorage));
+    publicObject->modifications.insert(place, std::move(publicModification));
     MarkEdited();
     return Status::Ok();
 }

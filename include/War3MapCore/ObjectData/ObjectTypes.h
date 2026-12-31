@@ -56,6 +56,10 @@ struct ModificationKey {
     return left.fieldId == right.fieldId && left.level.value_or(0) == right.level.value_or(0)
         && left.dataIndex.value_or(0) == right.dataIndex.value_or(0) && left.variation.value_or(0) == right.variation.value_or(0);
 }
+// 很老的地图里，技能的“目标允许”不写等级，游戏载入时把它补到每一级；同一级有两条的，游戏认前面那条。
+[[nodiscard]] inline bool CoversEveryLevel(ObjectType type, const ModificationKey& key) noexcept {
+    return type == ObjectType::Ability && key.fieldId == "atar" && key.level.value_or(0) == 0;
+}
 
 struct RawcodeValue {
     std::string value;

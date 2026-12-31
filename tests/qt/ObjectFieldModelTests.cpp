@@ -69,6 +69,7 @@ struct Fixture {
                 {"Hbz1", "Data", "AbilityData", "unreal", "暴风雪伤害", "stats", "1", "1", "-1", "AHbz", "1", "1", "1"},
                 {"Hwe2", "Data", "AbilityData", "int", "召唤数量", "stats", "1", "2", "-1", "AHbz", "1", "1", "1", "1", "24"},
                 {"acdn", "Cool", "AbilityData", "real", "冷却时间", "stats", "1", "0", "-1", "", "1", "1", "1"},
+                {"atar", "targs", "AbilityData", "targetList", "目标允许", "stats", "1", "0", "-1", "", "1", "1", "1"},
                 {"atp1", "Tip", "Profile", "string", "提示", "text", "1", "0", "0", "", "1", "1", "1"},
                 {"abpx", "Buttonpos", "Profile", "int", "按钮位置 - 普通 (X)", "art", "0", "0", "0", "", "1", "1", "1", "0", "3"},
                 {"abpy", "Buttonpos", "Profile", "int", "按钮位置 - 普通 (Y)", "art", "0", "0", "1", "", "1", "1", "1", "0", "2"}
@@ -80,8 +81,8 @@ struct Fixture {
             {"doodad.slk", Table({"ID", "numVar", "vertR01", "vertR02", "vertR03"}, {{"LTba", "2", "255", "200", "150"}})},
             {"unit.slk", Table({"ID", "HP", "spd", "isbldg", "abilList", "code"}, {
                 {"hfoo", "420", "270.125", "0", "A001,A002", "hfoo"}})},
-            {"ability.slk", Table({"ID", "code", "levels", "DataA1", "DataA2", "Cool1", "Cool2", "DataB1", "DataB2"}, {
-                {"AHbz", "AHbz", "2", "75.5", "100.25", "8", "6", "1", "2"}})},
+            {"ability.slk", Table({"ID", "code", "levels", "DataA1", "DataA2", "Cool1", "Cool2", "DataB1", "DataB2", "targs1", "targs2"}, {
+                {"AHbz", "AHbz", "2", "75.5", "100.25", "8", "6", "1", "2", "ground", "ground"}})},
             {"unit.txt", "[hfoo]\nName=\"步兵\"\nUbertip=\"原版说明\"\n"},
             {"ability.txt", "[AHbz]\nTip=\"第一等级,含逗号\",\"第二等级\"\n"},
             {"world.txt", "[ObjectEditorCategories]\nstats=属性\nmovement=移动\ntext=文本\nabilities=技能\n"}
@@ -154,6 +155,7 @@ private slots:
     void FieldValuesCopyAndPasteBetweenSameTypes();
     void PairedFieldsStayAdjacentRegardlessOfEditOrder();
     void LevelCountHidesAndCarriesLevels();
+    void TargetsWithoutALevelCoverEveryLevel();
     void DoodadColoursFollowTheVariations();
     void FieldsTheOriginalLeavesOutCanBeFilledIn();
     void AppearanceFileValuesAreShownEditedAndRestored();
@@ -1142,6 +1144,33 @@ void ObjectFieldModelTests::LevelCountHidesAndCarriesLevels() {
     undo.clear();
 }
 
+// 很老的地图里“目标允许”不写等级，游戏把它补到每一级：各级显示它的值，提高等级数时带过去的也是它。
+void ObjectFieldModelTests::TargetsWithoutALevelCoverEveryLevel() {
+    Fixture fixture;
+    QVERIFY(fixture.valid);
+    auto document = Parse(ObjectType::Ability, "[A000]\n_parent=\"AHbz\"\natar=\"alive,dead\"\n");
+    QVERIFY(document);
+    const ObjectKey object{ObjectType::Ability, "A000"};
+    ObjectFieldModel model;
+    QUndoStack undo;
+    model.SetUndoStack(&undo);
+    model.SetContext(&fixture.catalog, &fixture.schema);
+    model.SetDocument(document.get(), &object);
+    const auto original = Serialize(*document);
+    const auto shown = [&](std::uint32_t level) { return model.index(FindRow(model, "atar", level), 3).data(Qt::EditRole).toString(); };
+    QCOMPARE(shown(1), QStringLiteral("alive,dead"));
+    QCOMPARE(shown(2), QStringLiteral("alive,dead"));
+    QVERIFY(model.setData(model.index(FindRow(model, "atar", 1), 3), QStringLiteral("air"), Qt::EditRole));
+    QCOMPARE(shown(1), QStringLiteral("air"));
+    QCOMPARE(shown(2), QStringLiteral("alive,dead"));
+    QVERIFY(model.setData(model.index(FindRow(model, "alev"), 3), 3, Qt::EditRole));
+    QCOMPARE(shown(3), QStringLiteral("alive,dead"));
+    undo.undo();
+    undo.undo();
+    QCOMPARE(Serialize(*document), original);
+    undo.clear();
+}
+
 // 装饰物每种变化各有一套颜色。和原版编辑器一样只列实有的几种，原版表里多写的不列；调低后写过的仍留在地图里。
 void ObjectFieldModelTests::DoodadColoursFollowTheVariations() {
     Fixture fixture;
@@ -1226,7 +1255,7 @@ void ObjectFieldModelTests::FieldsTheOriginalLeavesOutCanBeFilledIn() {
     QVERIFY(model.setData(model.index(FindRow(model, "alev"), 3), 13, Qt::EditRole));
     QCOMPARE(text("acdn", 13), QStringLiteral("6"));
     QCOMPARE(text("acdn", 12), QStringLiteral("0"));
-    QCOMPARE(document->FindObject(object)->modifications.size(), std::size_t{5});
+    QCOMPARE(document->FindObject(object)->modifications.size(), std::size_t{6});
     undo.clear();
 }
 

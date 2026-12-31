@@ -327,6 +327,30 @@ void FieldsWithoutAValue() {
     Require(rest.size() == 1 && rest[0].key.fieldId == "ubpx", "a written field has a value");
     Require(UnsetObjectFields(context, "none", {}).empty(), "nothing for an object that does not exist");
 }
+// 很老的地图里“目标允许”不写等级，管着每一级：各级列出来的要是它的值；单独改了一级，别的几级不变。
+void TargetsWithoutALevelCoverEveryLevel() {
+    ObjectCommandsFixture fixture(false, false, false, true);
+    auto context = fixture.Context(ObjectType::Ability);
+    auto parsed = LniObjectCodec(ObjectType::Ability).Parse(Tests::ObjectBytes("[A001]\natar=\"alive,dead\"\n"));
+    Require(parsed.Succeeded(), "an old map");
+    const auto use = [&](const LniObjectDocument* document) { context.document = context.documents[static_cast<std::size_t>(ObjectType::Ability)] = document; };
+    use(dynamic_cast<const LniObjectDocument*>(parsed.document.get()));
+    const auto targets = [&] {
+        const auto rows = ReadObjectFields(context, "A001");
+        Require(rows.Succeeded(), "ability fields");
+        std::map<std::uint32_t, std::string> listed;
+        for (const auto& list : {*rows.value, UnsetObjectFields(context, "A001", *rows.value)})
+            for (const auto& row : list) if (row.key.fieldId == "atar") listed.emplace(row.key.level.value_or(0), ValueToDisplayString(*row.value) + (row.overridden ? "*" : ""));
+        std::string text;
+        for (const auto& [level, value] : listed) text += std::to_string(level) + "=" + value + " ";
+        return text;
+    };
+    Require(targets() == "0=alive,dead* 1=alive,dead 2=alive,dead 3=alive,dead ", "every level shows what the game reads");
+    const auto second = PlanObjectFieldChanges(context, "A001", std::array{ObjectFieldChange{"atar", 2, {}, RawcodeListValue{{"air"}}}});
+    Require(second.Succeeded(), second.diagnostics.empty() ? "one level of its own" : second.diagnostics.front().message.c_str());
+    use(&second.value->after);
+    Require(targets() == "0=alive,dead* 1=alive,dead 2=air* 3=alive,dead ", "the others stay");
+}
 void ValuesBeyondTheListedRange() {
     ObjectCommandsFixture fixture;
     const auto unit = fixture.Context(ObjectType::Unit), ability = fixture.Context(ObjectType::Ability);
@@ -565,7 +589,7 @@ void CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly() {
 }
 }
 int main() {
-    try { AllKindsReadCreateAndRoundtrip(); ListedNamesAreTheEditorsAndTheirOwn(); DoodadColoursPerVariation(); NewBuffsNeverShareIdsWithAbilities(); NewIdsAvoidTheKindThatSharesThem(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); FieldsWithoutAValue(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); ObjectsWithoutAnOriginalAreFound(); SeveralLinesUseTheEditorsLineBreaks(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
+    try { AllKindsReadCreateAndRoundtrip(); ListedNamesAreTheEditorsAndTheirOwn(); DoodadColoursPerVariation(); NewBuffsNeverShareIdsWithAbilities(); NewIdsAvoidTheKindThatSharesThem(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); FieldsWithoutAValue(); TargetsWithoutALevelCoverEveryLevel(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); ObjectsWithoutAnOriginalAreFound(); SeveralLinesUseTheEditorsLineBreaks(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
         std::cout << "ObjectCommands tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "ObjectCommands test failure: " << error.what() << '\n'; return 1; }
 }

@@ -56,7 +56,8 @@ struct ObjectCommandsFixture {
     // poseFields：可破坏物 b001 写固定朝向 90° 和只有 0.9 一档的缩放（和原版的门一样）；
     // 装饰物 D001 朝向不限，大小可以在 0.8 到 1.2 之间随机（和原版的石头一样）。
     // nameFields：单位 u001 是战役单位，有两个专名和编辑器后缀，编辑器里显示“甲名 (测试)”。
-    explicit ObjectCommandsFixture(bool modelFields = false, bool poseFields = false, bool nameFields = false) {
+    // targetFields：技能 A001 有三级，“目标允许”原版前两级写着 ground。
+    explicit ObjectCommandsFixture(bool modelFields = false, bool poseFields = false, bool nameFields = false, bool targetFields = false) {
         using namespace ObjectData;
         std::map<std::string, std::string> files;
         CatalogLoadOptions catalogOptions; catalogOptions.stringFiles.clear();
@@ -71,6 +72,8 @@ struct ObjectCommandsFixture {
             std::vector<ObjectRow> data{{{"ID", kind.base}, {nameField, "原始对象"}, {"HP", "100"},
                 {"scale", "1"}, {"race", "human"}, {"special", "0"}, {"abilList", "A001"},
                 {"code", kind.base}, {"DataA1", "10"}, {"DataA2", "20"}, {"DataB1", "1"}, {"DataB2", "2"}}};
+            if (targetFields && kind.type == ObjectType::Ability)
+                for (const auto& [field, value] : {std::array{"levels", "3"}, std::array{"targs1", "ground"}, std::array{"targs2", "ground"}}) data.front()[field] = value;
             std::vector<ObjectRow> metadata{{{"ID", kind.nameField}, {"field", nameField}, {"slk", "Profile"},
                 {"index", "0"}, {"type", "string"}, {"displayName", "名称"}}};
             if (kind.type == ObjectType::Upgrade) metadata.front()["repeat"] = "1";
@@ -91,6 +94,10 @@ struct ObjectCommandsFixture {
                     metadata.push_back({{"ID", "upro"}, {"field", "Propernames"}, {"slk", "Profile"}, {"type", "stringList"}});
                     metadata.push_back({{"ID", "unsf"}, {"field", "EditorSuffix"}, {"slk", "Profile"}, {"type", "string"}});
                 }
+            }
+            if (kind.type == ObjectType::Ability && targetFields) {
+                metadata.push_back({{"ID", "alev"}, {"field", "levels"}, {"slk", "AbilityData"}, {"type", "int"}});
+                metadata.push_back({{"ID", "atar"}, {"field", "targs"}, {"slk", "AbilityData"}, {"type", "targetList"}, {"repeat", "4"}});
             }
             if (kind.type == ObjectType::Ability) {
                 metadata.push_back({{"ID", "adat"}, {"field", "Data"},
