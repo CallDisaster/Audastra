@@ -1,5 +1,6 @@
 #pragma once
 
+#include "War3MapCore/IO/SharedFile.h"
 #include "War3MapCore/ScriptLimits.h"
 #include "War3MapCore/Types.h"
 
@@ -12,9 +13,11 @@
 #include <span>
 #include <stop_token>
 #include <string_view>
+#include <unordered_map>
 
 namespace War3Map {
 
+namespace Mpq { class MpqArchive; }
 class ProjectSaveControl;
 struct ArchiveExactReadLease;
 
@@ -85,6 +88,17 @@ struct InPlaceSaveOptions {
     // 每个规范源路径保留的最近备份数；只清理归属记录、文件身份与内容均可核验的本服务备份。
     // 旧命名备份和用户改动过的文件不自动删除。0 表示不清理。
     std::size_t keepBackups = 10;
+    // 来源文件已经不是打开时的内容（别的程序存过）也照样换掉：没改过的部分用内存里打开时的，它现在的内容先完整备份。
+    // 只对从内存答的会话有效；作者看过说明、同意了才设。
+    bool replaceChanged = false;
+};
+
+// 来源路径上现在是什么。
+enum class SourceFileState {
+    Opened,  // 内容和打开时一样
+    Changed, // 内容变了
+    Missing, // 没有这个文件了
+    Busy     // 正被别的程序写着或独占着，这会儿说不准
 };
 
 struct InPlaceSaveResult {
@@ -138,6 +152,10 @@ public:
     [[nodiscard]] static Result<MapArchiveSession> Open(const std::filesystem::path& path,
         const ProjectSaveControl* control = nullptr, const OpenObserver& observer = {},
         bool keepSourceCaptureLease = false);
+    // 编辑器里打开着的图用这个：整份读进内存再解析，读的时候不拦别的程序读、写、换掉它，读完就不再碰来源文件。
+    // 以后按名字取成员都从内存答，始终是打开（或保存后）时的那一份；来源以后变了、没了也照样存得出来。
+    // 有文件认不出名字的图，把整份归档留在内存里。复制出来的会话、保存后的新会话和冻结出来的只读来源都沿用。
+    [[nodiscard]] static Result<MapArchiveSession> OpenForEditing(const std::filesystem::path& path, const OpenObserver& observer = {});
     // 只解压脚本审计所需的固定基础/触发器/物编成员；不读取不透明导入，不能保存。
     [[nodiscard]] static Result<MapArchiveSession> OpenScriptAudit(const std::filesystem::path& path);
     // 小地图只读诊断：仅预读固定地形/对象成员，资源按明确名字有界捕获。
@@ -152,10 +170,24 @@ public:
     // 仅计上述新建只读来源的身份/租约驻留上界；普通宿主基线在外层拥有，不在这里重复计费。
     [[nodiscard]] std::size_t TerrainReadSourceBudgetBytes() const noexcept;
     [[nodiscard]] bool HasSameSourceIdentity(const MapArchiveSession& other) const noexcept;
+    // 当场核对来源文件还是打开时的那一份（整份散列）。写回地图、命令行和独立服务用它。
     [[nodiscard]] Status VerifySourceUnchanged(const ProjectSaveControl* control = nullptr) const;
+    // 由 OpenForEditing 打开的会话，和从它复制、保存、冻结出来的。
+    [[nodiscard]] bool AnswersFromSnapshot() const noexcept { return fromSnapshot_; }
+    // 从本会话取来的内容还能不能用：从内存答的会话总是能用，别的会话等同 VerifySourceUnchanged。
+    // 来源文件现在是什么样，要问 VerifySourceUnchanged。
+    [[nodiscard]] Status VerifyCaptureSource(const ProjectSaveControl* control = nullptr) const {
+        return fromSnapshot_ ? Status::Ok() : VerifySourceUnchanged(control);
+    }
+    // 取成员期间内容不会变：从内存答，或者持有来源租约。
+    [[nodiscard]] bool CapturesAreFixed() const noexcept { return fromSnapshot_ || exactReadLease_; }
+    // 来源文件看上去没动过：路径还指着同一个文件，大小和时间也没变。不读内容，很快；写回之前仍会整份核对。
+    [[nodiscard]] bool SourceLooksUntouched() const;
+    // 读一遍来源现在的内容再答。不拦别的程序读写删；大图要读几百 MB，放在后台线程。
+    [[nodiscard]] SourceFileState LookAtSource(const ProjectSaveControl* control = nullptr) const;
     // 单次保存可显式固定来源内容：完整散列后持续持有禁止直接写入的源句柄。
     // 允许原子替换；每次捕获仍核实际路径/文件ID，旧快照不承接替换后的新文件。
-    // 副本共享租约；显式释放当前副本或最后一份销毁后关闭，交互基线不应持有租约。
+    // 副本共享租约；显式释放当前副本或最后一份销毁后关闭，交互基线不应持有租约。从内存答的会话不需要，直接成功。
     // 仅精确捕获复用此不可变来源证明，成员仍真读真比，写出/回读完整散列照旧。
     [[nodiscard]] Status PinSourceForExactCaptures(const ProjectSaveControl* control = nullptr);
     [[nodiscard]] bool HasSourceCaptureLease() const noexcept { return bool(exactReadLease_); }
@@ -172,7 +204,7 @@ public:
     // 按明确名字读一个成员并记住结果（含“没有这个成员”）：同名再读直接取，不再核对整张地图。与 ReadMember 的命名
     // 快照一样，内容属于本会话的来源 SHA；来源之后变化由来源监视和保存前核对发现。失败不记。副本共用，可多线程调用。
     // 打开（或保存后）时核对过的归档目录里没有这个名字（含未列进文件清单的成员）。只说明那一版文件，不重新核对来源：
-    // 适合导入前查重名这类问题，之后来源若被外部改动，由保存前的核对发现。只读审计会话一律返回 false。
+    // 适合导入前查重名这类问题，之后来源若被外部改动，由保存前的核对发现。按路径打开的只读审计会话一律返回 false。
     [[nodiscard]] bool OpenedDirectoryLacks(std::string_view name) const;
     // 还加得下几个新文件：有文件认不出名字的图，文件表不能变大，只有空着的格子能用；别的图不限。
     [[nodiscard]] std::size_t RoomForNewMembers() const noexcept { return roomForNewMembers_; }
@@ -229,13 +261,14 @@ public:
 private:
     [[nodiscard]] bool AuditMemberAllowed(std::string_view name) const;
     [[nodiscard]] static Result<MapArchiveSession> OpenImpl(const std::filesystem::path&, const ProjectSaveControl*, bool scriptAuditOnly,
-        bool minimapAuditOnly = false, const OpenObserver& observer = {}, bool keepSourceCaptureLease = false);
+        bool minimapAuditOnly = false, const OpenObserver& observer = {}, bool keepSourceCaptureLease = false, bool forEditing = false);
     [[nodiscard]] Result<ArchiveSaveResult> WriteCandidate(
         const std::filesystem::path& target,
         std::span<const MemberReplacement> replacements,
         std::span<const std::string> removals, bool hashSource, bool preflight = false) const;
-    // 只核对源路径仍指向快照对应的文件（不散列）。
-    [[nodiscard]] Status VerifySourceIdentity() const;
+    // 只核对路径仍指向这个文件（不散列）。
+    [[nodiscard]] static Status VerifyFileIdentity(const std::filesystem::path& path, std::uint32_t volume, std::uint64_t id);
+    [[nodiscard]] Status VerifySourceIdentity() const { return VerifyFileIdentity(sourcePath_, volumeSerial_, fileId_); }
     // 与 WriteCandidate 相同顺序的成员清单：删除后按原顺序，替换就地，新增追加。
     [[nodiscard]] std::vector<MapArchiveMember> MembersAfter(
         std::span<const MemberReplacement> replacements, std::span<const std::string> removals) const;
@@ -244,15 +277,18 @@ private:
     std::string sourceSha256_;
     std::shared_ptr<const ArchiveExactReadLease> exactReadLease_;
     std::shared_ptr<const MapArchiveSession> namedSnapshotOwner_;
-    // trustUnwritten：上次整份核对以后文件没有被写过就算数，不再重读。只给 ReadExactMember 用；公开的精确捕获每次都核对。
+    // trustUnwritten：上次整份核对以后文件没有被写过就算数，不再重读。只给 ReadExactMember 和从内存答的会话用；
+    // 别的会话公开的精确捕获每次都核对。
     [[nodiscard]] Result<std::vector<ArchiveExactMember>> CaptureMembers(std::span<const std::string> names,
         const ArchiveExactMemberLimits& limits, bool trustUnwritten) const;
+    // canonicalNames 与 names 一一对应，已检查过。前一个从来源文件读，后一个从已打开、核对过的归档读。
+    [[nodiscard]] Result<std::vector<ArchiveExactMember>> CaptureFromFile(std::span<const std::string> names,
+        std::span<const std::string> canonicalNames, const ArchiveExactMemberLimits& limits, bool trustUnwritten) const;
+    [[nodiscard]] Result<std::vector<ArchiveExactMember>> CaptureFromArchive(const Mpq::MpqArchive& archive,
+        std::span<const std::string> names, std::span<const std::string> canonicalNames, const ArchiveExactMemberLimits& limits) const;
     // 来源文件的大小和时间；上一次完整散列以后都没变过，说明没有人写过它。
-    struct SourceStamp {
-        std::int64_t size = 0, written = 0, changed = 0;
-        bool operator==(const SourceStamp&) const = default;
-    };
-    [[nodiscard]] static std::optional<SourceStamp> StampOf(void* file) noexcept;
+    using SourceStamp = IO::FileStamp;
+    [[nodiscard]] static std::optional<SourceStamp> SettledStamp(void* file) noexcept; // 刚写过的不算数
     struct RememberedMembers {
         std::mutex mutex;
         std::optional<SourceStamp> verified; // 这时的来源与 sourceSha256_ 完整核对过
@@ -263,14 +299,23 @@ private:
     std::shared_ptr<const std::vector<std::uint64_t>> nameHashes_; // 归档目录里全部有效条目的名字哈希，已排序；只读审计会话为空
     std::uint32_t volumeSerial_ = 0;
     std::uint64_t fileId_ = 0;
+    std::optional<SourceStamp> openedTimes_; // 打开（或保存后）时来源文件的大小和时间
+    std::shared_ptr<const Mpq::MpqArchive> openedArchive_; // 打开时的整份归档；只有从内存答、又有文件认不出名字的图才留
     std::vector<std::byte> prefix_;
     std::vector<std::byte> listfile_;
     // 会话建好后成员不再改变，复制会话（每次保存、恢复都要一份）共用同一份只读正文，不再逐成员复制上百 MiB。
+    struct Snapshot {
+        std::vector<MapArchiveMember> members;
+        std::unordered_map<std::string, std::size_t> byName; // 规范名 → members 的下标
+    };
+    void SetMembers(std::vector<MapArchiveMember> members);
     [[nodiscard]] const std::vector<MapArchiveMember>& NamedMembers() const noexcept {
         static const std::vector<MapArchiveMember> none;
-        return members_ ? *members_ : none;
+        return snapshot_ ? snapshot_->members : none;
     }
-    std::shared_ptr<const std::vector<MapArchiveMember>> members_;
+    [[nodiscard]] const MapArchiveMember* FindNamed(const std::string& canonicalName) const;
+    std::shared_ptr<const Snapshot> snapshot_;
+    bool fromSnapshot_ = false;
     std::vector<std::string> metadataMembers_;
     bool opaqueMembers_ = false;
     bool strongSignature_ = false;

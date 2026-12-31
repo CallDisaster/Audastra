@@ -183,9 +183,10 @@ Result<MapBackupInspection> InspectMapBackupDirectory(const std::filesystem::pat
 Result<InPlaceSaveResult> MapArchiveSession::SaveInPlace(std::span<const MemberReplacement> replacements,
     std::span<const std::string> removals, const InPlaceSaveOptions& options) const {
     if (scriptAuditOnly_) return Result<InPlaceSaveResult>::Failure("MapArchiveSession", "SCRIPT_AUDIT_READ_ONLY", "只读脚本审计快照不能写回地图。");
-    const auto directory = sourcePath_.parent_path();
-    const std::wstring stem = sourcePath_.stem().wstring();
-    const std::wstring extension = sourcePath_.extension().wstring();
+    const auto& target = sourcePath_;
+    const auto directory = target.parent_path();
+    const std::wstring stem = target.stem().wstring();
+    const std::wstring extension = target.extension().wstring();
     auto backupDirectory = options.backupDirectory.empty() ? directory / L"War3MapEditor Backups" : options.backupDirectory;
     std::error_code error;
     backupDirectory = std::filesystem::absolute(backupDirectory, error).lexically_normal();
@@ -219,15 +220,29 @@ Result<InPlaceSaveResult> MapArchiveSession::SaveInPlace(std::span<const MemberR
             + FailureDetails("backup-index-identity", ERROR_INVALID_DATA, indexDirectory));
     }
 
-    FileHandle lease(CreateFileW(WindowsApiPath(sourcePath_).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+    FileHandle lease(CreateFileW(WindowsApiPath(target).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
     if (!lease.Valid()) return Fail<InPlaceSaveResult>("SOURCE_LEASE_FAILED", "无法取得地图文件读取租约，地图未保存。"
-        + FailureDetails("source-read-lease", GetLastError(), sourcePath_));
+        + FailureDetails("source-read-lease", GetLastError(), target));
+    // 要换掉的文件，平时须还是打开时的那一份。从内存答的会话里，内容没变、只是换了一个文件的（比如从备份拷回来）也算；
+    // 作者同意连变了的一起换掉时，它现在是什么内容就备份什么内容。
+    std::uint32_t replacedVolume = volumeSerial_;
+    std::uint64_t replacedId = fileId_;
+    std::string replacedSha = sourceSha256_;
     const auto unchanged = VerifySourceUnchanged();
-    if (!unchanged.Succeeded()) return Forward<InPlaceSaveResult>(unchanged.diagnostics);
+    if (!unchanged.Succeeded()) {
+        BY_HANDLE_FILE_INFORMATION replaced{};
+        if (!fromSnapshot_ || !RegularFile(lease.Get(), replaced)) return Forward<InPlaceSaveResult>(unchanged.diagnostics);
+        const auto sha = Sha256Handle(lease.Get());
+        if (!sha.Succeeded() || !sha.value) return Forward<InPlaceSaveResult>(sha.diagnostics);
+        if (*sha.value != sourceSha256_ && !options.replaceChanged) return Forward<InPlaceSaveResult>(unchanged.diagnostics);
+        replacedVolume = replaced.dwVolumeSerialNumber;
+        replacedId = FileId(replaced);
+        replacedSha = *sha.value;
+    }
     // 源路径已由 Open 解析为句柄的最终路径；卷 + 规范路径在多次替换后保持稳定。
     // 不把路径转成小写：启用目录大小写敏感时，同大小写折叠名仍可能是两张不同源图。
-    const auto key = Sha256Text(std::to_string(volumeSerial_) + ":" + Utf8(sourcePath_));
+    const auto key = Sha256Text(std::to_string(replacedVolume) + ":" + Utf8(target));
     if (!key.Succeeded() || !key.value) return Forward<InPlaceSaveResult>(key.diagnostics);
     const auto suffix = UniqueSuffix();
     const auto temporary = directory / (L"." + stem + L".saving-" + suffix + extension);
@@ -275,7 +290,7 @@ Result<InPlaceSaveResult> MapArchiveSession::SaveInPlace(std::span<const MemberR
     } catch (const std::system_error&) {} // 起不了线程时写完新图再备份
     auto written = [&] {
         struct Join { std::thread& worker; ~Join() { if (worker.joinable()) worker.join(); } } join{backupWorker};
-        return WriteCandidate(temporary, replacements, removals, false);
+        return WriteCandidate(temporary, replacements, removals, !unchanged.Succeeded());
     }();
     if (!written.Succeeded() || !written.value) {
         discardBackup();
@@ -301,14 +316,14 @@ Result<InPlaceSaveResult> MapArchiveSession::SaveInPlace(std::span<const MemberR
         return Fail<InPlaceSaveResult>("BACKUP_WRITE_FAILED", "无法核对原图备份身份，地图未保存。" + FailureDetails("backup-file-identity", code, backup));
     }
     const auto& copiedHash = *backupHash;
-    if (!copiedHash.Succeeded() || !copiedHash.value || *copiedHash.value != sourceSha256_) {
+    if (!copiedHash.Succeeded() || !copiedHash.value || *copiedHash.value != replacedSha) {
         discardBackup();
         discardTemporary();
         return Fail<InPlaceSaveResult>("BACKUP_VERIFY_FAILED", "原图备份未通过内容核验，地图未保存。");
     }
     const nlohmann::json record{{"schema", kBackupSchema}, {"sourceKey", *key.value},
-        {"backup", Utf8(backup.filename())}, {"sourceName", Utf8(sourcePath_.filename())},
-        {"sha256", sourceSha256_}, {"size", FileSize(backupInfo)},
+        {"backup", Utf8(backup.filename())}, {"sourceName", Utf8(target.filename())},
+        {"sha256", replacedSha}, {"size", FileSize(backupInfo)},
         {"volume", backupInfo.dwVolumeSerialNumber}, {"fileId", FileId(backupInfo)}, {"createdUtc", UtcTicks()}};
     if (const auto failure = WriteRecord(metadata.Get(), record)) {
         discardBackup();
@@ -337,7 +352,7 @@ Result<InPlaceSaveResult> MapArchiveSession::SaveInPlace(std::span<const MemberR
     const bool recoveryOwned = recoveryKnown
         && (recoveryInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
         && !(recoveryInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
-        && recoveryInfo.dwVolumeSerialNumber == volumeSerial_;
+        && recoveryInfo.dwVolumeSerialNumber == replacedVolume;
     if (recoveryKnown && !recoveryOwned) recoveryError = ERROR_INVALID_DATA;
     std::vector<Diagnostic> cleanupDiagnostics;
     bool recoveryDispositionAccepted = false;
@@ -370,7 +385,7 @@ Result<InPlaceSaveResult> MapArchiveSession::SaveInPlace(std::span<const MemberR
         result.diagnostics.insert(result.diagnostics.end(), cleanupDiagnostics.begin(), cleanupDiagnostics.end());
         return result;
     };
-    const auto identity = VerifySourceIdentity();
+    const auto identity = VerifyFileIdentity(target, replacedVolume, replacedId);
     lease.Close();
     if (!identity.Succeeded() || !recoveryOwned) {
         discardBackup();
@@ -380,32 +395,32 @@ Result<InPlaceSaveResult> MapArchiveSession::SaveInPlace(std::span<const MemberR
         return withCleanupDiagnostics(Fail<InPlaceSaveResult>("REPLACE_FAILED", "无法锁定源卷恢复位置，地图未保存。"
             + FailureDetails("recovery-directory-identity", recoveryError, recoveryDirectory)));
     }
-    if (!ReplaceFileW(WindowsApiPath(sourcePath_).c_str(), WindowsApiPath(temporary).c_str(), WindowsApiPath(recovery).c_str(),
+    if (!ReplaceFileW(WindowsApiPath(target).c_str(), WindowsApiPath(temporary).c_str(), WindowsApiPath(recovery).c_str(),
             REPLACEFILE_WRITE_THROUGH | REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS, nullptr, nullptr)) {
         const DWORD code = GetLastError();
         if (code == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) {
-            const bool restored = MoveFileExW(WindowsApiPath(recovery).c_str(), WindowsApiPath(sourcePath_).c_str(), MOVEFILE_WRITE_THROUGH) != 0;
+            const bool restored = MoveFileExW(WindowsApiPath(recovery).c_str(), WindowsApiPath(target).c_str(), MOVEFILE_WRITE_THROUGH) != 0;
             const DWORD restoreError = restored ? ERROR_SUCCESS : GetLastError();
             discardTemporary();
             discardRecoveryDirectory();
             if (restored) discardBackup();
             return withCleanupDiagnostics(Fail<InPlaceSaveResult>("REPLACE_FAILED", restored
-                ? "替换地图文件失败，原图已恢复，地图未保存。" + FailureDetails("source-replace", code, sourcePath_)
+                ? "替换地图文件失败，原图已恢复，地图未保存。" + FailureDetails("source-replace", code, target)
                 : "替换地图文件失败，原图保留在恢复位置：" + Utf8(recovery) + "；已验证备份：" + Utf8(backup)
-                    + FailureDetails("source-replace", code, sourcePath_) + FailureDetails("source-restore", restoreError, recovery)));
+                    + FailureDetails("source-replace", code, target) + FailureDetails("source-restore", restoreError, recovery)));
         }
         discardBackup();
         discardTemporary();
         discardRecoveryDirectory();
         return withCleanupDiagnostics(Fail<InPlaceSaveResult>("REPLACE_FAILED", code == ERROR_SHARING_VIOLATION || code == ERROR_ACCESS_DENIED
                 || code == ERROR_UNABLE_TO_REMOVE_REPLACED
-            ? "地图文件正被其他程序占用（例如 World Editor），地图未保存。" + FailureDetails("source-replace", code, sourcePath_)
-            : "替换地图文件失败，原图保持不变。" + FailureDetails("source-replace", code, sourcePath_)));
+            ? "地图文件正被其他程序占用（例如 World Editor），地图未保存。" + FailureDetails("source-replace", code, target)
+            : "替换地图文件失败，原图保持不变。" + FailureDetails("source-replace", code, target)));
     }
 
     InPlaceSaveResult result;
     result.written = std::move(*written.value);
-    result.written.path = sourcePath_;
+    result.written.path = target;
     result.backup = backup;
     backupFile.Close();
     metadata.Close();
@@ -417,7 +432,7 @@ Result<InPlaceSaveResult> MapArchiveSession::SaveInPlace(std::span<const MemberR
     const bool originalKnown = recoveryFile.Valid() && RegularFile(recoveryFile.Get(), originalInfo);
     if (recoveryFile.Valid() && !originalKnown) cleanupError = GetLastError();
     const bool originalOwned = originalKnown
-        && originalInfo.dwVolumeSerialNumber == volumeSerial_ && FileId(originalInfo) == fileId_
+        && originalInfo.dwVolumeSerialNumber == replacedVolume && FileId(originalInfo) == replacedId
         && FileSize(originalInfo) == FileSize(backupInfo);
     if (originalKnown && !originalOwned) cleanupError = ERROR_INVALID_DATA;
     if (originalOwned) {
@@ -435,8 +450,8 @@ Result<InPlaceSaveResult> MapArchiveSession::SaveInPlace(std::span<const MemberR
     }
     if (!originalOwned || !recoveryDispositionAccepted) Warn(diagnostics, "RECOVERY_CLEANUP_FAILED", "地图已保存，源卷恢复副本未能清理。"
         + FailureDetails(!recoveryFile.Valid() ? "recovery-file-open" : !originalOwned ? "recovery-file-identity" : "recovery-file-posix-disposition", cleanupError, recovery)
-        + "；expectedVolume=" + std::to_string(volumeSerial_) + ", actualVolume=" + std::to_string(originalInfo.dwVolumeSerialNumber)
-        + ", expectedFileId=" + std::to_string(fileId_) + ", actualFileId=" + std::to_string(FileId(originalInfo))
+        + "；expectedVolume=" + std::to_string(replacedVolume) + ", actualVolume=" + std::to_string(originalInfo.dwVolumeSerialNumber)
+        + ", expectedFileId=" + std::to_string(replacedId) + ", actualFileId=" + std::to_string(FileId(originalInfo))
         + ", expectedSize=" + std::to_string(FileSize(backupInfo)) + ", actualSize=" + std::to_string(FileSize(originalInfo)));
     recoveryFile.Close();
     discardRecoveryDirectory();

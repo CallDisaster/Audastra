@@ -5,14 +5,20 @@
 #include "War3MapCore/Text/TextFile.h"
 #include "War3MapCore/Text/TextUtil.h"
 
+#include <Windows.h>
+
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -126,6 +132,57 @@ void TestSharedFile() { // 开着的时候，别人照样能删、能换；这�
     Require(!none.IsOpen() && !none.Size() && read(none, 0, 1).empty() && !folder.IsOpen(), "nothing to read");
 }
 
+// 整份读进内存：不拦着别人写。读的当中有人在写就等它写完，读到的要么全是一个时候的，要么说读不成。
+void TestWholeFile() {
+    using namespace War3Map::IO;
+    ScratchDirectory scratch;
+    const auto path = scratch.Path() / "map";
+    constexpr std::size_t kSize = 48u << 20, kPiece = 1u << 20;
+    std::vector<std::byte> content(kSize, std::byte{1});
+    Require(WriteFileBytes(path, content).Succeeded(), "write a large file");
+    const auto open = [&](DWORD access) {
+        const HANDLE handle = CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        Require(handle != INVALID_HANDLE_VALUE, "open the large file");
+        return std::unique_ptr<void, decltype(&CloseHandle)>(handle, &CloseHandle);
+    };
+    const auto reader = open(GENERIC_READ);
+    const auto quiet = ReadWholeFile(reader.get(), kSize);
+    Require(quiet.Succeeded() && *quiet.value->bytes == content && quiet.value->stamp == StampOf(reader.get()), "nobody writes");
+    const auto large = ReadWholeFile(reader.get(), kSize - 1);
+    Require(!large.Succeeded() && large.diagnostics.front().code == "FILE_TOO_LARGE", "the limit is kept");
+
+    std::atomic<bool> started = false, stop = false;
+    std::byte last{};
+    const auto keepWriting = [&](std::chrono::milliseconds time) { // 一直从头到尾写同一个数，写完一遍换下一个
+        const auto writer = open(GENERIC_WRITE);
+        const auto until = std::chrono::steady_clock::now() + time;
+        std::vector<std::byte> piece(kPiece);
+        for (int round = 2; std::chrono::steady_clock::now() < until && !stop; ++round) {
+            last = static_cast<std::byte>(round % 200 + 2);
+            std::memset(piece.data(), std::to_integer<int>(last), piece.size());
+            SetFilePointer(writer.get(), 0, nullptr, FILE_BEGIN);
+            for (std::size_t at = 0; at < kSize; at += kPiece) {
+                DWORD written = 0;
+                (void)WriteFile(writer.get(), piece.data(), kPiece, &written, nullptr);
+                started = true;
+            }
+        }
+    };
+    {
+        std::jthread writer([&] { keepWriting(std::chrono::seconds(30)); });
+        while (!started) std::this_thread::yield();
+        const auto refused = ReadWholeFile(reader.get(), kSize, std::chrono::milliseconds(300));
+        stop = true;
+        Require(!refused.Succeeded() && refused.diagnostics.front().code == "FILE_BEING_WRITTEN", "it does not hand out a mixture");
+    }
+    started = stop = false;
+    std::jthread writer([&] { keepWriting(std::chrono::milliseconds(500)); });
+    while (!started) std::this_thread::yield();
+    const auto waited = ReadWholeFile(reader.get(), kSize, std::chrono::seconds(20));
+    writer.join();
+    Require(waited.Succeeded() && *waited.value->bytes == std::vector<std::byte>(kSize, last), "it waits until the writer is done");
+}
+
 void TestTextFile() { // 作者电脑上的文本：几种常见的存法读出来都一样，不是文字的说清楚
     using War3Map::Text::DecodeTextFile;
     const auto read = [](std::string_view bytes, std::string_view text, std::string_view encoding, const char* reason) {
@@ -174,6 +231,7 @@ void TestHashingLetsOthersReplace() { // 算一张大地图的时候，别的编
 int main() {
     try {
         TestText();
+        TestWholeFile();
         TestTextFile();
         TestFileBytes();
         TestPathsInMessages();

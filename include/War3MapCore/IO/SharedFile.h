@@ -1,11 +1,15 @@
 #pragma once
 
+#include "War3MapCore/Types.h"
+
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace War3Map::IO {
 
@@ -23,5 +27,21 @@ private:
     struct Close { void operator()(void* handle) const noexcept; };
     std::unique_ptr<void, Close> handle_;
 };
+
+// 文件的大小和两个时间：不一样就是有人动过；一样也可能刚被写过，时间只精确到十几毫秒。
+struct FileStamp {
+    std::int64_t size = 0, written = 0, changed = 0;
+    bool operator==(const FileStamp&) const = default;
+};
+[[nodiscard]] std::optional<FileStamp> StampOf(void* handle) noexcept;
+
+struct WholeFile {
+    std::shared_ptr<const std::vector<std::byte>> bytes;
+    FileStamp stamp; // 读的时候文件的大小和时间
+};
+// 从带读权限的句柄把文件整份读进内存。不拦着别人写：读的当中有人写过，这一次就不算，稍等再读，一共等 patience。
+// 一直有人在写就失败，代码 FILE_BEING_WRITTEN；超过 maximumBytes 失败，代码 FILE_TOO_LARGE。
+[[nodiscard]] Result<WholeFile> ReadWholeFile(void* handle, std::uint64_t maximumBytes,
+    std::chrono::milliseconds patience = std::chrono::seconds(3));
 
 } // namespace War3Map::IO

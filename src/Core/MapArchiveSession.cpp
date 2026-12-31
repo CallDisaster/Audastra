@@ -37,6 +37,8 @@ namespace {
 constexpr std::uint64_t kMaxDecodedBytes = 512ull * 1024ull * 1024ull;
 // 单个 .forge 来源成员可包含 340 MiB 的已归档地图；总解码预算仍为 512 MiB。
 constexpr std::uint64_t kMaxMemberBytes = 512ull * 1024ull * 1024ull;
+constexpr std::uint64_t kMaxSourceFileBytes = 1024ull * 1024ull * 1024ull; // 整份读进内存的上限；内容另有上面的解码预算
+constexpr DWORD kShareEveryone = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
 template <typename T>
 Result<T> ForwardFailure(std::vector<Diagnostic> diagnostics) {
@@ -184,7 +186,7 @@ bool MinimapAuditMember(std::string_view name) {
         [&key](const auto& profile) { return Canonical(profile.path) == key; })) return true;
     return MinimapSnapshotMember(key) || key.ends_with(".BLP") || key.ends_with(".TGA")
         || key.ends_with(".MDX") || key.ends_with(".MDL") || key.ends_with(".SLK")
-        || key == "WAR3MAP.WPM" || key == "WAR3MAP.SHD" || key == "WAR3MAP.MMP"
+        || key == "WAR3MAP.WPM" || key == "WAR3MAP.SHD" || key == "WAR3MAP.MMP" || key == "UI\\WORLDEDITDATA.TXT"
         || key == "AUDASTRA\\MINIMAP-MARKERS.BIN";
 }
 
@@ -221,9 +223,10 @@ struct ArchiveExactReadLease {
     std::uint64_t id;
     // 最后声明以优先析构：请求线程结束并回收IRP之后，OVERLAPPED和句柄才可销毁。
     std::jthread issuer;
+    // shareWrite：连写都不拦（只凭缓存资格失效知道有人写过）。
     ArchiveExactReadLease(const std::filesystem::path& source, const std::string& sha,
-        std::uint32_t serial, std::uint64_t fileId)
-        : file(OpenLeaseFile(source, openError)),
+        std::uint32_t serial, std::uint64_t fileId, bool shareWrite = false)
+        : file(OpenLeaseFile(source, openError, shareWrite)),
           event(CreateEventW(nullptr, TRUE, FALSE, nullptr)),
           stopEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr)),
           path(source), sha256(sha), volume(serial), id(fileId) {
@@ -257,8 +260,9 @@ struct ArchiveExactReadLease {
             issuer.join();
         }
     }
-    static HANDLE OpenLeaseFile(const std::filesystem::path& source, DWORD& error) {
-        const HANDLE handle = CreateFileW(source.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+    static HANDLE OpenLeaseFile(const std::filesystem::path& source, DWORD& error, bool shareWrite) {
+        const HANDLE handle = CreateFileW(source.c_str(), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_DELETE | (shareWrite ? FILE_SHARE_WRITE : 0), nullptr,
             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
         if (handle == INVALID_HANDLE_VALUE) error = GetLastError();
         return handle;
@@ -292,19 +296,55 @@ bool ListsName(const std::vector<std::uint64_t>& hashes, std::string_view canoni
 
 // 只认会记录变更时间的文件系统（NTFS、ReFS）；其他的返回空，照旧整份核对。
 // 时间只精确到十几毫秒：刚写过的文件马上又被写，时间可能看不出变化，所以写完不到两秒的也返回空。
-std::optional<MapArchiveSession::SourceStamp> MapArchiveSession::StampOf(void* file) noexcept {
-    FILE_BASIC_INFO times{};
-    FILE_STANDARD_INFO size{};
-    if (!GetFileInformationByHandleEx(file, FileBasicInfo, &times, sizeof(times))
-        || !GetFileInformationByHandleEx(file, FileStandardInfo, &size, sizeof(size)) || times.ChangeTime.QuadPart == 0) return std::nullopt;
+std::optional<MapArchiveSession::SourceStamp> MapArchiveSession::SettledStamp(void* file) noexcept {
+    const auto stamp = IO::StampOf(file);
+    if (!stamp || stamp->changed == 0) return std::nullopt;
     FILETIME clock{};
     GetSystemTimeAsFileTime(&clock);
     const auto now = static_cast<std::int64_t>((std::uint64_t{clock.dwHighDateTime} << 32) | clock.dwLowDateTime);
-    if (now - (std::max)(times.LastWriteTime.QuadPart, times.ChangeTime.QuadPart) < 2 * 10'000'000) return std::nullopt;
-    return SourceStamp{size.EndOfFile.QuadPart, times.LastWriteTime.QuadPart, times.ChangeTime.QuadPart};
+    return now - (std::max)(stamp->written, stamp->changed) < 2 * 10'000'000 ? std::nullopt : stamp;
+}
+
+bool MapArchiveSession::SourceLooksUntouched() const {
+    FileHandle source(CreateFileW(sourcePath_.c_str(), FILE_READ_ATTRIBUTES, kShareEveryone, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    return openedTimes_ && source.Valid() && VerifyIdentity(source.Get(), volumeSerial_, fileId_).Succeeded()
+        && IO::StampOf(source.Get()) == openedTimes_;
+}
+
+SourceFileState MapArchiveSession::LookAtSource(const ProjectSaveControl* control) const {
+    FileHandle source(CreateFileW(sourcePath_.c_str(), GENERIC_READ, kShareEveryone, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!source.Valid()) {
+        const auto error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND || error == ERROR_NOT_READY || error == ERROR_INVALID_DRIVE
+            || error == ERROR_BAD_NETPATH || error == ERROR_BAD_NET_NAME ? SourceFileState::Missing : SourceFileState::Busy;
+    }
+    const auto before = IO::StampOf(source.Get());
+    const auto sha = Sha256Handle(source.Get(), control);
+    // 读到一半又被写过，这个摘要不作数。
+    if (!sha.Succeeded() || !sha.value || !before || IO::StampOf(source.Get()) != before) return SourceFileState::Busy;
+    return *sha.value == sourceSha256_ ? SourceFileState::Opened : SourceFileState::Changed;
+}
+
+void MapArchiveSession::SetMembers(std::vector<MapArchiveMember> members) {
+    auto snapshot = std::make_shared<Snapshot>();
+    snapshot->members = std::move(members);
+    snapshot->byName.reserve(snapshot->members.size());
+    for (std::size_t index = 0; index < snapshot->members.size(); ++index)
+        snapshot->byName.try_emplace(Canonical(snapshot->members[index].name), index);
+    snapshot_ = std::move(snapshot);
+}
+
+const MapArchiveMember* MapArchiveSession::FindNamed(const std::string& canonicalName) const {
+    if (namedSnapshotOwner_) return namedSnapshotOwner_->FindNamed(canonicalName);
+    if (!snapshot_) return nullptr;
+    const auto found = snapshot_->byName.find(canonicalName);
+    return found == snapshot_->byName.end() ? nullptr : &snapshot_->members[found->second];
 }
 
 Status MapArchiveSession::PinSourceForExactCaptures(const ProjectSaveControl* control) {
+    if (fromSnapshot_) return control && control->CancellationRequested() ? ProjectSaveCancelledStatus() : Status::Ok();
     try {
         if (exactReadLease_) {
             if (!exactReadLease_->Matches(sourcePath_, sourceSha256_, volumeSerial_, fileId_))
@@ -355,6 +395,9 @@ Result<MapArchiveSession> MapArchiveSession::Open(const std::filesystem::path& p
     const OpenObserver& observer, bool keepSourceCaptureLease) {
     return OpenImpl(path, control, false, false, observer, keepSourceCaptureLease);
 }
+Result<MapArchiveSession> MapArchiveSession::OpenForEditing(const std::filesystem::path& path, const OpenObserver& observer) {
+    return OpenImpl(path, nullptr, false, false, observer, false, true);
+}
 Result<MapArchiveSession> MapArchiveSession::OpenScriptAudit(const std::filesystem::path& path) {
     return OpenImpl(path, nullptr, true);
 }
@@ -375,6 +418,11 @@ Result<MapArchiveSession> MapArchiveSession::FreezeMinimapSnapshot(const Project
         result.opaqueMemberCount_ = opaqueMemberCount_;
         result.scriptAuditOnly_ = true;
         result.minimapAuditOnly_ = true;
+        // 固定成员以外的贴图、模型也从同一份内存快照答；允许读哪些名字仍由 AuditMemberAllowed 决定。
+        if (fromSnapshot_) {
+            result.fromSnapshot_ = true;
+            result.namedSnapshotOwner_ = namedSnapshotOwner_ ? namedSnapshotOwner_ : std::make_shared<const MapArchiveSession>(*this);
+        }
         std::size_t bytes = 0;
         constexpr std::size_t maximumBytes = 128U * 1024U * 1024U;
         std::vector<MapArchiveMember> members;
@@ -391,7 +439,7 @@ Result<MapArchiveSession> MapArchiveSession::FreezeMinimapSnapshot(const Project
             bytes += copy.data.size();
             members.push_back(std::move(copy));
         }
-        result.members_ = std::make_shared<const std::vector<MapArchiveMember>>(std::move(members));
+        result.SetMembers(std::move(members));
         return Result<MapArchiveSession>::Success(std::move(result));
     } catch (const std::bad_alloc&) {
         return Result<MapArchiveSession>::Failure("Minimap.Preview", "MINIMAP_PREVIEW_BUDGET", "无法分配小地图固定快照。");
@@ -411,6 +459,10 @@ Result<MapArchiveSession> MapArchiveSession::FreezeTerrainReadSource(std::shared
         result.minimapAuditOnly_ = true;
         result.terrainAuditOnly_ = true;
         result.namedSnapshotOwner_ = namedSnapshotOwner_ ? namedSnapshotOwner_ : std::move(sourceOwner);
+        if (fromSnapshot_) {
+            result.fromSnapshot_ = true;
+            return Result<MapArchiveSession>::Success(std::move(result));
+        }
         const auto pinned = result.PinSourceForExactCaptures();
         if (!pinned.Succeeded()) return {{}, pinned.diagnostics};
         const auto& lease = result.exactReadLease_;
@@ -440,15 +492,15 @@ bool MapArchiveSession::AuditMemberAllowed(std::string_view name) const {
     if (!scriptAuditOnly_) return true;
     if (terrainAuditOnly_) {
         const auto key = Canonical(name);
-        return MinimapAuditMember(key) || key == "UI\\MISCDATA.TXT" || key == "UI\\WORLDEDITDATA.TXT";
+        return MinimapAuditMember(key) || key == "UI\\MISCDATA.TXT";
     }
     return minimapAuditOnly_ ? MinimapAuditMember(name) : ScriptAuditMember(name);
 }
 
 Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::path& path, const ProjectSaveControl* control,
-    bool scriptAuditOnly, bool minimapAuditOnly, const OpenObserver& observer, bool keepSourceCaptureLease) {
+    bool scriptAuditOnly, bool minimapAuditOnly, const OpenObserver& observer, bool keepSourceCaptureLease, bool forEditing) {
     try {
-        FileHandle source(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+        FileHandle source(CreateFileW(path.c_str(), GENERIC_READ, forEditing ? kShareEveryone : FILE_SHARE_READ, nullptr,
             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
         if (!source.Valid()) return Result<MapArchiveSession>::Failure("MapArchiveSession", "SOURCE_LEASE_FAILED",
             SourceOpenFailure("无法只读打开源地图", GetLastError(), path));
@@ -458,10 +510,27 @@ Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::pat
         }
         auto sourcePath = FinalPath(source.Get());
         if (!sourcePath.Succeeded()) return ForwardFailure<MapArchiveSession>(std::move(sourcePath.diagnostics));
+        // 编辑用的先整份读进内存，散列和解压都用这一份：不拦别的程序写，也掺不进它后来写的。
+        std::optional<IO::WholeFile> whole;
+        std::optional<SourceStamp> unwritten;
+        if (forEditing) {
+            ArchiveOpenPhase readTiming(observer, "open-snapshot-read");
+            const ArchiveExactReadLease watch(*sourcePath.value, {}, info.dwVolumeSerialNumber, FileId(info), true);
+            auto read = IO::ReadWholeFile(source.Get(), kMaxSourceFileBytes);
+            if (!read.Succeeded() || !read.value) {
+                const bool busy = !read.diagnostics.empty() && read.diagnostics.front().code == "FILE_BEING_WRITTEN";
+                return Result<MapArchiveSession>::Failure("MapArchiveSession", busy ? "SOURCE_BEING_WRITTEN" : "SOURCE_READ_FAILED",
+                    busy ? "别的程序正在写这张图，等它存完再打开。"
+                         : "地图读不出来：" + (read.diagnostics.empty() ? std::string{} : read.diagnostics.front().message));
+            }
+            whole = std::move(*read.value);
+            // 从读之前到现在一直没人写，记下的时间才可靠；写回时就不用再整份核对。
+            if (const auto stamp = SettledStamp(source.Get()); watch.Stable() && stamp == whole->stamp) unwritten = stamp;
+        }
         // 与保存回读相同：缓存资格必须先于本轮真实完整散列取得。租约从散列前一直稳定，说明此后没有写入，
         // 末尾核对可以复用这次散列；不获准、身份不符或中途失效时照旧再完整散列一遍。
         std::shared_ptr<ArchiveExactReadLease> sourceLease;
-        if (!scriptAuditOnly && !minimapAuditOnly && !control) {
+        if (!scriptAuditOnly && !minimapAuditOnly && !control && !whole) {
             auto candidate = std::make_shared<ArchiveExactReadLease>(*sourcePath.value, std::string{},
                 info.dwVolumeSerialNumber, FileId(info));
             if (candidate->file.Valid() && candidate->Stable()
@@ -475,7 +544,8 @@ Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::pat
         // 声明顺序保证提前返回时先等后台散列结束（future 析构），再关句柄。
         std::optional<FileHandle> hashSource;
         std::future<Result<std::string>> parallelSha;
-        if (!control && sourceLease) {
+        if (whole) parallelSha = std::async(std::launch::async, [bytes = whole->bytes] { return Sha256(*bytes); });
+        else if (!control && sourceLease) {
             hashSource.emplace(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
             if (hashSource->Valid() && VerifyIdentity(hashSource->Get(), info.dwVolumeSerialNumber, FileId(info)).Succeeded())
@@ -486,7 +556,8 @@ Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::pat
         shaTiming.Finish();
         if (!sha.Succeeded()) return ForwardFailure<MapArchiveSession>(std::move(sha.diagnostics));
         ArchiveOpenPhase inventoryTiming(observer, "open-snapshot-inventory");
-        auto opened = Mpq::MpqArchive::OpenReadOnlyHandle(source.Get(), *sourcePath.value, OpenLimits());
+        auto opened = whole ? Mpq::MpqArchive::OpenReadOnlyMemory(whole->bytes, *sourcePath.value, OpenLimits())
+            : Mpq::MpqArchive::OpenReadOnlyHandle(source.Get(), *sourcePath.value, OpenLimits());
         if (!opened.Succeeded()) return ForwardFailure<MapArchiveSession>(std::move(opened.diagnostics));
         auto inventory = opened.value->ListFilesStrict();
         const bool opaqueMembers = !inventory.Succeeded() && std::any_of(
@@ -501,8 +572,9 @@ Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::pat
             })) inventory = opened.value->QueryKnownFilesReadOnly(MinimapSnapshotNames());
         if (!inventory.Succeeded()) return ForwardFailure<MapArchiveSession>(std::move(inventory.diagnostics));
         LARGE_INTEGER actualSize{};
+        if (whole) actualSize.QuadPart = whole->stamp.size;
         // 文件尾只允许一个官方强签名块：签名只对原内容有效，保存时不写回。
-        if (!GetFileSizeEx(source.Get(), &actualSize) || actualSize.QuadPart < 0 ||
+        if ((!whole && !GetFileSizeEx(source.Get(), &actualSize)) || actualSize.QuadPart < 0 ||
             static_cast<std::uint64_t>(actualSize.QuadPart) != opened.value->ArchivePrefixSize()
                 + opened.value->DeclaredArchiveSize() + opened.value->StrongSignatureSize()) {
             return Result<MapArchiveSession>::Failure("MapArchiveSession", "ARCHIVE_TRAILING_DATA",
@@ -563,12 +635,19 @@ Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::pat
             if (Canonical(name) == "(LISTFILE)") session.listfile_ = std::move(*bytes.value);
             else members.push_back({name, std::move(*bytes.value)});
         }
-        session.members_ = std::make_shared<const std::vector<MapArchiveMember>>(std::move(members));
+        session.SetMembers(std::move(members));
         decoded.clear();
         decodeTiming.Finish();
         if (!awaitSha()) return ForwardFailure<MapArchiveSession>(std::move(sha.diagnostics));
         if (sourceLease) sourceLease->sha256 = *sha.value;
         session.sourceSha256_ = std::move(*sha.value);
+        if (whole) {
+            session.fromSnapshot_ = true;
+            session.openedTimes_ = whole->stamp;
+            session.remembered_->verified = unwritten;
+            if (opaqueMembers) session.openedArchive_ = std::make_shared<const Mpq::MpqArchive>(std::move(*opened.value));
+            return Result<MapArchiveSession>::Success(std::move(session));
+        }
         ArchiveOpenPhase verifyTiming(observer, "open-snapshot-final-verify");
         const bool leaseHeld = sourceLease && sourceLease->Stable();
         // 观察器只记事件，抛异常也不能改变打开结果。
@@ -582,7 +661,8 @@ Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::pat
             if (!full.Succeeded()) return ForwardFailure<MapArchiveSession>(full.diagnostics);
         }
         // 记下“从这时起没被写过”之前租约仍须稳定：有可写映射、或中途失效过的，时间不可靠。
-        if (leaseHeld) if (const auto stamp = StampOf(source.Get()); sourceLease->Stable()) session.remembered_->verified = stamp;
+        if (leaseHeld) if (const auto stamp = SettledStamp(source.Get()); sourceLease->Stable()) session.remembered_->verified = stamp;
+        session.openedTimes_ = IO::StampOf(source.Get());
         if (keepSourceCaptureLease && sourceLease && sourceLease->Stable()) session.exactReadLease_ = std::move(sourceLease);
         return Result<MapArchiveSession>::Success(std::move(session));
     } catch (const std::exception&) {
@@ -614,10 +694,8 @@ Status MapArchiveSession::VerifySourceUnchanged(const ProjectSaveControl* contro
 bool MapArchiveSession::HasMember(std::string_view name) const {
     const auto key = Canonical(name);
     if (key == "(LISTFILE)") return !scriptAuditOnly_;
-    const auto& snapshots = namedSnapshotOwner_ ? namedSnapshotOwner_->NamedMembers() : NamedMembers();
-    return std::any_of(snapshots.begin(), snapshots.end(), [&key](const auto& member) {
-        return Canonical(member.name) == key;
-    });
+    if (fromSnapshot_ && minimapAuditOnly_ && !AuditMemberAllowed(name)) return false;
+    return FindNamed(key) != nullptr;
 }
 
 Result<std::vector<std::byte>> MapArchiveSession::ReadMember(std::string_view name, const ProjectSaveControl* control) const {
@@ -630,19 +708,17 @@ Result<std::vector<std::byte>> MapArchiveSession::ReadMember(std::string_view na
         return Result<std::vector<std::byte>>::Success(std::move(result));
     };
     if (key == "(LISTFILE)") return copy(listfile_);
-    const auto& snapshots = namedSnapshotOwner_ ? namedSnapshotOwner_->NamedMembers() : NamedMembers();
-    const auto found = std::find_if(snapshots.begin(), snapshots.end(), [&key](const auto& member) {
-        return Canonical(member.name) == key;
-    });
-    if (found == snapshots.end()) return Result<std::vector<std::byte>>::Failure(
+    const auto* found = FindNamed(key);
+    if (!found) return Result<std::vector<std::byte>>::Failure(
         "MapArchiveSession", "MEMBER_MISSING", "归档快照中没有成员：" + std::string(name));
     return copy(found->data);
 }
 
 bool MapArchiveSession::OpenedDirectoryLacks(std::string_view name) const {
     const auto key = Resources::CanonicalImportPath(name);
-    return nameHashes_ && key.Succeeded() && key.value && *key.value != "(LISTFILE)"
-        && !Mpq::IsMpqMetadataMemberName(*key.value) && !ListsName(*nameHashes_, *key.value);
+    const auto& directory = fromSnapshot_ && namedSnapshotOwner_ ? namedSnapshotOwner_->nameHashes_ : nameHashes_;
+    return directory && key.Succeeded() && key.value && *key.value != "(LISTFILE)"
+        && !Mpq::IsMpqMetadataMemberName(*key.value) && !ListsName(*directory, *key.value);
 }
 
 Result<ArchiveExactMember> MapArchiveSession::ReadExactMember(
@@ -650,7 +726,9 @@ Result<ArchiveExactMember> MapArchiveSession::ReadExactMember(
     constexpr std::size_t kMaxMembers = 64, kMaxBytes = 64u * 1024u * 1024u;
     using Output = ArchiveExactMember;
     const auto key = Resources::CanonicalImportPath(name);
-    const bool keyed = remembered_ && key.Succeeded() && key.value;
+    // 从内存答的会话不用读文件就答得出来的，不必再记一份。
+    const bool keyed = remembered_ && key.Succeeded() && key.value
+        && !(fromSnapshot_ && (FindNamed(*key.value) || OpenedDirectoryLacks(name)));
     if (keyed && AuditMemberAllowed(name) && limits.memberCount > 0 && name.size() <= limits.pathBytes
         && name.size() <= limits.totalPathBytes) {
         std::lock_guard lock(remembered_->mutex);
@@ -678,7 +756,7 @@ Result<ArchiveExactMember> MapArchiveSession::ReadExactMember(
 
 Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureExactMembers(
     std::span<const std::string> names, const ArchiveExactMemberLimits& limits) const {
-    return CaptureMembers(names, limits, false);
+    return CaptureMembers(names, limits, fromSnapshot_);
 }
 
 Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureMembers(
@@ -698,7 +776,7 @@ Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureMembers(
         std::size_t paths = 0;
         std::vector<std::string> canonicalNames;
         canonicalNames.reserve(names.size());
-        std::map<std::string, const MapArchiveMember*> namedSnapshots;
+        std::set<std::string, std::less<>> distinct;
         for (const auto& name : names) {
             if (!AuditMemberAllowed(name))
                 return fail("SCRIPT_AUDIT_MEMBER_FORBIDDEN", "只读审计快照不读取白名单外成员：" + name);
@@ -709,16 +787,54 @@ Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureMembers(
             if (!canonical.Succeeded()) return ForwardFailure<Output>(std::move(canonical.diagnostics));
             if (*canonical.value == "(LISTFILE)" || Mpq::IsMpqMetadataMemberName(*canonical.value))
                 return fail("EXACT_MEMBER_RESERVED", "明确来源捕获不接受归档内部保留成员。");
-            if (!namedSnapshots.emplace(*canonical.value, nullptr).second)
+            if (!distinct.insert(*canonical.value).second)
                 return fail("EXACT_MEMBER_NAME_CONFLICT", "明确来源请求包含大小写或斜杠归一后重复的名字。");
             canonicalNames.push_back(std::move(*canonical.value));
         }
-        // 只为本次查询记录已有内存祖先，不把匿名查询补进原会话清单。
-        const auto& snapshots = namedSnapshotOwner_ ? namedSnapshotOwner_->NamedMembers() : NamedMembers();
-        for (const auto& member : snapshots) {
-            const auto found = namedSnapshots.find(Canonical(member.name));
-            if (found != namedSnapshots.end()) found->second = &member;
+        if (!fromSnapshot_) return CaptureFromFile(names, canonicalNames, limits, trustUnwritten);
+        // 从内存答：清单里有的直接给，目录里没有的就是没有。剩下“图里有、清单没写”的，从留着的整份归档里读。
+        const auto& directory = namedSnapshotOwner_ ? namedSnapshotOwner_->nameHashes_ : nameHashes_;
+        const auto& archive = namedSnapshotOwner_ ? namedSnapshotOwner_->openedArchive_ : openedArchive_;
+        Output result;
+        result.reserve(names.size());
+        std::vector<std::string> unlisted, unlistedCanonical;
+        std::vector<std::size_t> places;
+        std::size_t retained = 0;
+        for (std::size_t index = 0; index < names.size(); ++index) {
+            const auto* named = FindNamed(canonicalNames[index]);
+            result.push_back({names[index], named != nullptr, {}});
+            if (named) {
+                const auto maximum = (std::min)(limits.memberBytes, limits.totalBytes - retained);
+                if (named->data.size() > maximum) return fail("FILE_READ_BUDGET_EXCEEDED", "成员超过读取预算：" + names[index]
+                    + "（" + std::to_string(named->data.size()) + " 字节，上限 " + std::to_string(maximum) + "）");
+                result.back().bytes = named->data;
+                retained += named->data.size();
+            } else if (!directory || ListsName(*directory, canonicalNames[index])) {
+                unlisted.push_back(names[index]);
+                unlistedCanonical.push_back(canonicalNames[index]);
+                places.push_back(index);
+            }
         }
+        if (unlisted.empty()) return Result<Output>::Success(std::move(result));
+        if (!archive) return fail("EXACT_MEMBER_HASH_CONFLICT", "图里有个文件和要找的名字算出来一样，却不是它：" + unlisted.front());
+        auto remaining = limits;
+        remaining.totalBytes = limits.totalBytes - retained;
+        auto read = CaptureFromArchive(*archive, unlisted, unlistedCanonical, remaining);
+        if (!read.Succeeded() || !read.value) return read;
+        for (std::size_t index = 0; index < places.size(); ++index) result[places[index]] = std::move((*read.value)[index]);
+        return Result<Output>::Success(std::move(result));
+    } catch (const std::exception&) {
+        return fail("EXACT_MEMBER_CAPTURE_FAILED", "明确来源捕获未完成，未返回部分结果。");
+    }
+}
+
+Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureFromFile(std::span<const std::string> names,
+    std::span<const std::string> canonicalNames, const ArchiveExactMemberLimits& limits, bool trustUnwritten) const {
+    using Output = std::vector<ArchiveExactMember>;
+    const auto fail = [](std::string code, std::string message) {
+        return Result<Output>::Failure("MapArchiveSession", std::move(code), std::move(message));
+    };
+    try {
         FileHandle source(CreateFileW(sourcePath_.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
         if (!source.Valid()) return fail("SOURCE_LEASE_FAILED", SourceOpenFailure("无法重新核对源地图", GetLastError(), sourcePath_));
@@ -731,9 +847,9 @@ Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureMembers(
             DiagnosticTrace::Event("core-map-exact-names=" + std::to_string(names.size()) + ";first=" + names.front());
         // 平时一次次取用（不是保存）：上次整份核对以后文件没有被写过，就不再重读几百 MB。这个句柄开着期间别人写不进来；
         // 有可写映射时时间不可靠，所以还要当场拿得到读缓存资格；拿不到就整份核对，也不记“没被写过”。
-        const auto stamp = exactReadLease_ || !trustUnwritten || !remembered_ ? std::nullopt : StampOf(source.Get());
+        const auto stamp = exactReadLease_ || !trustUnwritten || !remembered_ ? std::nullopt : SettledStamp(source.Get());
         const auto lease = stamp ? std::make_unique<ArchiveExactReadLease>(sourcePath_, sourceSha256_, volumeSerial_, fileId_) : nullptr;
-        const bool unwritten = lease && lease->Stable() && [&] {
+        const bool unwritten = stamp && lease->Stable() && [&] {
             std::lock_guard lock(remembered_->mutex);
             return remembered_->verified == stamp;
         }();
@@ -741,7 +857,7 @@ Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureMembers(
         const auto verified = reusedSourceProof || unwritten ? VerifyIdentity(source.Get(), volumeSerial_, fileId_)
             : VerifyHandle(source.Get(), volumeSerial_, fileId_, sourceSha256_);
         if (!verified.Succeeded()) return ForwardFailure<Output>(verified.diagnostics);
-        if (lease && !unwritten && lease->Stable()) { std::lock_guard lock(remembered_->mutex); remembered_->verified = stamp; }
+        if (stamp && !unwritten && lease->Stable()) { std::lock_guard lock(remembered_->mutex); remembered_->verified = stamp; }
         auto sourcePath = FinalPath(source.Get());
         if (!sourcePath.Succeeded()) return ForwardFailure<Output>(std::move(sourcePath.diagnostics));
         if (!SamePath(*sourcePath.value, sourcePath_))
@@ -752,8 +868,33 @@ Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureMembers(
         auto inventory = minimapAuditOnly_ ? opened.value->QueryKnownFilesReadOnly(names)
             : opened.value->ListFilesPreservingOpaque();
         if (!inventory.Succeeded()) return ForwardFailure<Output>(std::move(inventory.diagnostics));
-        const auto hashes = opened.value->HashTableEntries();
-        const auto blocks = opened.value->BlockTableEntries();
+        auto result = CaptureFromArchive(*opened.value, names, canonicalNames, limits);
+        if (!result.Succeeded()) return result;
+        // 缓存资格若在本次读取间失效，返回前重新完整散列，不能带出失效的来源证明。
+        if ((reusedSourceProof && !exactReadLease_->Stable()) || (unwritten && !lease->Stable())) {
+            const auto current = VerifyHandle(source.Get(), volumeSerial_, fileId_, sourceSha256_);
+            if (!current.Succeeded()) return ForwardFailure<Output>(current.diagnostics);
+        }
+        // 全批次共用同一禁止写入/删除的句柄，末尾复核身份和路径。
+        const auto identity = VerifyIdentity(source.Get(), volumeSerial_, fileId_);
+        if (!identity.Succeeded()) return ForwardFailure<Output>(identity.diagnostics);
+        const auto pathIdentity = VerifySourceIdentity();
+        if (!pathIdentity.Succeeded()) return ForwardFailure<Output>(pathIdentity.diagnostics);
+        return result;
+    } catch (const std::exception&) {
+        return fail("EXACT_MEMBER_CAPTURE_FAILED", "明确来源捕获未完成，未返回部分结果。");
+    }
+}
+
+Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureFromArchive(const Mpq::MpqArchive& archive,
+    std::span<const std::string> names, std::span<const std::string> canonicalNames, const ArchiveExactMemberLimits& limits) const {
+    using Output = std::vector<ArchiveExactMember>;
+    const auto fail = [](std::string code, std::string message) {
+        return Result<Output>::Failure("MapArchiveSession", std::move(code), std::move(message));
+    };
+    try {
+        const auto hashes = archive.HashTableEntries();
+        const auto blocks = archive.BlockTableEntries();
         const auto& crypt = Mpq::MpqCrypt::Instance();
         std::map<std::pair<std::uint32_t, std::uint32_t>, std::size_t> queriedHashes;
         for (std::size_t index = 0; index < canonicalNames.size(); ++index) {
@@ -767,7 +908,7 @@ Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureMembers(
             const auto wanted = queriedHashes.find({hash.name1, hash.name2});
             if (wanted != queriedHashes.end()) queriedBlocks[wanted->second] = hash.blockIndex;
         }
-        for (const auto& [name, block] : opened.value->EditorStoredNames())
+        for (const auto& [name, block] : archive.EditorStoredNames())
             if (const auto wanted = queriedHashes.find(crypt.NameHashes(name)); wanted != queriedHashes.end()) queriedBlocks[wanted->second] = block;
         Output result;
         result.reserve(names.size());
@@ -777,7 +918,7 @@ Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureMembers(
         for (std::size_t index = 0; index < names.size(); ++index) {
             const auto& name = canonicalNames[index];
             const auto blockIndex = queriedBlocks[index];
-            const bool present = opened.value->HasFile(name);
+            const bool present = archive.HasFile(name);
             // 未列名块的桶可达性不由 listfile 校验覆盖；匹配存在却查不到不能算 Missing。
             if (present != (blockIndex != Mpq::kMpqHashEmpty))
                 return fail("EXACT_MEMBER_HASH_UNREACHABLE", "明确来源的名字 hash 存在但桶链不可达：" + names[index]);
@@ -793,26 +934,16 @@ Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureMembers(
                 const auto remaining = limits.totalBytes - retained;
                 const auto maximum = (std::min)(limits.memberBytes, remaining);
                 // ReadFileBounded 在读取、偏移表分配和解码前检查存储与输出长度。
-                auto bytes = opened.value->ReadFileBounded(name, maximum);
+                auto bytes = archive.ReadFileBounded(name, maximum);
                 if (!bytes.Succeeded()) return ForwardFailure<Output>(std::move(bytes.diagnostics));
                 retained += bytes.value->size();
                 member.bytes = std::move(*bytes.value);
             }
-            const auto* snapshot = namedSnapshots.at(name);
+            const auto* snapshot = FindNamed(name);
             if (snapshot && (!present || snapshot->data != member.bytes))
                 return fail("EXACT_MEMBER_SNAPSHOT_MISMATCH", "明确来源与会话已有命名快照不一致：" + names[index]);
             result.push_back(std::move(member));
         }
-        // 缓存资格若在本次读取间失效，返回前重新完整散列，不能带出失效的来源证明。
-        if ((reusedSourceProof && !exactReadLease_->Stable()) || (unwritten && !lease->Stable())) {
-            const auto current = VerifyHandle(source.Get(), volumeSerial_, fileId_, sourceSha256_);
-            if (!current.Succeeded()) return ForwardFailure<Output>(current.diagnostics);
-        }
-        // 全批次共用同一禁止写入/删除的句柄，末尾复核身份和路径。
-        const auto identity = VerifyIdentity(source.Get(), volumeSerial_, fileId_);
-        if (!identity.Succeeded()) return ForwardFailure<Output>(identity.diagnostics);
-        const auto pathIdentity = VerifySourceIdentity();
-        if (!pathIdentity.Succeeded()) return ForwardFailure<Output>(pathIdentity.diagnostics);
         return Result<Output>::Success(std::move(result));
     } catch (const std::exception&) {
         return fail("EXACT_MEMBER_CAPTURE_FAILED", "明确来源捕获未完成，未返回部分结果。");
@@ -1175,7 +1306,7 @@ Result<MapArchiveSession> MapArchiveSession::AfterSave(const ArchiveSaveResult& 
             "MapArchiveSession", "SAVED_FILE_CHANGED", "保存结果的 SHA-256 与写出时不同，请重新打开地图。");
         // 匿名成员保留路径的清单与表来自源归档，校验实际产物后按新文件重建会话。
         if (opaqueMembers_) {
-            auto next = Open(written.path);
+            auto next = fromSnapshot_ ? OpenForEditing(written.path) : Open(written.path);
             if (next.Succeeded() && next.value && exactReadLease_) {
                 const auto pinned = next.value->PinSourceForExactCaptures();
                 if (!pinned.Succeeded()) return ForwardFailure<MapArchiveSession>(pinned.diagnostics);
@@ -1190,7 +1321,8 @@ Result<MapArchiveSession> MapArchiveSession::AfterSave(const ArchiveSaveResult& 
         if (!listfile.Succeeded()) return ForwardFailure<MapArchiveSession>(std::move(listfile.diagnostics));
 
         MapArchiveSession session;
-        session.members_ = std::make_shared<const std::vector<MapArchiveMember>>(MembersAfter(replacements, removals));
+        session.fromSnapshot_ = fromSnapshot_;
+        session.SetMembers(MembersAfter(replacements, removals));
         // 新文件的成员清单必须恰好是快照成员加自动清单（不含元数据成员）。
         std::multiset<std::string> expected{"(LISTFILE)"};
         for (const auto& member : session.NamedMembers()) expected.insert(Canonical(member.name));
@@ -1202,6 +1334,7 @@ Result<MapArchiveSession> MapArchiveSession::AfterSave(const ArchiveSaveResult& 
         session.sourceSha256_ = std::move(*sha.value);
         session.volumeSerial_ = info.dwVolumeSerialNumber;
         session.fileId_ = FileId(info);
+        session.openedTimes_ = IO::StampOf(file.Get());
         session.prefix_ = prefix_;
         session.listfile_ = std::move(*listfile.value);
         session.nameHashes_ = NameHashes(*opened.value);
@@ -1219,11 +1352,11 @@ Result<MapArchiveSession> MapArchiveSession::AfterSave(const ArchiveSaveResult& 
     }
 }
 
-Status MapArchiveSession::VerifySourceIdentity() const {
-    FileHandle source(CreateFileW(sourcePath_.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+Status MapArchiveSession::VerifyFileIdentity(const std::filesystem::path& path, std::uint32_t volume, std::uint64_t id) {
+    FileHandle source(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
     if (!source.Valid()) return Status::Failure("MapArchiveSession", "SOURCE_UNAVAILABLE", "源归档路径已不可访问。");
-    return VerifyIdentity(source.Get(), volumeSerial_, fileId_);
+    return VerifyIdentity(source.Get(), volume, id);
 }
 
 Result<MapArchiveSession> MapArchiveSession::WithLeadingHeader(std::span<const std::byte> header) const {
@@ -1258,18 +1391,24 @@ Result<ArchiveSaveResult> MapArchiveSession::WriteCandidate(
     std::span<const std::string> removals, bool hashSource, bool preflight) const {
     if (scriptAuditOnly_) return Result<ArchiveSaveResult>::Failure("MapArchiveSession", "SCRIPT_AUDIT_READ_ONLY", "只读脚本审计快照不能写出地图。");
     try {
-        // 租约句柄不共享写入与删除：持有期间源图内容不会变化，只需在开头散列一次，
+        // 租约句柄不共享写入：持有期间源图内容不会变化，只需在开头散列一次，
         // 之后的检查只核对文件身份与路径指向。调用方已在外层租约下散列过时（原地保存）跳过散列。
-        FileHandle source(CreateFileW(sourcePath_.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+        // 从内存答的会话不靠它：来源半路被别的程序换掉不要紧（手里的句柄读到的仍是核对过的那一份）；
+        // 一开始就已经变了、没了或读不了，没改过的部分就全部照内存里打开时的写。整份归档都在内存里的，连打开都不用。
+        const bool replaceable = fromSnapshot_ && hashSource;
+        FileHandle source(openedArchive_ ? INVALID_HANDLE_VALUE : CreateFileW(sourcePath_.c_str(), GENERIC_READ,
+            replaceable ? FILE_SHARE_READ | FILE_SHARE_DELETE : FILE_SHARE_READ, nullptr,
             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-        if (!source.Valid()) return Result<ArchiveSaveResult>::Failure("MapArchiveSession", "SOURCE_LEASE_FAILED",
-            SourceOpenFailure("无法在保存时只读打开源地图", GetLastError(), sourcePath_));
-        auto verified = hashSource ? VerifyHandle(source.Get(), volumeSerial_, fileId_, sourceSha256_)
-                                   : VerifyIdentity(source.Get(), volumeSerial_, fileId_);
-        if (!verified.Succeeded()) return ForwardFailure<ArchiveSaveResult>(std::move(verified.diagnostics));
+        auto verified = openedArchive_ ? Status::Ok() : !source.Valid() ? Status::Failure("MapArchiveSession", "SOURCE_LEASE_FAILED",
+                SourceOpenFailure("无法在保存时只读打开源地图", GetLastError(), sourcePath_))
+            : hashSource ? VerifyHandle(source.Get(), volumeSerial_, fileId_, sourceSha256_)
+                         : VerifyIdentity(source.Get(), volumeSerial_, fileId_);
+        if (!verified.Succeeded() && !replaceable) return ForwardFailure<ArchiveSaveResult>(std::move(verified.diagnostics));
+        const bool fromMemory = openedArchive_ || !verified.Succeeded();
         const auto guard = [&] {
+            if (fromMemory) return Status::Ok();
             const auto check = VerifyIdentity(source.Get(), volumeSerial_, fileId_);
-            if (!check.Succeeded()) return check;
+            if (!check.Succeeded() || replaceable) return check;
             return VerifySourceIdentity();
         };
 
@@ -1294,27 +1433,31 @@ Result<ArchiveSaveResult> MapArchiveSession::WriteCandidate(
                 "MapArchiveSession", "REMOVAL_NAME_CONFLICT", "不能删除触发器数据：" + name);
             removed.insert(key);
         }
-        auto opened = Mpq::MpqArchive::OpenReadOnlyHandle(source.Get(), sourcePath_, OpenLimits());
-        if (!opened.Succeeded()) return ForwardFailure<ArchiveSaveResult>(std::move(opened.diagnostics));
+        // 原来的归档：没改过的文件从里面原样取。照内存写、又没有认不出名字的文件时用不着。
+        auto opened = fromMemory ? Result<Mpq::MpqArchive>{} : Mpq::MpqArchive::OpenReadOnlyHandle(source.Get(), sourcePath_, OpenLimits());
+        if (!fromMemory && !opened.Succeeded()) return ForwardFailure<ArchiveSaveResult>(std::move(opened.diagnostics));
+        const Mpq::MpqArchive* original = openedArchive_ ? openedArchive_.get() : opened.value ? &*opened.value : nullptr;
         if (opaqueMembers_) {
             std::vector<Mpq::MpqBuildFile> edits;
             edits.reserve(replacements.size());
             for (const auto& replacement : replacements) edits.push_back({replacement.name, replacement.data, true, std::nullopt});
             auto touched = removed;
             touched.insert(replacementNames.begin(), replacementNames.end());
-            if (!removed.empty() || !opened.value->EditorStoredNames().empty()
+            if (!removed.empty() || !original->EditorStoredNames().empty()
                 || std::ranges::any_of(replacements, [this](const auto& item) { return !HasMember(item.name); }))
                 touched.insert("(LISTFILE)"); // 名字变过，清单也要重写
-            if (auto checksums = WithoutStaleChecksums(*opened.value, NamedMembers(), touched))
+            if (auto checksums = WithoutStaleChecksums(*original, NamedMembers(), touched))
                 edits.push_back({"(attributes)", std::move(*checksums), true, std::nullopt});
-            return WriteArchiveWithGuard(targetPath, edits, {}, guard, &*opened.value,
+            return WriteArchiveWithGuard(targetPath, edits, {}, guard, original,
                 Mpq::kMpqWriterSectorShift, preflight, nullptr, true, removals);
         }
         // 未改动的成员直接复用源归档的原始块（源图在租约下与快照一致）；候选沿用源归档的扇区大小
         // （YDWE 保存的地图为 64 KB），分扇区块因此都能复用。块与位置相关的回退为按快照内容重新压缩。
         std::uint16_t sectorShift = Mpq::kMpqWriterSectorShift;
-        while (sectorShift < Mpq::kMpqMaxSectorShift && (512u << sectorShift) < opened.value->SectorSize()) ++sectorShift;
-        if ((512u << sectorShift) != opened.value->SectorSize()) sectorShift = Mpq::kMpqWriterSectorShift;
+        if (original) {
+            while (sectorShift < Mpq::kMpqMaxSectorShift && (512u << sectorShift) < original->SectorSize()) ++sectorShift;
+            if ((512u << sectorShift) != original->SectorSize()) sectorShift = Mpq::kMpqWriterSectorShift;
+        }
         std::vector<Mpq::MpqBuildFile> files;
         std::map<std::string, std::size_t> byName;
         for (const auto& member : NamedMembers()) {
@@ -1325,7 +1468,7 @@ Result<ArchiveSaveResult> MapArchiveSession::WriteCandidate(
                 files.push_back({member.name, {}, true, std::nullopt});
                 continue;
             }
-            auto raw = opened.value->ReadRawBlock(member.name);
+            auto raw = original ? original->ReadRawBlock(member.name) : Result<Mpq::MpqRawBlock>{};
             if (raw.Succeeded() && raw.value && raw.value->fileSize == member.data.size() &&
                 ((raw.value->flags & Mpq::kFileSingleUnit) != 0 || raw.value->fileSize == 0 || raw.value->sectorSize == (512u << sectorShift))) {
                 files.push_back({member.name, {}, true, std::move(*raw.value)});

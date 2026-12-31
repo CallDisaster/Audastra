@@ -128,6 +128,12 @@ public:
         const std::filesystem::path& diagnosticPath = {},
         const MpqOpenLimits& limits = {});
 
+    // 同上，与调用方共用同一份字节，大小由调用方限制。
+    [[nodiscard]] static Result<MpqArchive> OpenReadOnlyMemory(
+        std::shared_ptr<const std::vector<std::byte>> bytes,
+        const std::filesystem::path& diagnosticPath = {},
+        const MpqOpenLimits& limits = {});
+
     // 按名字（如 "war3map.w3u"）判断是否存在。名字大小写不敏感，'/' 等价于 '\'。
     [[nodiscard]] bool HasFile(std::string_view name) const;
 

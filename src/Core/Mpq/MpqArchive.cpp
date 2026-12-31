@@ -83,7 +83,7 @@ class MpqArchive::Impl {
 public:
     std::filesystem::path path;
     HANDLE handle = INVALID_HANDLE_VALUE;
-    std::vector<std::byte> ownedBytes;
+    std::shared_ptr<const std::vector<std::byte>> memory; // 整份归档在内存里，不用 handle
     std::uint64_t archiveBase = 0;
     std::uint64_t archiveSize = 0;
     std::uint64_t physicalSize = 0;
@@ -120,8 +120,8 @@ public:
         if (size == 0) {
             return true;
         }
-        if (!ownedBytes.empty()) {
-            return CopyProjectSaveBytes(out, std::span(ownedBytes).subspan(static_cast<std::size_t>(offset), size), control);
+        if (memory) {
+            return CopyProjectSaveBytes(out, std::span(*memory).subspan(static_cast<std::size_t>(offset), size), control);
         }
         if (handle == INVALID_HANDLE_VALUE) return false;
         std::size_t readOffset = 0;
@@ -508,14 +508,24 @@ Result<MpqArchive> MpqArchive::OpenReadOnlyHandle(
 
 Result<MpqArchive> MpqArchive::OpenReadOnlyBytes(std::vector<std::byte> bytes,
     const std::filesystem::path& diagnosticPath, const MpqOpenLimits& limits) {
+    if (bytes.size() > 64u * 1024u * 1024u)
+        return Result<MpqArchive>::Failure("Mpq", "MEMORY_ARCHIVE_BUDGET_EXCEEDED",
+            "owned MPQ bytes exceed the 64 MiB input budget");
     try {
-        if (bytes.size() > 64u * 1024u * 1024u)
-            return Result<MpqArchive>::Failure("Mpq", "MEMORY_ARCHIVE_BUDGET_EXCEEDED",
-                "owned MPQ bytes exceed the 64 MiB input budget");
+        return OpenReadOnlyMemory(std::make_shared<const std::vector<std::byte>>(std::move(bytes)), diagnosticPath, limits);
+    } catch (const std::exception& exception) {
+        return Result<MpqArchive>::Failure("Mpq", "OPEN_EXCEPTION", exception.what());
+    }
+}
+
+Result<MpqArchive> MpqArchive::OpenReadOnlyMemory(std::shared_ptr<const std::vector<std::byte>> bytes,
+    const std::filesystem::path& diagnosticPath, const MpqOpenLimits& limits) {
+    if (!bytes) return Result<MpqArchive>::Failure("Mpq", "OPEN_HANDLE_INVALID", "no archive bytes");
+    try {
         auto impl = std::make_unique<Impl>();
         impl->path = diagnosticPath;
-        impl->physicalSize = bytes.size();
-        impl->ownedBytes = std::move(bytes);
+        impl->physicalSize = bytes->size();
+        impl->memory = std::move(bytes);
         return OpenParsed(std::move(impl), limits);
     } catch (const std::exception& exception) {
         return Result<MpqArchive>::Failure("Mpq", "OPEN_EXCEPTION", exception.what());
