@@ -247,14 +247,12 @@ Result<ObjectCatalogSourceSnapshot> CaptureObjectCatalogSources(const ObjectCata
     std::string mapIdentity;
     ArchiveExactMemberLimits limits; limits.memberBytes = maximum; limits.totalBytes = kTotalBytes;
     if (request.archive) {
-        if (const auto status = state.guard.Watch(request.archive->SourcePath()); !status.Succeeded()) return {{}, status.diagnostics};
+        if (const auto status = state.guard.WatchMap(*request.archive); !status.Succeeded()) return {{}, status.diagnostics};
         auto captured = request.archive->CaptureExactMembers(mapNames, limits);
         if (!captured.Succeeded()) return {{}, std::move(captured.diagnostics)};
         mapFiles = std::move(*captured.value);
         mapIdentity = PathText(request.archive->SourcePath()) + '|' + request.archive->SourceSha256();
     } else if (request.readOnlyArchive) {
-        if (const auto status = state.guard.Watch(request.readOnlyArchive->SourcePath()); !status.Succeeded()) return {{}, status.diagnostics};
-        if (const auto status = request.readOnlyArchive->VerifyUnchanged(); !status.Succeeded()) return {{}, status.diagnostics};
         std::size_t retained = 0;
         for (const auto& name : mapNames) {
             ArchiveExactMember input{name, request.readOnlyArchive->Archive().HasFile(name), {}};
@@ -300,10 +298,6 @@ Result<ObjectCatalogSourceSnapshot> CaptureObjectCatalogSources(const ObjectCata
     std::map<std::string, const ArchiveExactMember*, std::less<>> campaign;
     std::string campaignIdentity;
     if (request.campaign) {
-        if (!request.campaign->SourcePath().empty()) {
-            const auto status = state.guard.Watch(request.campaign->SourcePath());
-            if (!status.Succeeded()) return {{}, status.diagnostics};
-        }
         const auto revision = request.campaign->Revision();
         // 只捕获当前地图/会话未命中的表，避免无关坏低层影响有效高层。
         std::vector<std::string> names;

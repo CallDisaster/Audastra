@@ -1494,34 +1494,33 @@ void SoundsModule::StartPreview() {
         ShowStatus(tr("正在试听 %1").arg(resource.path));
         return;
     }
-    const auto archivePath = project_.archiveSession_
-        ? project_.archiveSession_->SourcePath() : std::filesystem::path{};
+    constexpr std::size_t kPreviewBytes = 64u * 1024u * 1024u;
+    // 图里的声音打开地图时已经读进来了。
+    if (!resource.archivePath.isEmpty() && project_.archiveSession_) {
+        auto bytes = project_.archiveSession_->ReadMember(resource.archivePath.toStdString());
+        if (!bytes.Succeeded() || !bytes.value || bytes.value->size() > kPreviewBytes)
+            ShowStatus(tr("声音资源读取失败或超过 64 MiB 试听上限"), true);
+        else PlayBytes(std::move(*bytes.value), resource.path);
+        return;
+    }
     const auto gameRoot = project_.war3GameRoot_;
-    if ((resource.archivePath.isEmpty() || archivePath.empty())
-        && (!resource.game || gameRoot.empty())) {
+    if (!resource.game || gameRoot.empty()) {
         ShowStatus(tr("无法定位所选声音文件"), true);
         return;
     }
     previewPending_ = true;
     const auto generation = previewGeneration_;
     auto result = std::make_shared<Result<std::vector<std::byte>>>();
-    auto* worker = QThread::create([resource, archivePath, gameRoot, result] {
-        if (!resource.archivePath.isEmpty() && !archivePath.empty()) {
-            auto archive = MapArchiveSession::Open(archivePath);
-            if (archive.Succeeded() && archive.value)
-                *result = archive.value->ReadMember(resource.archivePath.toStdString());
-            else result->diagnostics = std::move(archive.diagnostics);
-        } else {
-            auto game = Game::GameDataSource::Mount(gameRoot);
-            if (game.Succeeded() && game.value)
-                *result = game.value->ReadFile(resource.path.toStdString());
-            else result->diagnostics = std::move(game.diagnostics);
-        }
+    auto* worker = QThread::create([resource, gameRoot, result] {
+        auto game = Game::GameDataSource::Mount(gameRoot);
+        if (game.Succeeded() && game.value)
+            *result = game.value->ReadFile(resource.path.toStdString());
+        else result->diagnostics = std::move(game.diagnostics);
     });
     connect(worker, &QThread::finished, this, [this, generation, resource, result] {
         if (generation != previewGeneration_) return;
         previewPending_ = false;
-        if (!result->Succeeded() || !result->value || result->value->size() > 64u * 1024u * 1024u) {
+        if (!result->Succeeded() || !result->value || result->value->size() > kPreviewBytes) {
             ShowStatus(tr("声音资源读取失败或超过 64 MiB 试听上限"), true);
             return;
         }

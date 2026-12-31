@@ -7,7 +7,7 @@
 #include "ProjectObjectCatalog.h"
 #include "ObjectModels.h"
 #include "ObjectModuleShared.h"
-#include "War3MapCore/Mpq/MpqArchive.h"
+#include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/ObjectData/NewObjectRules.h"
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
@@ -88,13 +88,12 @@ bool ObjectModule::EnsureObjectDocument(int index) {
         return true;
     }
     if (project_->sourceArchivePath_.empty()) return fail(tr("请先打开地图，再创建此类物体"));
-    auto opened = War3Map::Mpq::MpqArchive::OpenReadOnly(project_->sourceArchivePath_);
-    if (!opened.Succeeded() || !opened.value) return fail(tr("无法读取当前地图归档"));
     const auto type = static_cast<ObjectType>(index);
-    if (opened.value->HasFile(NativeFileName(type)))
+    const auto* session = project_->archiveSession_.get();
+    if (!session) return fail(tr("这张图只能看，不能新增物编文件"));
+    if (!session->OpenedDirectoryLacks(NativeFileName(type)))
         return fail(tr("地图中已有此类物编文件，但未能完整载入；原文件保持不变"));
-    const auto inventory = opened.value->ListFilesStrict();
-    if (!inventory.Succeeded()) return fail(tr("无法确认地图成员完整性，暂不能新增物编文件"));
+    if (!session->RoomForNewMembers()) return fail(tr("这张图加不进新文件，不能新增物编文件"));
     auto native = NativeObjectDocument::CreateEmpty(type, 2);
     auto document = ObjectDetail::EmptyObjectDocument(type);
     if (!native.Succeeded() || !native.value || !document) return fail(tr("无法创建经典物编文档"));

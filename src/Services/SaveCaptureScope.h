@@ -16,7 +16,7 @@ public:
     Status Acquire() {
         identity_ = Current();
         if (!identity_) return Status::Failure("MapSaveService", "SAVE_CAPTURE_SOURCE_MISSING", "保存核对缺少实际归档来源。");
-        if (identity_->HasSourceCaptureLease()) return Status::Ok();
+        if (identity_->CapturesAreFixed()) return Status::Ok();
         const auto acquired = identity_->PinSourceForExactCaptures();
         owned_ = acquired.Succeeded();
         return acquired;

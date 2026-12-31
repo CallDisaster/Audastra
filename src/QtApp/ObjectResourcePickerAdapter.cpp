@@ -73,6 +73,7 @@ struct Inputs {
     std::shared_ptr<const ObjectData::ObjectFieldSchema> schema;
     std::optional<MapData::StringTableDocument> strings;
     std::optional<DirectoryWorkspace> directory;
+    std::shared_ptr<const MapArchiveSession> archive; // 从内存答的会话；别的会话按路径另开一份
     std::filesystem::path archivePath, game;
     Services::ImportInventoryBinding importBinding;
     Services::ImportInventoryOverlay overlay;
@@ -194,6 +195,7 @@ std::shared_ptr<Inputs> Freeze(QtProject::EditorProject& p, const SourceStamp& s
     result->importBinding.assetRevision = result->revision;
     result->importBinding.contentScope = "effective-overlay";
     if (p.archiveSession_) {
+        if (p.archiveSession_->AnswersFromSnapshot()) result->archive = p.archiveSession_;
         result->archivePath = p.archiveSession_->SourcePath();
         result->importBinding.sourceSha256 = p.archiveSession_->SourceSha256();
     } else if (p.directorySnapshot_) {
@@ -242,7 +244,8 @@ CatalogResult Load(Inputs& inputs, Services::ObjectResourceOrigin origin, const 
     } else {
         std::optional<MapArchiveSession> archive;
         Result<std::shared_ptr<const Services::ImportInventorySnapshot>> inventory;
-        if (!inputs.archivePath.empty()) {
+        if (inputs.archive) inventory = Services::CaptureImportInventory(*inputs.archive, inputs.importBinding, inputs.overlay);
+        else if (!inputs.archivePath.empty()) {
             auto opened = MapArchiveSession::Open(inputs.archivePath);
             if (!opened.Succeeded()) return {std::nullopt, std::move(opened.diagnostics)};
             archive = std::move(*opened.value);

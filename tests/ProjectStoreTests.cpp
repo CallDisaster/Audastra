@@ -241,8 +241,9 @@ void TestProtectedSourcesAndAliases() {
     const auto protectedTarget = sourceDirectory / "output.forge";
     RequireCode(ProjectStore::Save(protectedTarget, Project(), options), "PROTECTED_SOURCE_TARGET");
     Require(!std::filesystem::exists(protectedTarget), "protected directory remains unchanged");
-    options.protectedSourcePaths = {sourceDirectory / "missing"};
-    RequireCode(ProjectStore::Save(temp.Path() / "outside.forge", Project(), options), "PROTECTED_SOURCE_UNAVAILABLE");
+    // 地图被移走了：没有会被误盖的来源，工程照样存得下。
+    options.protectedSourcePaths = {sourceDirectory / "missing.w3x", temp.Path() / "gone" / "map.w3x"};
+    RequireSuccess(ProjectStore::Save(temp.Path() / "outside.forge", Project(), options), "a source that is gone protects nothing");
 
     const auto source = temp.Path() / "source.forge";
     const auto first = ProjectStore::Save(source, Project());

@@ -10,6 +10,7 @@
 #include "Widgets/ObjectCatalogWidgets.h"
 #include "Widgets/ObjectTreeBrowser.h"
 
+#include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/IO/FileBytes.h"
 #include "../support/PluginPackageFixture.h"
@@ -243,7 +244,8 @@ void ObjectDirectEditTests::RealAudastraBatchNamesReadOnlyProjection() {
     project.mapEdits_ = std::make_unique<War3Map::MapData::MapDataEditSession>(*project.mapDocument_);
     project.objectUndoStacks_[0] = new QUndoStack(&project);
     QVERIFY(project.iconProvider_->SetGameRoot(gameRoot.toStdWString()));
-    QVERIFY(project.iconProvider_->SetMapArchive(sourceMap.toStdWString()));
+    auto icons = War3Map::Mpq::MpqArchive::OpenReadOnly(sourceMap.toStdWString()); QVERIFY(icons.Succeeded());
+    project.iconProvider_->SetMapArchive(std::make_shared<const War3Map::Mpq::MpqArchive>(std::move(*icons.value)));
     const auto nativeBefore = NativeObjectCodec(ObjectType::Unit).Serialize(*project.nativeObjectDocuments_[0]);
     QVERIFY(nativeBefore.Succeeded() && nativeBefore.value && *nativeBefore.value == nativeBytes);
     const auto lniFingerprint = project.objectDocuments_[0]->DocumentFingerprint();

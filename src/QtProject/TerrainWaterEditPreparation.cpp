@@ -48,11 +48,7 @@ bool SameSource(const EditorProject& project, const TerrainWaterEditRequest& req
 }
 
 Status VerifySourcePath(const TerrainWaterEditRequest& request) {
-    const auto& openedPath = request.archivePath.empty() ? request.projectRoot : request.archivePath;
-    std::error_code error;
-    const bool same = !openedPath.empty() && !request.sourcePath.empty()
-        && std::filesystem::equivalent(openedPath, request.sourcePath, error);
-    if (error || !same)
+    if (!TerrainWaterEditRequestPathCurrent(request))
         return Status::Failure("Terrain.Water", "TERRAIN_WATER_SOURCE_CHANGED",
             "当前打开路径与地形编辑来源快照不再指向同一文件或目录，请重新打开地图。");
     return Status::Ok();
@@ -77,6 +73,13 @@ Result<std::vector<std::byte>> ReadDirectoryTerrain(const WorkspaceSnapshot& sou
     return bytes;
 }
 } // namespace
+
+bool TerrainWaterEditRequestPathCurrent(const TerrainWaterEditRequest& request) {
+    if (request.archive && request.archive->AnswersFromSnapshot()) return true;
+    const auto& opened = request.archivePath.empty() ? request.projectRoot : request.archivePath;
+    std::error_code error;
+    return !opened.empty() && !request.sourcePath.empty() && std::filesystem::equivalent(opened, request.sourcePath, error) && !error;
+}
 
 Status VerifyTerrainWaterEditRequestSourcePath(const TerrainWaterEditRequest& request) {
     return VerifySourcePath(request);
@@ -195,7 +198,7 @@ Result<TerrainWaterEditCapture> LoadTerrainWaterEditResources(std::shared_ptr<co
         const auto target = prospective ? std::move(prospective) : request->terrain;
         const auto path = VerifyTerrainWaterEditRequestSourcePath(*request);
         if (!path.Succeeded()) return {std::nullopt, path.diagnostics};
-        if (readSource && (!request->archive || !readSource->HasSourceCaptureLease()
+        if (readSource && (!request->archive || !readSource->CapturesAreFixed()
             || !request->archive->HasSameSourceIdentity(*readSource)))
             return Capture::Failure("Terrain.Water", "TERRAIN_WATER_SOURCE_CHANGED", "只读来源不属于本笔冻结的原文件身份。");
         const auto retained = readSource ? readSource->TerrainReadSourceBudgetBytes() : 0;
@@ -260,7 +263,7 @@ Status VerifyTerrainWaterEditResources(const TerrainWaterEditCapture& capture, s
         const auto& request = *capture.request;
         const auto path = VerifyTerrainWaterEditRequestSourcePath(request);
         if (!path.Succeeded()) return path;
-        if (readSource && (!request.archive || !readSource->HasSourceCaptureLease()
+        if (readSource && (!request.archive || !readSource->CapturesAreFixed()
             || !request.archive->HasSameSourceIdentity(*readSource)))
             return Status::Failure("Terrain.Water", "TERRAIN_WATER_SOURCE_CHANGED", "本笔复核的只读来源身份已变化。");
         const auto maximumBytes = capture.maximumBytes ? capture.maximumBytes : request.maximumBytes;

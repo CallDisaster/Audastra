@@ -1,6 +1,7 @@
 #include "War3MapCore/ProjectStore.h"
 
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/IO/SharedFile.h"
 #include "War3MapCore/Text/Utf8Scalar.h"
 
 #include <Windows.h>
@@ -310,8 +311,12 @@ Status PinProtectedSources(const ProjectSaveOptions& options, const std::filesys
         if (path.empty()) continue;
         auto lease = std::make_unique<FileHandle>(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
-        if (!lease->Valid()) return Status::Failure("ProjectStore", "PROTECTED_SOURCE_UNAVAILABLE",
-            "无法确认受保护来源的实际身份，工程保存未执行。");
+        if (!lease->Valid()) {
+            // 来源这时不在：地图被移走、删掉了，或者别的编辑器正换到一半。没有会被误盖的东西。
+            if (IO::MeansNoFile(GetLastError())) continue;
+            return Status::Failure("ProjectStore", "PROTECTED_SOURCE_UNAVAILABLE",
+                "无法确认受保护来源的实际身份，工程保存未执行。");
+        }
         const auto resolved = FinalPath(lease->Get());
         BY_HANDLE_FILE_INFORMATION info{};
         if (!resolved.Succeeded() || !GetFileInformationByHandle(lease->Get(), &info)) return Status::Failure(
@@ -322,7 +327,8 @@ Status PinProtectedSources(const ProjectSaveOptions& options, const std::filesys
                 "工程目标位于只读源文件或源目录中，不允许覆盖来源。");
         }
         identities.push_back(info);
-        leases.push_back(std::move(lease));
+        // 目录一直占到写完，免得中途改名；地图认过身份就放开，写一个大工程要好几秒，别的编辑器正好要存它就存不进去。
+        if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) leases.push_back(std::move(lease));
     }
     return Status::Ok();
 }

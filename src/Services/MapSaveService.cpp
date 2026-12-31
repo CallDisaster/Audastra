@@ -500,8 +500,9 @@ void MapSaveService::Execute(MapSaveTask& task, const Progress& progress, bool p
             }
         }
         if (task.inPlace && !task.target.empty()) {
-            std::error_code pathError;
-            if (!std::filesystem::equivalent(task.target, task.sourcePath, pathError) || pathError) {
+            std::error_code pathError; // 文件已被移走时只能按路径认
+            if (task.target.lexically_normal() != task.sourcePath.lexically_normal()
+                && (!std::filesystem::equivalent(task.target, task.sourcePath, pathError) || pathError)) {
                 Error(task, "SAVE_SOURCE_MISMATCH", "原地保存目标与冻结的源归档不一致。");
                 return;
             }

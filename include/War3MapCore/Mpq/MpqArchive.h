@@ -133,6 +133,8 @@ public:
         std::shared_ptr<const std::vector<std::byte>> bytes,
         const std::filesystem::path& diagnosticPath = {},
         const MpqOpenLimits& limits = {});
+    // 从内存打开的，它那份字节；从文件打开的为空。
+    [[nodiscard]] const std::shared_ptr<const std::vector<std::byte>>& MemoryBytes() const noexcept;
 
     // 按名字（如 "war3map.w3u"）判断是否存在。名字大小写不敏感，'/' 等价于 '\'。
     [[nodiscard]] bool HasFile(std::string_view name) const;

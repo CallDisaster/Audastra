@@ -3519,49 +3519,36 @@ void WorldModuleTests::ReadOnlyArchiveLoadsTerrainAndRejectsIdenticalReplacement
     QVERIFY(!project.archiveSession_ && !project.directorySnapshot_);
     const auto afterRead = Sha256File(path); QVERIFY(afterRead.Succeeded()); QCOMPARE(*afterRead.value, *digest.value);
 
-    const auto retired = std::filesystem::path(directory.filePath(QStringLiteral("retired.w3x")).toStdWString());
+    // 不占着文件：别的程序照常把它换掉。看到的还是打开时的那一份，手里的读取器和新开的读取器都读得到。
     std::error_code replacementError;
-    std::filesystem::rename(path, retired, replacementError);
-    QVERIFY2(!replacementError, replacementError.message().c_str());
-    QVERIFY(std::filesystem::copy_file(retired, path, replacementError));
-    QVERIFY2(!replacementError, replacementError.message().c_str());
-    const auto replacementSha = Sha256File(path); QVERIFY(replacementSha.Succeeded()); QCOMPARE(*replacementSha.value, *digest.value);
-    QVERIFY(!project.readOnlyArchive_->VerifyUnchanged().Succeeded());
-    QVERIFY(!project.CheckProjectSources().Succeeded());
-    QVERIFY(project.sourceChangeConfirmed_ && project.sourceChangeSuspected_);
-    QVERIFY(!project.ReadMapMember("war3map.w3e").Succeeded());
-    QVERIFY(!CaptureWorldTerrainSources(project).Succeeded());
-    QVERIFY(!(*reader.value)->VerifyCurrentSource().Succeeded());
-    QVERIFY(!WorldResourceReader::Open(*captured.value).Succeeded()); // 不借旧reader也必须核对捕获时的文件身份。
-    QVERIFY(!WorldResourceReader::Open(*captured.value, reader.value->get()).Succeeded());
-    std::shared_ptr<WorldTerrainCache> staleCache;
-    const auto staleTerrain = LoadWorldTerrain(members[1].data, captured, {}, {}, &staleCache);
-    QVERIFY(!staleTerrain.Succeeded()); QVERIFY(!staleCache);
-    QCOMPARE(staleTerrain.diagnostics.front().code, std::string("MPQ_SOURCE_CHANGED"));
-    const auto recapturedTerrain = LoadWorldTerrain(members[1].data, CaptureWorldTerrainSources(project), {}, {}, &staleCache);
-    QVERIFY(!recapturedTerrain.Succeeded()); QVERIFY(!staleCache);
-    QCOMPARE(recapturedTerrain.diagnostics.front().code, std::string("MPQ_SOURCE_CHANGED"));
-    // 上层世界页不能把仍在内存中的 W3E 降为一次成功的高度预览。
-    {
-        BackendState state; activeBackend = &state;
-        WorldModule module(project, &backend);
-        auto* page = module.Widget(); state.viewport = module.Viewport(); page->resize(800, 600); page->show();
-        QTRY_VERIFY(module.TerrainLoadFailed());
-        QCOMPARE(module.Viewport()->VertexCount(), std::size_t{0});
-        QCOMPARE(state.terrainSubmits, 0);
-    }
-    project.LoadMapDocument(); QVERIFY(!project.mapDocument_ && !project.mapEdits_);
+    QVERIFY(std::filesystem::remove(path, replacementError)); QVERIFY2(!replacementError, replacementError.message().c_str());
+    auto others = members; others.back().data = std::vector<std::byte>(7, std::byte{0x55});
+    QVERIFY(WriteVerifiedArchive(path, others).Succeeded());
+    QVERIFY(project.CheckProjectSources().Succeeded());
+    QCOMPARE(*project.ReadMapMember("war3map.w3e").value, members[1].data);
+    QVERIFY(SameWorldTerrainSources(*captured.value, *CaptureWorldTerrainSources(project).value));
+    QVERIFY((*reader.value)->VerifyCurrentSource().Succeeded());
+    auto late = WorldResourceReader::Open(*captured.value); QVERIFY(late.Succeeded());
+    for (auto* read : {reader.value->get(), late.value->get()})
+        QCOMPARE(read->Resolver().Read("Imported/marker.bin").value->bytes, marker);
+    std::shared_ptr<WorldTerrainCache> cache;
+    QVERIFY(LoadWorldTerrain(members[1].data, captured, {}, {}, &cache).Succeeded());
+    project.LoadMapDocument(); QVERIFY(project.mapDocument_ && project.mapEdits_);
 
-    // 显式重新打开才可接受新文件；旧捕获由自身的绑定维持失效，不随Project重新绑定复活。
+    // 重新打开才是新文件的内容，两份来源不混用。
+    std::filesystem::remove(path);
+    QVERIFY(WriteVerifiedArchive(path, members).Succeeded());
+    {
+        QFile file(QString::fromStdWString(path.wstring())); QVERIFY(file.open(QIODevice::Append) && file.write("TAIL") == 4);
+    }
     auto replacement = MpqWorkspace::OpenReadOnly(path); QVERIFY(replacement.Succeeded());
     project.readOnlyArchive_ = std::make_shared<MpqWorkspace>(std::move(*replacement.value));
     project.LoadMapDocument(); project.ResetEditTracking();
-    QVERIFY(project.mapDocument_ && project.mapEdits_ && project.CheckProjectSources().Succeeded());
     const auto rebound = CaptureWorldTerrainSources(project); QVERIFY(rebound.Succeeded());
-    QCOMPARE(rebound.value->archiveSha, captured.value->archiveSha);
-    QVERIFY(!SameWorldTerrainSources(*captured.value, *rebound.value));
+    QVERIFY(rebound.value->archiveSha != captured.value->archiveSha && !SameWorldTerrainSources(*captured.value, *rebound.value));
     QVERIFY(WorldResourceReader::Open(*rebound.value).Succeeded());
-    QVERIFY(!WorldResourceReader::Open(*captured.value).Succeeded());
+    auto mixed = *captured.value; mixed.readOnlyArchive = rebound.value->readOnlyArchive;
+    QVERIFY(!WorldResourceReader::Open(mixed).Succeeded());
     QVERIFY(!project.archiveSession_ && !project.PrepareMapSave(mapTarget, false));
 }
 

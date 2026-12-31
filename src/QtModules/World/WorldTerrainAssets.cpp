@@ -340,7 +340,7 @@ bool HasBlightMaskAlpha(const Render::TerrainAtlasSnapshot& atlas) {
 
 bool SameWorldTerrainSources(const WorldTerrainSources& a, const WorldTerrainSources& b) {
     return a.archivePath == b.archivePath && a.archiveSha == b.archiveSha && a.gameRoot == b.gameRoot
-        && a.readOnlyArchive == b.readOnlyArchive
+        && a.readOnlyArchive == b.readOnlyArchive && static_cast<bool>(a.session) == static_cast<bool>(b.session)
         && a.mainTileset == b.mainTileset && a.entries.size() == b.entries.size()
         && std::equal(a.entries.begin(), a.entries.end(), b.entries.begin(), [](const auto& x, const auto& y) {
             // 两侧快照均保活immutable owner，比较期间不会发生释放后的地址复用。
@@ -363,13 +363,8 @@ Result<WorldTerrainSources> CaptureWorldTerrainSources(const QtProject::EditorPr
     if (project.archiveSession_) {
         result.archivePath = project.archiveSession_->SourcePath();
         result.archiveSha = project.archiveSession_->SourceSha256();
+        if (project.archiveSession_->AnswersFromSnapshot()) result.session = project.archiveSession_;
     } else {
-        const auto verified = project.readOnlyArchive_->VerifyUnchanged();
-        if (!verified.Succeeded()) return {std::nullopt, verified.diagnostics};
-        std::error_code error;
-        if (project.sourceArchivePath_.empty()
-            || !std::filesystem::equivalent(project.sourceArchivePath_, project.readOnlyArchive_->SourcePath(), error) || error)
-            return Result<WorldTerrainSources>::Failure("World", "WORLD_ASSET_SOURCE_CHANGED", "地图路径与只读资源绑定不一致。");
         result.archivePath = project.readOnlyArchive_->SourcePath();
         result.archiveSha = project.readOnlyArchive_->SourceSha256();
         result.readOnlyArchive = project.readOnlyArchive_;
@@ -429,11 +424,12 @@ private:
 };
 } // namespace
 
-// 后台线程独占：地图只读租约 + 归档 + 导入快照 + 游戏包，按“会话导入 → 地图 → 游戏”解析。
+// 后台线程独占：地图（会话或只能看的图，都在内存里；都没有时是租约 + 归档）+ 导入快照 + 游戏包，按“会话导入 → 地图 → 游戏”解析。
 struct WorldResourceReader::State {
     WorldTerrainSources sources;
-    std::shared_ptr<const ReadLease> lease;
-    std::optional<Mpq::MpqArchive> archive;
+    std::shared_ptr<const ReadLease> lease;  // 地图在内存里时不开文件，这两项都没有
+    std::optional<Mpq::MpqArchive> opened;
+    const Mpq::MpqArchive* archive = nullptr; // 来源带会话时没有
     std::map<std::string, WorldAssetEntry, std::less<>> entries;
     // 地图 (listfile) 列出的成员；不在其中的成员只能按名字哈希找到（加密/优化地图常删去清单）。
     std::set<std::string, std::less<>> listedArchive;
@@ -445,6 +441,31 @@ struct WorldResourceReader::State {
     bool animationReads = false;
     std::mutex frameVerifyMutex; // 逐帧核对可能与界面线程的当场核对并发；只保护下面的通知状态。
     DirectoryChangeWatch frameChanges;
+
+    [[nodiscard]] bool FromMemory() const noexcept { return sources.session || sources.readOnlyArchive; }
+    void Use(const Mpq::MpqArchive& map) {
+        archive = &map;
+        for (const auto& name : map.RawListfileNames())
+            if (const auto key = Resources::CanonicalImportPath(name); key.Succeeded()) listedArchive.insert(*key.value);
+    }
+    // 图里有、清单没列出的文件，与游戏一样按名字哈希找得到；清单列出但工程里已移除或改名的不算。
+    [[nodiscard]] bool Unlisted(std::string_view canonical) const {
+        if (sources.session) return !sources.session->HasMember(canonical) && !sources.session->OpenedDirectoryLacks(canonical);
+        return !listedArchive.contains(canonical) && archive->HasFile(canonical);
+    }
+    [[nodiscard]] Result<std::vector<std::byte>> ReadMap(std::string_view name, std::size_t maxBytes) const {
+        if (!sources.session) return archive->ReadFileBounded(name, maxBytes);
+        ArchiveExactMemberLimits limits;
+        limits.memberCount = 1;
+        limits.memberBytes = limits.totalBytes = std::min(maxBytes, kArchiveExactMemberHardBytes);
+        auto member = sources.session->ReadExactMember(std::string(name), limits);
+        if (!member.Succeeded() || !member.value) return {std::nullopt, std::move(member.diagnostics)};
+        if (!member.value->present)
+            return Result<std::vector<std::byte>>::Failure("World", "WORLD_ASSET_MISSING", "地图里没有 " + std::string(name) + "。");
+        return Result<std::vector<std::byte>>::Success(std::move(member.value->bytes));
+    }
+    // 占住地图文件不让写，确认它就是捕获时的那一份，再在上面建解析器。
+    [[nodiscard]] Status OpenFile(const State* verified, OpenTimings* timings);
 };
 
 WorldResourceReader::WorldResourceReader() : state_(std::make_unique<State>()) {}
@@ -455,15 +476,13 @@ bool WorldResourceReader::MatchesSources(const WorldTerrainSources& sources) con
 }
 
 Status WorldResourceReader::VerifyCurrentSource() const {
-    if (state_->sources.readOnlyArchive) {
-        const auto verified = state_->sources.readOnlyArchive->VerifyUnchanged();
-        if (!verified.Succeeded()) return verified;
+    if (!state_->FromMemory()) {
+        ReadLease current(state_->sources.archivePath);
+        if (current.handle == INVALID_HANDLE_VALUE || !state_->lease)
+            return Status::Failure("World", "WORLD_ASSET_SOURCE_CHANGED", "地图资源来源已不可验证，请重新加载地形。");
+        if (!SameFile(*state_->lease, current)) return Status::Failure("World", "WORLD_ASSET_SOURCE_CHANGED",
+            "地图资源来源已被替换，请重新加载地形。");
     }
-    ReadLease current(state_->sources.archivePath);
-    if (current.handle == INVALID_HANDLE_VALUE || !state_->lease)
-        return Status::Failure("World", "WORLD_ASSET_SOURCE_CHANGED", "地图资源来源已不可验证，请重新加载地形。");
-    if (!SameFile(*state_->lease, current)) return Status::Failure("World", "WORLD_ASSET_SOURCE_CHANGED",
-        "地图资源来源已被替换，请重新加载地形。");
     const auto animation = state_->animationGuard.Verify();
     return animation.Succeeded() && state_->heightGuard ? state_->heightGuard->Verify() : animation;
 }
@@ -472,8 +491,8 @@ Status WorldResourceReader::VerifyCurrentSourceForFrame() const {
     // 监视集由登记文件数与高度规则身份确定；有新登记或换了规则即重新建立并完整核对。
     const auto key = (state_->animationGuard.Count() + 1) * 1000003u ^ std::hash<const void*>{}(state_->heightGuard.get());
     if (state_->frameChanges.Quiet(key)) return Status::Ok();
-    std::vector<std::filesystem::path> files{state_->sources.archivePath};
-    if (state_->sources.readOnlyArchive) files.push_back(state_->sources.readOnlyArchive->SourcePath());
+    std::vector<std::filesystem::path> files;
+    if (!state_->FromMemory()) files.push_back(state_->sources.archivePath);
     for (auto& path : state_->animationGuard.Paths()) files.push_back(std::move(path));
     if (state_->heightGuard) for (auto& path : state_->heightGuard->Paths()) files.push_back(std::move(path));
     // 先建通知再核对：核对期间发生的变化也会让下一次照常核对。
@@ -484,15 +503,16 @@ Status WorldResourceReader::VerifyCurrentSourceForFrame() const {
 }
 
 Result<std::vector<std::byte>> WorldResourceReader::ReadMapArchiveMember(std::string_view path, std::size_t maxBytes) {
-    if (!state_->archive || !state_->archive->HasFile(path))
+    const auto& session = state_->sources.session;
+    if (session ? !session->HasMember(path) && session->OpenedDirectoryLacks(path) : !state_->archive || !state_->archive->HasFile(path))
         return Result<std::vector<std::byte>>::Failure("World", "WORLD_MAP_MEMBER_MISSING", "地图归档里没有 " + std::string(path));
-    return state_->archive->ReadFileBounded(path, maxBytes);
+    return state_->ReadMap(path, maxBytes);
 }
 
 Result<std::vector<ArchiveExactMember>> WorldResourceReader::ReadHeightMembers(
     std::span<const std::string> names, const ArchiveExactMemberLimits& limits) const try {
     using Output = Result<std::vector<ArchiveExactMember>>;
-    if (!state_->archive || names.size() > limits.memberCount)
+    if ((!state_->archive && !state_->sources.session) || names.size() > limits.memberCount)
         return Output::Failure("World", "WORLD_HEIGHT_RULE_SOURCE", "坡道高度规则缺少已锁定地图来源或成员预算。");
     std::vector<ArchiveExactMember> output;
     output.reserve(names.size());
@@ -501,8 +521,7 @@ Result<std::vector<ArchiveExactMember>> WorldResourceReader::ReadHeightMembers(
         const auto key = Resources::CanonicalImportPath(name);
         if (!key.Succeeded() || !key.value) return {{}, key.diagnostics};
         const auto found = state_->entries.find(*key.value);
-        const bool present = found != state_->entries.end()
-            || (!state_->listedArchive.contains(*key.value) && state_->archive->HasFile(*key.value));
+        const bool present = found != state_->entries.end() || state_->Unlisted(*key.value);
         ArchiveExactMember member{name, present, {}};
         if (present) {
             const auto remaining = std::min(limits.memberBytes, limits.totalBytes - used);
@@ -513,8 +532,7 @@ Result<std::vector<ArchiveExactMember>> WorldResourceReader::ReadHeightMembers(
                 read = Result<std::vector<std::byte>>::Success(*found->second.ownedPayload);
             } else if (found != state_->entries.end() && !found->second.diskPath.empty())
                 read = ReadDisk(found->second.diskPath, remaining);
-            else read = state_->archive->ReadFileBounded(
-                found == state_->entries.end() ? *key.value : found->second.archivePath, remaining);
+            else read = state_->ReadMap(found == state_->entries.end() ? *key.value : found->second.archivePath, remaining);
             if (!read.Succeeded() || !read.value) return {{}, read.diagnostics};
             if (read.value->size() > remaining)
                 return Output::Failure("World", "WORLD_HEIGHT_RULE_BUDGET", "坡道高度规则超过累计读取预算。");
@@ -532,8 +550,10 @@ Result<std::shared_ptr<const WorldTerrainHeightRules>> WorldResourceReader::Capt
     const auto current = VerifyCurrentSource();
     if (!current.Succeeded()) return {{}, current.diagnostics};
     auto guard = std::make_shared<Render::AnimationSourceGuard>();
-    const auto map = guard->Watch(state_->sources.archivePath);
-    if (!map.Succeeded()) return {{}, map.diagnostics};
+    if (!state_->FromMemory()) {
+        const auto map = guard->Watch(state_->sources.archivePath);
+        if (!map.Succeeded()) return {{}, map.diagnostics};
+    }
     bool needsGame = false;
     // 和Core同一固定profile清单；owned覆盖由sources保活，磁盘覆盖持有拒写租约。
     // 游戏同名loose入口在捕获时拒绝，此处登记其缺失，后来出现即使缓存失效。
@@ -545,8 +565,7 @@ Result<std::shared_ptr<const WorldTerrainHeightRules>> WorldResourceReader::Capt
             if (!absent.Succeeded()) return {{}, absent.diagnostics};
         }
         const auto found = state_->entries.find(*key.value);
-        needsGame |= found == state_->entries.end()
-            && (state_->listedArchive.contains(*key.value) || !state_->archive->HasFile(*key.value));
+        needsGame |= found == state_->entries.end() && !state_->Unlisted(*key.value);
         if (found != state_->entries.end() && !found->second.ownedPayload && !found->second.diskPath.empty()) {
             const auto file = guard->Watch(found->second.diskPath);
             if (!file.Succeeded()) return {{}, file.diagnostics};
@@ -662,6 +681,44 @@ std::function<Result<Render::AnimationResourceReader>()> WorldPrefetchReaderFact
     };
 }
 
+Status WorldResourceReader::State::OpenFile(const State* verified, OpenTimings* timings) {
+    const auto fail = [](std::string code, std::string message) { return Status::Failure("World", std::move(code), std::move(message)); };
+    lease = std::make_shared<const ReadLease>(sources.archivePath);
+    if (lease->handle == INVALID_HANDLE_VALUE) return fail("WORLD_ASSET_SOURCE", "地图来源无法取得只读资源租约。");
+    if (verified) {
+        // 两份GENERIC_READ租约都不共享写访问：原文件从完整SHA验证到新租约取得始终
+        // 禁止内容写入。比较冻结身份而不是路径存在，rename替换即便字节相同也拒绝。
+        if (verified->sources.archiveSha != sources.archiveSha || !verified->lease || !SameFile(*verified->lease, *lease))
+            return fail("WORLD_ASSET_SOURCE_CHANGED", "地图来源与已验证的只读租约不一致，请重新加载地形。");
+        if (timings) timings->verifiedArchiveReused = true;
+        if (DiagnosticTrace::observer.load()) DiagnosticTrace::Event("world-archive-source/verified-lease-reused");
+    } else if (HeldByVerifiedLease(*lease, sources.archiveSha)) {
+        if (timings) timings->verifiedArchiveReused = true;
+        if (DiagnosticTrace::observer.load()) DiagnosticTrace::Event("world-archive-source/verified-lease-shared");
+    } else {
+        const auto bytes = (std::uint64_t(lease->identity.nFileSizeHigh) << 32) | lease->identity.nFileSizeLow;
+        const auto hashStarted = ResourceStampNs();
+        // 整图散列：诊断记录里按这一行数次数；落在界面线程上时卡顿记录也会写明。
+        const auto hash = [&] {
+            RunLog::SlowScope slow("世界页：校验整张地图");
+            return Sha256Handle(lease->handle);
+        }();
+        const auto hashNs = ResourceStampNs() - hashStarted;
+        if (DiagnosticTrace::observer.load())
+            DiagnosticTrace::Event("world-archive-source/full-hash;bytes=" + std::to_string(bytes) + ";ms=" + std::to_string(hashNs / 1000000));
+        if (timings) { timings->hashNs = hashNs; timings->hashedBytes = bytes; }
+        if (!hash.Succeeded()) return {hash.diagnostics};
+        if (*hash.value != sources.archiveSha) return fail("WORLD_ASSET_SOURCE_CHANGED", "地图来源已变化，请重新加载地形。");
+    }
+    RememberVerifiedLease(lease, sources.archiveSha);
+    const auto archiveStarted = ResourceStampNs();
+    auto read = Mpq::MpqArchive::OpenReadOnlyHandle(lease->handle, sources.archivePath);
+    if (timings) timings->archiveNs = ResourceStampNs() - archiveStarted;
+    if (!read.Succeeded()) return {read.diagnostics};
+    Use(opened.emplace(std::move(*read.value)));
+    return Status::Ok();
+}
+
 Result<std::unique_ptr<WorldResourceReader>> WorldResourceReader::Open(const WorldTerrainSources& sources,
     const WorldResourceReader* verifiedSource, OpenTimings* timings) {
     using Reader = std::unique_ptr<WorldResourceReader>;
@@ -677,55 +734,15 @@ Result<std::unique_ptr<WorldResourceReader>> WorldResourceReader::Open(const Wor
     Reader reader(new WorldResourceReader);
     auto& state = *reader->state_;
     state.sources = sources;
-    state.lease = std::make_shared<const ReadLease>(sources.archivePath);
-    if (state.lease->handle == INVALID_HANDLE_VALUE) return fail("WORLD_ASSET_SOURCE", "地图来源无法取得只读资源租约。");
-    if (sources.readOnlyArchive) {
-        const auto verified = sources.readOnlyArchive->VerifySourceHandle(state.lease->handle);
-        if (!verified.Succeeded()) return {std::nullopt, verified.diagnostics};
-        if (sources.archiveSha != sources.readOnlyArchive->SourceSha256())
-            return fail("WORLD_ASSET_SOURCE_CHANGED", "地图资源摘要与只读绑定不一致。");
-        if (timings) timings->verifiedArchiveReused = true;
-        if (DiagnosticTrace::observer.load()) DiagnosticTrace::Event("world-archive-source/read-only-binding");
-    } else if (verifiedSource) {
-        // 两份GENERIC_READ租约都不共享写访问：原文件从完整SHA验证到新租约取得始终
-        // 禁止内容写入。比较冻结身份而不是路径存在，rename替换即便字节相同也拒绝。
-        const auto& verified = *verifiedSource->state_;
-        if (verified.sources.archiveSha != sources.archiveSha || !verified.lease
-            || !SameFile(*verified.lease, *state.lease))
-            return fail("WORLD_ASSET_SOURCE_CHANGED", "地图来源与已验证的只读租约不一致，请重新加载地形。");
-        if (timings) timings->verifiedArchiveReused = true;
-        if (DiagnosticTrace::observer.load()) DiagnosticTrace::Event("world-archive-source/verified-lease-reused");
-    } else if (HeldByVerifiedLease(*state.lease, sources.archiveSha)) {
-        if (timings) timings->verifiedArchiveReused = true;
-        if (DiagnosticTrace::observer.load()) DiagnosticTrace::Event("world-archive-source/verified-lease-shared");
-    } else {
-        const auto hashStarted = ResourceStampNs();
-        // 整图散列：诊断记录里按这一行数次数；落在界面线程上时卡顿记录也会写明。
-        const auto hash = [&] {
-            RunLog::SlowScope slow("世界页：校验整张地图");
-            return Sha256Handle(state.lease->handle);
-        }();
-        if (DiagnosticTrace::observer.load())
-            DiagnosticTrace::Event("world-archive-source/full-hash;bytes="
-                + std::to_string((std::uint64_t(state.lease->identity.nFileSizeHigh) << 32) | state.lease->identity.nFileSizeLow)
-                + ";ms=" + std::to_string((ResourceStampNs() - hashStarted) / 1000000));
-        if (timings) {
-            timings->hashNs = ResourceStampNs() - hashStarted;
-            timings->hashedBytes = (std::uint64_t(state.lease->identity.nFileSizeHigh) << 32)
-                | state.lease->identity.nFileSizeLow;
-        }
-        if (!hash.Succeeded()) return {std::nullopt, hash.diagnostics};
-        if (*hash.value != sources.archiveSha) return fail("WORLD_ASSET_SOURCE_CHANGED", "地图来源已变化，请重新加载地形。");
-    }
-    if (!sources.readOnlyArchive) RememberVerifiedLease(state.lease, sources.archiveSha);
-    const auto archiveStarted = ResourceStampNs();
     const auto memoryBefore = DiagnosticTrace::observer.load() ? PrivateMemoryKib() : 0;
-    auto archive = Mpq::MpqArchive::OpenReadOnlyHandle(state.lease->handle, sources.archivePath);
-    if (timings) timings->archiveNs = ResourceStampNs() - archiveStarted;
-    if (!archive.Succeeded()) return {std::nullopt, archive.diagnostics};
-    state.archive.emplace(std::move(*archive.value));
-    for (const auto& name : state.archive->RawListfileNames())
-        if (const auto key = CanonicalImportPath(name); key.Succeeded()) state.listedArchive.insert(*key.value);
+    if (state.FromMemory()) {
+        if ((sources.session ? sources.session->SourceSha256() : sources.readOnlyArchive->SourceSha256()) != sources.archiveSha)
+            return fail("WORLD_ASSET_SOURCE_CHANGED", "地图资源摘要与打开着的地图不一致。");
+        if (!sources.session) state.Use(sources.readOnlyArchive->Archive());
+        if (timings) timings->verifiedArchiveReused = true;
+        if (DiagnosticTrace::observer.load()) DiagnosticTrace::Event("world-archive-source/open-map");
+    } else if (const auto opened = state.OpenFile(verifiedSource ? verifiedSource->state_.get() : nullptr, timings); !opened.Succeeded())
+        return {std::nullopt, opened.diagnostics};
     for (const auto& entry : sources.entries) {
         if (entry.ambiguous) return fail("WORLD_ASSET_CONFLICT", "地图资源快照包含歧义路径，地图资源未启用。");
         if (entry.size < 0 || (entry.ownedPayload && static_cast<std::uint64_t>(entry.size) != entry.ownedPayload->size()))
@@ -749,18 +766,14 @@ Result<std::unique_ptr<WorldResourceReader>> WorldResourceReader::Open(const Wor
     mapSource.id = "world-map-" + sources.archiveSha;
     mapSource.layer = ResourceLayer::MapImport;
     mapSource.priority = ResourcePriority::MapArchive;
-    // 清单之外的成员与游戏一样按名字哈希读取；清单列出但工程里已移除或改名的成员不回退到原归档。
-    const auto unlisted = [shared](std::string_view path) {
-        return !shared->listedArchive.contains(path) && shared->archive->HasFile(path);
-    };
-    mapSource.probe = [shared, unlisted](std::string_view path) {
-        return Result<ResourceProbe>::Success(shared->entries.contains(path) || unlisted(path)
+    mapSource.probe = [shared](std::string_view path) {
+        return Result<ResourceProbe>::Success(shared->entries.contains(path) || shared->Unlisted(path)
             ? ResourceProbe{ResourceProbeState::Found, std::string(path)} : ResourceProbe{});
     };
-    mapSource.readWithProvenance = [shared, unlisted](std::string_view path) -> Result<ResourceReadResult> {
+    mapSource.readWithProvenance = [shared](std::string_view path) -> Result<ResourceReadResult> {
         const auto found = shared->entries.find(path);
         if (found == shared->entries.end()) {
-            if (unlisted(path)) return WithReadProvenance(shared->archive->ReadFileBounded(path, kResourceLimit),
+            if (shared->Unlisted(path)) return WithReadProvenance(shared->ReadMap(path, kResourceLimit),
                 ResourceReadOrigin::MapArchive, ResourcePathText(shared->sources.archivePath),
                 std::string(path), shared->sources.archiveSha);
             return Result<ResourceReadResult>::Failure("World", "WORLD_ASSET_MISSING", "资源快照内没有所请求的地图成员。");
@@ -775,7 +788,7 @@ Result<std::unique_ptr<WorldResourceReader>> WorldResourceReader::Open(const Wor
         }
         if (!found->second.diskPath.empty()) return WithReadProvenance(ReadDisk(found->second.diskPath),
             ResourceReadOrigin::SessionFile, ResourcePathText(found->second.diskPath), std::string(path), shared->sources.archiveSha);
-        return WithReadProvenance(shared->archive->ReadFileBounded(found->second.archivePath, kResourceLimit),
+        return WithReadProvenance(shared->ReadMap(found->second.archivePath, kResourceLimit),
             ResourceReadOrigin::MapArchive, ResourcePathText(shared->sources.archivePath),
             found->second.archivePath, shared->sources.archiveSha);
     };

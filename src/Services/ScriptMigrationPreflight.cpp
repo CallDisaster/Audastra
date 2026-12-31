@@ -67,7 +67,7 @@ Result<ScriptMigrationReport> InspectScriptMigration(const MapArchiveSession& ar
         return fail("MIGRATION_SOURCE_STALE", "请求未绑定当前归档的 SHA-256。");
     if (target != ScriptMigrationTarget::ClassicJass && target != ScriptMigrationTarget::Lua)
         return fail("MIGRATION_TARGET_INVALID", "未知迁移目标。");
-    const auto verified = archive.VerifySourceUnchanged();
+    const auto verified = archive.VerifyCaptureSource();
     if (!verified.Succeeded()) return {std::nullopt, verified.diagnostics};
     try {
         ScriptMigrationReport report;
@@ -182,7 +182,7 @@ Result<ScriptMigrationReport> InspectScriptMigration(const MapArchiveSession& ar
             + std::to_string(static_cast<int>(target)) + ":" + (catalog ? "catalog:" : "no-catalog:") + report.catalogSha256);
         if (!identity.Succeeded()) return {std::nullopt, identity.diagnostics};
         report.reportIdentity = *identity.value;
-        const auto after = archive.VerifySourceUnchanged();
+        const auto after = archive.VerifyCaptureSource();
         if (!after.Succeeded()) return {std::nullopt, after.diagnostics};
         return Result<ScriptMigrationReport>::Success(std::move(report));
     } catch (const std::bad_alloc&) { return fail("MIGRATION_ALLOCATION_FAILED", "迁移预检内存不足，未生成报告。"); }

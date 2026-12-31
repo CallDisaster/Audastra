@@ -361,11 +361,18 @@ void OpaqueHeaderAndChangedSource() {
     (void)Good(session->Apply(session->Revision(), settings));
     const auto refused = temporary.path / "opaque-refused.w3n";
     Require(!session->Save(session->Revision(), refused, false).Succeeded() && !std::filesystem::exists(refused), "unsupported anonymous-header update leaves no output");
+    // 打开以后文件被别的程序改了：不盖掉那边存的；另存得到的是打开时的那一份加上这里的修改。
     auto stale = Good(CampaignSession::Open(source));
+    settings.info = stale->Info(); settings.info.description = "changed after the outside save";
+    (void)Good(stale->Apply(stale->Revision(), settings));
     bytes.at(400) = std::byte{0xb8}; Write(source, bytes);
-    const auto target = temporary.path / "source-changed.w3n";
+    const auto outside = Good(Sha256File(source));
     const auto revision = stale->Revision();
-    Require(!stale->Save(revision, target, false).Succeeded() && stale->Revision() == revision && !std::filesystem::exists(target), "external change refuses save without publishing");
+    Require(!stale->Save(revision, {}, true).Succeeded() && stale->Revision() == revision && Good(Sha256File(source)) == outside, "the outside save is not overwritten");
+    const auto target = temporary.path / "source-changed.w3n";
+    (void)Good(stale->Save(revision, target, false));
+    Require(Good(CampaignSession::Open(target))->Info().description == "changed after the outside save"
+        && Good(Good(Mpq::MpqArchive::OpenReadOnly(target)).ReadFile("hidden.bin")) == members[1].data && Good(Sha256File(source)) == outside, "saved beside it from the opened content");
     NoPartial(temporary.path);
 }
 } // namespace

@@ -100,10 +100,13 @@ enum class SourceFileState {
     Missing, // 没有这个文件了
     Busy     // 正被别的程序写着或独占着，这会儿说不准
 };
+// 读一遍 path 现在的内容，和 sha256 比。不拦别的程序读写删；大图要读几百 MB，放在后台线程。
+[[nodiscard]] SourceFileState LookAtMapFile(const std::filesystem::path& path, const std::string& sha256,
+    const ProjectSaveControl* control = nullptr);
 
 struct InPlaceSaveResult {
     ArchiveSaveResult written;                        // path 为源地图路径
-    std::filesystem::path backup;                     // 保存前的原图
+    std::filesystem::path backup;                     // 保存前的原图；原来的文件没有了时为空
     std::vector<std::filesystem::path> prunedBackups; // 超出保留数被删除的旧备份
 };
 
@@ -152,9 +155,9 @@ public:
     [[nodiscard]] static Result<MapArchiveSession> Open(const std::filesystem::path& path,
         const ProjectSaveControl* control = nullptr, const OpenObserver& observer = {},
         bool keepSourceCaptureLease = false);
-    // 编辑器里打开着的图用这个：整份读进内存再解析，读的时候不拦别的程序读、写、换掉它，读完就不再碰来源文件。
-    // 以后按名字取成员都从内存答，始终是打开（或保存后）时的那一份；来源以后变了、没了也照样存得出来。
-    // 有文件认不出名字的图，把整份归档留在内存里。复制出来的会话、保存后的新会话和冻结出来的只读来源都沿用。
+    // 编辑器里打开着的图用这个：整份读进内存并一直留着，读的时候不拦别的程序读、写、换掉它，读完就不再碰来源文件。
+    // 以后取成员、另存都只用内存里打开（或保存后）时的那一份；来源以后变了、没了也照样存得出来。
+    // 复制出来的会话、保存后的新会话和冻结出来的只读来源都沿用。
     [[nodiscard]] static Result<MapArchiveSession> OpenForEditing(const std::filesystem::path& path, const OpenObserver& observer = {});
     // 只解压脚本审计所需的固定基础/触发器/物编成员；不读取不透明导入，不能保存。
     [[nodiscard]] static Result<MapArchiveSession> OpenScriptAudit(const std::filesystem::path& path);
@@ -173,18 +176,24 @@ public:
     // 当场核对来源文件还是打开时的那一份（整份散列）。写回地图、命令行和独立服务用它。
     [[nodiscard]] Status VerifySourceUnchanged(const ProjectSaveControl* control = nullptr) const;
     // 由 OpenForEditing 打开的会话，和从它复制、保存、冻结出来的。
-    [[nodiscard]] bool AnswersFromSnapshot() const noexcept { return fromSnapshot_; }
+    [[nodiscard]] bool AnswersFromSnapshot() const noexcept { return openedArchive_ != nullptr; }
+    // 从内存答的会话：打开（或保存后）时整个地图文件的原字节。别的会话为空。
+    [[nodiscard]] std::shared_ptr<const std::vector<std::byte>> OpenedBytes() const;
     // 从本会话取来的内容还能不能用：从内存答的会话总是能用，别的会话等同 VerifySourceUnchanged。
     // 来源文件现在是什么样，要问 VerifySourceUnchanged。
     [[nodiscard]] Status VerifyCaptureSource(const ProjectSaveControl* control = nullptr) const {
-        return fromSnapshot_ ? Status::Ok() : VerifySourceUnchanged(control);
+        return openedArchive_ ? Status::Ok() : VerifySourceUnchanged(control);
     }
     // 取成员期间内容不会变：从内存答，或者持有来源租约。
-    [[nodiscard]] bool CapturesAreFixed() const noexcept { return fromSnapshot_ || exactReadLease_; }
+    [[nodiscard]] bool CapturesAreFixed() const noexcept { return openedArchive_ || exactReadLease_; }
     // 来源文件看上去没动过：路径还指着同一个文件，大小和时间也没变。不读内容，很快；写回之前仍会整份核对。
     [[nodiscard]] bool SourceLooksUntouched() const;
-    // 读一遍来源现在的内容再答。不拦别的程序读写删；大图要读几百 MB，放在后台线程。
-    [[nodiscard]] SourceFileState LookAtSource(const ProjectSaveControl* control = nullptr) const;
+    // 读一遍来源现在的内容再答，见 LookAtMapFile。
+    [[nodiscard]] SourceFileState LookAtSource(const ProjectSaveControl* control = nullptr) const {
+        return LookAtMapFile(sourcePath_, sourceSha256_, control);
+    }
+    // 打开（或保存后）时来源文件的大小和时间。
+    [[nodiscard]] const std::optional<IO::FileStamp>& OpenedStamp() const noexcept { return openedTimes_; }
     // 单次保存可显式固定来源内容：完整散列后持续持有禁止直接写入的源句柄。
     // 允许原子替换；每次捕获仍核实际路径/文件ID，旧快照不承接替换后的新文件。
     // 副本共享租约；显式释放当前副本或最后一份销毁后关闭，交互基线不应持有租约。从内存答的会话不需要，直接成功。
@@ -277,8 +286,8 @@ private:
     std::string sourceSha256_;
     std::shared_ptr<const ArchiveExactReadLease> exactReadLease_;
     std::shared_ptr<const MapArchiveSession> namedSnapshotOwner_;
-    // trustUnwritten：上次整份核对以后文件没有被写过就算数，不再重读。只给 ReadExactMember 和从内存答的会话用；
-    // 别的会话公开的精确捕获每次都核对。
+    // trustUnwritten：上次整份核对以后文件没有被写过就算数，不再重读。只给 ReadExactMember 用；
+    // 公开的精确捕获每次都核对。从内存答的会话不读文件，用不着它。
     [[nodiscard]] Result<std::vector<ArchiveExactMember>> CaptureMembers(std::span<const std::string> names,
         const ArchiveExactMemberLimits& limits, bool trustUnwritten) const;
     // canonicalNames 与 names 一一对应，已检查过。前一个从来源文件读，后一个从已打开、核对过的归档读。
@@ -300,7 +309,7 @@ private:
     std::uint32_t volumeSerial_ = 0;
     std::uint64_t fileId_ = 0;
     std::optional<SourceStamp> openedTimes_; // 打开（或保存后）时来源文件的大小和时间
-    std::shared_ptr<const Mpq::MpqArchive> openedArchive_; // 打开时的整份归档；只有从内存答、又有文件认不出名字的图才留
+    std::shared_ptr<const Mpq::MpqArchive> openedArchive_; // 打开时的整份归档，在内存里；有它就什么都从内存答，不碰来源文件
     std::vector<std::byte> prefix_;
     std::vector<std::byte> listfile_;
     // 会话建好后成员不再改变，复制会话（每次保存、恢复都要一份）共用同一份只读正文，不再逐成员复制上百 MiB。
@@ -315,7 +324,6 @@ private:
     }
     [[nodiscard]] const MapArchiveMember* FindNamed(const std::string& canonicalName) const;
     std::shared_ptr<const Snapshot> snapshot_;
-    bool fromSnapshot_ = false;
     std::vector<std::string> metadataMembers_;
     bool opaqueMembers_ = false;
     bool strongSignature_ = false;

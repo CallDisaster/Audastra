@@ -1,4 +1,6 @@
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/IO/SharedFile.h"
+#include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/Workspace.h"
 
 #include "War3MapCore/Hash.h"
@@ -8,6 +10,8 @@
 #include "War3MapCore/Parallel.h"
 
 #include <algorithm>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <system_error>
@@ -215,17 +219,14 @@ Status DirectoryWorkspace::VerifyUnchanged(const ProjectSaveControl* control) co
 }
 
 struct MpqWorkspace::State {
-    HANDLE lease = INVALID_HANDLE_VALUE;
-    BY_HANDLE_FILE_INFORMATION identity{};
     std::filesystem::path path;
     std::string sha256;
+    IO::FileStamp stamp;
     std::vector<Mpq::MpqFileInfo> knownMembers;
     std::optional<Mpq::MpqArchive> archive;
-    ~State() { if (lease != INVALID_HANDLE_VALUE) CloseHandle(lease); }
 };
 
-Result<MpqWorkspace> MpqWorkspace::OpenReadOnly(
-    const std::filesystem::path& archive) {
+Result<MpqWorkspace> MpqWorkspace::OpenReadOnly(const std::filesystem::path& archive) {
     std::error_code error;
     auto state = std::make_unique<State>();
     state->path = std::filesystem::weakly_canonical(archive, error);
@@ -235,18 +236,19 @@ Result<MpqWorkspace> MpqWorkspace::OpenReadOnly(
             "MPQ_NOT_FOUND",
             "MPQ workspace does not exist: " + IO::PathUtf8(archive));
     }
-    // 允许事务以 rename 替换路径，但后续读取必须再确认路径仍指向原文件对象。
-    state->lease = CreateFileW(state->path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
-        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (state->lease == INVALID_HANDLE_VALUE || GetFileType(state->lease) != FILE_TYPE_DISK
-        || !GetFileInformationByHandle(state->lease, &state->identity)
-        || (state->identity.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)))
-        return Result<MpqWorkspace>::Failure("Workspace", "MPQ_SOURCE_LEASE_FAILED",
-            "无法为地图来源取得只读文件租约。");
-    auto hash = Sha256Handle(state->lease);
+    const std::unique_ptr<void, decltype([](HANDLE file) { if (file != INVALID_HANDLE_VALUE) CloseHandle(file); })> file(
+        CreateFileW(state->path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (file.get() == INVALID_HANDLE_VALUE || GetFileType(file.get()) != FILE_TYPE_DISK)
+        return Result<MpqWorkspace>::Failure("Workspace", "MPQ_SOURCE_OPEN_FAILED",
+            "地图文件打不开：" + IO::SystemErrorText(std::error_code(static_cast<int>(GetLastError()), std::system_category())));
+    auto whole = IO::ReadWholeFile(file.get(), (std::numeric_limits<std::uint32_t>::max)()); // 这种归档最大就到 4 GB
+    if (!whole.Succeeded() || !whole.value) return {std::nullopt, std::move(whole.diagnostics)};
+    state->stamp = whole.value->stamp;
+    auto hash = Sha256(*whole.value->bytes);
     if (!hash.Succeeded()) return {std::nullopt, std::move(hash.diagnostics)};
     state->sha256 = std::move(*hash.value);
-    auto opened = Mpq::MpqArchive::OpenReadOnlyHandle(state->lease, state->path);
+    auto opened = Mpq::MpqArchive::OpenReadOnlyMemory(std::move(whole.value->bytes), state->path);
     if (!opened.Succeeded() || !opened.value.has_value()) {
         Result<MpqWorkspace> result;
         result.diagnostics = std::move(opened.diagnostics);
@@ -255,10 +257,7 @@ Result<MpqWorkspace> MpqWorkspace::OpenReadOnly(
     state->archive.emplace(std::move(*opened.value));
     for (const auto& name : state->archive->ListFiles())
         if (auto member = state->archive->GetFileInfo(name)) state->knownMembers.push_back(std::move(*member));
-    MpqWorkspace workspace(std::move(state));
-    const auto verified = workspace.VerifyUnchanged();
-    if (!verified.Succeeded()) return {std::nullopt, verified.diagnostics};
-    return Result<MpqWorkspace>::Success(std::move(workspace));
+    return Result<MpqWorkspace>::Success(MpqWorkspace(std::move(state)));
 }
 
 MpqWorkspace::MpqWorkspace(std::unique_ptr<State> state)
@@ -274,42 +273,16 @@ const Mpq::MpqArchive& MpqWorkspace::Archive() const noexcept {
 const std::filesystem::path& MpqWorkspace::SourcePath() const noexcept { return state_->path; }
 const std::string& MpqWorkspace::SourceSha256() const noexcept { return state_->sha256; }
 const std::vector<Mpq::MpqFileInfo>& MpqWorkspace::KnownMembers() const noexcept { return state_->knownMembers; }
-
-Status MpqWorkspace::VerifyUnchanged() const {
-    const auto handle = CreateFileW(state_->path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
-        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    auto result = VerifySourceHandle(handle);
-    if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
-    return result;
-}
-
-Status MpqWorkspace::VerifySourceHandle(void* handle) const {
-    BY_HANDLE_FILE_INFORMATION current{};
-    const bool valid = handle && handle != INVALID_HANDLE_VALUE && GetFileInformationByHandle(handle, &current);
-    const auto& original = state_->identity;
-    // 原租约从 SHA 捕获起始终拒绝写入；无需为每个成员再次散列整张大图。
-    if (!valid || current.dwVolumeSerialNumber != original.dwVolumeSerialNumber
-        || current.nFileIndexHigh != original.nFileIndexHigh || current.nFileIndexLow != original.nFileIndexLow
-        || current.nFileSizeHigh != original.nFileSizeHigh || current.nFileSizeLow != original.nFileSizeLow
-        || CompareFileTime(&current.ftLastWriteTime, &original.ftLastWriteTime) != 0)
-        return Status::Failure("Workspace", "MPQ_SOURCE_CHANGED", "地图来源已替换、移走或变化，请重新打开。");
-    return Status::Ok();
-}
+const IO::FileStamp& MpqWorkspace::SourceStamp() const noexcept { return state_->stamp; }
 
 Result<std::vector<std::byte>> MpqWorkspace::ReadMember(std::string_view name, std::size_t maximumBytes) const {
-    auto status = VerifyUnchanged();
-    if (!status.Succeeded()) return {std::nullopt, std::move(status.diagnostics)};
-    auto result = state_->archive->ReadFileBounded(name, maximumBytes);
-    status = VerifyUnchanged();
-    if (!status.Succeeded()) return {std::nullopt, std::move(status.diagnostics)};
-    return result;
+    return state_->archive->ReadFileBounded(name, maximumBytes);
 }
 
-Status MpqWorkspace::ExtractMapData(const std::filesystem::path& outDir) const {
-    const auto before = VerifyUnchanged();
-    if (!before.Succeeded()) return before;
-    // WC3 World Editor / YDWE 标准内部文件（归档根目录，无子路径）。
-    static const std::vector<std::string> kStandardFiles{
+namespace {
+// WC3 World Editor / YDWE 标准内部文件（归档根目录，无子路径）。
+const std::vector<std::string>& StandardFiles() {
+    static const std::vector<std::string> names{
         "war3map.w3i",  // 地图信息
         "war3map.wtg",  // 触发器
         "war3map.wct",  // 自定义文本
@@ -324,10 +297,30 @@ Status MpqWorkspace::ExtractMapData(const std::filesystem::path& outDir) const {
         "war3mapunits.doo", // 预放置单位
         "(listfile)",
     };
-    auto result = state_->archive->ExtractTo(outDir / "map", kStandardFiles);
-    const auto after = VerifyUnchanged();
-    if (!after.Succeeded()) result.diagnostics.insert(result.diagnostics.end(), after.diagnostics.begin(), after.diagnostics.end());
+    return names;
+}
+} // namespace
+
+Status MpqWorkspace::ExtractMapData(const MapArchiveSession& session, const std::filesystem::path& outDir) {
+    Status result;
+    const auto folder = outDir / "map";
+    std::error_code error;
+    std::filesystem::create_directories(folder, error);
+    if (error) return Status::Failure("Workspace", "EXTRACT_MKDIR_FAILED", "cannot create output directory: " + IO::SystemErrorText(error));
+    for (const auto& name : StandardFiles()) {
+        auto bytes = Result<std::vector<std::byte>>{};
+        if (name == "(listfile)" || session.HasMember(name)) bytes = session.ReadMember(name);
+        else if (auto member = session.ReadExactMember(name, ScriptMemberLimits()); !member.Succeeded() || !member.value) bytes.diagnostics = std::move(member.diagnostics);
+        else if (member.value->present) bytes.value = std::move(member.value->bytes);
+        else bytes.diagnostics.push_back({DiagnosticSeverity::Info, "Mpq", "FILE_ABSENT", "archive does not contain: " + name});
+        if (bytes.value) bytes.diagnostics = IO::WriteFileBytes(folder / IO::PathFromUtf8(name), *bytes.value).diagnostics;
+        result.diagnostics.insert(result.diagnostics.end(), bytes.diagnostics.begin(), bytes.diagnostics.end());
+    }
     return result;
+}
+
+Status MpqWorkspace::ExtractMapData(const std::filesystem::path& outDir) const {
+    return state_->archive->ExtractTo(outDir / "map", StandardFiles());
 }
 
 } // namespace War3Map

@@ -137,7 +137,6 @@ void TestReadOnlyArchiveBinding() {
     auto& binding = *opened.value;
     Require(binding.SourceSha256() == *digest.value && std::filesystem::equivalent(binding.SourcePath(), path),
         "read-only path and whole-file SHA refer to original source");
-    Require(binding.VerifyUnchanged().Succeeded(), "fresh read-only lease verifies");
     const auto asset = std::find_if(binding.KnownMembers().begin(), binding.KnownMembers().end(), [](const auto& member) {
         return member.name == "Imported/marker.bin";
     });
@@ -164,22 +163,18 @@ void TestReadOnlyArchiveBinding() {
     Require(afterRead.Succeeded() && *afterRead.value == *digest.value, "read-only inspection preserves full source SHA");
     Require(!MapArchiveSession::Open(path).Succeeded(), "successful inspection cannot promote source to editable snapshot");
 
-    // 保留旧句柄，再以完全相同的字节替换路径；仅比较SHA会错误放行旧绑定。
-    const auto retired = root / "retired.w3x";
-    std::filesystem::rename(path, retired);
-    Require(std::filesystem::copy_file(retired, path), "replace path with distinct file containing identical bytes");
-    const auto replacementDigest = Sha256File(path);
-    Require(replacementDigest.Succeeded() && *replacementDigest.value == *digest.value, "replacement deliberately has identical SHA");
-    const auto stale = binding.VerifyUnchanged();
-    Require(!stale.Succeeded() && std::any_of(stale.diagnostics.begin(), stale.diagnostics.end(), [](const auto& note) {
-        return note.code == "MPQ_SOURCE_CHANGED";
-    }), "same-byte path replacement invalidates original file identity");
-    Require(!binding.ReadMember("Imported/marker.bin", budget).Succeeded(), "stale binding cannot continue member reads");
-    Require(!MapDocument::FromReadOnlyArchive(binding).Succeeded(), "stale binding cannot produce a new map document");
-    auto fresh = MpqWorkspace::OpenReadOnly(path); Require(fresh.Succeeded(), "explicit reopen binds replacement identity");
-    Require(fresh.value->SourceSha256() == binding.SourceSha256() && fresh.value->VerifyUnchanged().Succeeded(),
-        "new identity can retain equal content hash");
-    Require(MapDocument::FromReadOnlyArchive(*fresh.value).Succeeded(), "explicitly rebound source is readable");
+    // 不占着文件：别的程序照常换掉它；手里的仍是打开时的那一份，重新打开才是新的。
+    std::filesystem::remove(path);
+    std::vector<MapArchiveMember> others{members.front()};
+    Require(WriteVerifiedArchive(path, others).Succeeded(), "another program writes another map to the same path");
+    const auto kept = binding.ReadMember("Imported/marker.bin", budget);
+    Require(kept.Succeeded() && *kept.value == members.back().data && binding.SourceSha256() == *digest.value, "the opened content is still at hand");
+    const auto again = MapDocument::FromReadOnlyArchive(binding);
+    Require(again.Succeeded() && again.value->Member(MapDataKind::Units).state == document.value->Member(MapDataKind::Units).state,
+        "the document is still that of the opened map");
+    const auto fresh = MpqWorkspace::OpenReadOnly(path);
+    Require(fresh.Succeeded() && fresh.value->SourceSha256() != *digest.value && !fresh.value->Archive().HasFile("Imported/marker.bin"),
+        "opening again reads the new file");
 }
 void TestReadOnlyArchiveWithoutListfile() {
     const auto root = std::filesystem::temp_directory_path() / ("Audastra-unlisted-document-" +

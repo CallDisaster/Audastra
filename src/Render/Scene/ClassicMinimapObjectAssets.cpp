@@ -386,7 +386,17 @@ Result<ClassicMinimapObjectAssets> CaptureClassicMinimapObjectAssets(TerrainMini
             Charge(measuredSnapshotBytes, wire);
         }
         std::size_t sourceObjectBytes = 0;
-        {
+        if (source.AnswersFromSnapshot()) {
+            // 已经在内存里，直接量。
+            ArchiveExactMemberLimits sizes;
+            sizes.memberCount = 1;
+            for (const auto& name : kMembers) {
+                const auto member = Take(source.ReadExactMember(name, sizes));
+                if (member.bytes.size() > limits.maxObjectMemberBytes)
+                    Fail("CLASSIC_OBJECT_CAPTURE_BUDGET", "原始DOO实际wire超过成员上限。");
+                Charge(sourceObjectBytes, member.bytes.size());
+            }
+        } else {
             const auto metadata = Take(Mpq::MpqArchive::OpenReadOnly(source.SourcePath()));
             for (const auto& name : kMembers) if (const auto info = metadata.GetFileInfo(name)) {
                 if (info->fileSize > limits.maxObjectMemberBytes || info->compressedSize > limits.maxObjectMemberBytes)
@@ -479,7 +489,7 @@ Result<ClassicMinimapObjectAssets> CaptureClassicMinimapObjectAssets(TerrainMini
         Charge(objectWorking, objectResultBytes);
         if (objectWorking > limits.maxWorkingBytes)
             Fail("CLASSIC_OBJECT_CAPTURE_BUDGET", "对象像素、样式和实际依赖容量超过累计捕获预算。");
-        Check(source.VerifySourceUnchanged());
+        Check(source.VerifyCaptureSource());
         if (!MatchesTerrainCaptureBinding(terrain, source, edits) || edits.Terrain() != currentTerrain)
             Fail("CLASSIC_OBJECT_CAPTURE_STALE", "对象捕获期间来源、会话或当前Terrain已变化。");
         ClassicMinimapObjectDomain domain;

@@ -216,7 +216,7 @@ void TestKnownMemberQueries() {
             && block.at("vertices")[0].at("source_index") == 39
             && block.at("vertices")[0].at("position_world") == Json::array({-872.5, 512.25, 0.0}),
             "区块返回真实原格和世界位置，不从 listfile 构造格子");
-        Require(workspace.VerifyUnchanged().Succeeded() && Take(Sha256File(path)) == sourceSha,
+        Require(Take(Sha256File(path)) == sourceSha,
             "snapshot/block 查询前后来源字节与真实文件身份保持不变");
     }
     const auto v12 = WriteArchive(directory, "v12.w3x", TerrainBytes(12), Listfile::Absent);

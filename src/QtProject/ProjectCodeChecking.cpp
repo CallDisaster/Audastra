@@ -89,6 +89,7 @@ std::shared_ptr<const Services::CodeCheckProjectSnapshot> EditorProject::Capture
     // 来源监视已发现变化时不能把旧SHA再作为完整上下文资格。
     snapshot->sourceSha256 = archiveSession_ && !sourceChangeConfirmed_ && !sourceChangeSuspected_
         ? archiveSession_->SourceSha256() : std::string{};
+    if (archiveSession_ && archiveSession_->AnswersFromSnapshot()) snapshot->archive = archiveSession_;
     snapshot->toolRoot = roots.tool; snapshot->uiRoot = roots.ui; snapshot->gameRoot = war3GameRoot_;
     snapshot->luaRuntimeRoot = roots.luaRuntime; snapshot->luaRuntimeYdweRoot = roots.luaRuntimeYdwe;
     if (triggerDocument_) snapshot->triggers = std::make_shared<const Trigger::TriggerDocument>(*triggerDocument_);

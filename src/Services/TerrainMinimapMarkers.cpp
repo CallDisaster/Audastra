@@ -100,7 +100,7 @@ struct Context {
             if (!seen.insert(*path.value).second) Fail("TERRAIN_MMP_FINAL_CONFLICT", "最终成员同时删除/替换或重复删除。");
             removals.insert(*path.value);
         }
-        Check(guard.Watch(source.SourcePath()));
+        Check(guard.WatchMap(source));
     }
     void Phase(std::span<const std::string> names) {
         std::vector<std::string> wanted;
@@ -606,7 +606,7 @@ void RequireInstalled(const MapArchiveSession& source, std::span<const MemberRep
     }
     if (!output || !std::equal(expected.begin(), expected.end(), output->data.begin(), output->data.end()))
         Fail("TERRAIN_MMP_OUTPUT_MISMATCH", "最终MMP未安装或不等于本次实际来源生成的完整结果。");
-    Check(source.VerifySourceUnchanged());
+    Check(source.VerifyCaptureSource());
 }
 
 } // namespace

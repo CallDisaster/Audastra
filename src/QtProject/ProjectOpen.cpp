@@ -110,7 +110,7 @@ Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(const std::files
     std::unique_ptr<MapArchiveSession> baseline;
     std::unique_ptr<DirectoryWorkspace> workspace;
     if (map) {
-        auto parsed = MapArchiveSession::Open(root / "baseline/source.w3x");
+        auto parsed = MapArchiveSession::OpenForEditing(root / "baseline/source.w3x");
         if (!parsed.Succeeded() || !parsed.value) return fail(QObject::tr("工程地图基线损坏"));
         baseline = std::make_unique<MapArchiveSession>(std::move(*parsed.value));
     } else {
@@ -506,14 +506,11 @@ Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(const std::files
     }
     if (terrainJournal) {
         enter(ProjectOpenStage::Terrain);
-        // 每一笔都要从基线地图取规则；先整份核对一次并拦住别人写入，否则大地图的每一笔都要重读几遍整张图。
-        const bool pinned = baseline && baseline->PinSourceForExactCaptures().Succeeded();
         auto restored = baseline
             ? Services::TerrainPathingSave::RestoreJournal(*baseline, *dataDocument, journalSourceTerrain,
                 journalSourcePathing, *terrainJournal, *mapDataEdits, gameRoot)
             : Services::TerrainPathingSave::RestoreJournal(workspace->Snapshot(), *dataDocument, journalSourceTerrain,
                 journalSourcePathing, *terrainJournal, *mapDataEdits, gameRoot);
-        if (pinned) baseline->ReleaseSourceCaptureLease();
         if (restored.Succeeded() && restored.value) {
             // 工厂已复核全部owners及来源；保持同一堆对象，真实回执中的session地址不变。
             terrainReceipts = std::move(restored.value->receipts);
@@ -539,7 +536,7 @@ Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(const std::files
             if (invalid) return {{}, restored.diagnostics};
             if (baseline) {
                 // 资源owner可能早于工厂末端来源回读失败；降raw前仍须确证完整实际基线未变。
-                const auto unchanged = baseline->VerifySourceUnchanged();
+                const auto unchanged = baseline->VerifyCaptureSource();
                 if (!unchanged.Succeeded()) return {{}, unchanged.diagnostics};
             }
             terrainJournalWarning = "草稿已完整保留；水刷资源缺失、依赖变化或重放预算不足，水刷来源未恢复。";

@@ -303,7 +303,6 @@ int RunResourceCheck(const std::filesystem::path& mapPath, const std::filesystem
     }
     const auto verified = Services::VerifyEffectiveObjectCatalog(*effective.value, catalogSources);
     if (!verified.Succeeded()) checker.Fail("OBJECT_SOURCE_CHANGED", Reason(verified.diagnostics));
-    if (!opened.value->VerifyUnchanged().Succeeded()) checker.Fail("MAP_SOURCE_CHANGED", "地图来源在检查期间发生变化");
 
     std::cout << "[汇总]\n";
     for (const auto& [code, count] : checker.tally) std::cout << "  " << code << '\t' << count << '\n';

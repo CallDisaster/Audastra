@@ -38,13 +38,13 @@ Result<MapEditSaveReceipt> SaveTriggerCodeIdentityCandidate(const MapEditSaveReq
         ObserveAuxiliaryScriptSource(references, member.name);
     }
     context.opaqueScriptSources = std::move(references.opaqueScriptSources);
-    context.verify = [&source] { return source.VerifySourceUnchanged(); };
+    context.verify = [&source] { return source.VerifyCaptureSource(); };
     auto plan = TriggerCodeIdentityEditing::Prepare(context, request.triggerCodeIdentity->request);
     if (!plan.Succeeded()) return {{}, plan.diagnostics};
     const auto applied = TriggerCodeIdentityEditing::Apply(context, *document.value, *plan.value);
     if (!applied.Succeeded()) return {{}, applied.diagnostics};
     if (request.triggerCodeIdentity->dryRun || !plan.value->Summary().changed) {
-        const auto verified = source.VerifySourceUnchanged(); if (!verified.Succeeded()) return {{}, verified.diagnostics};
+        const auto verified = source.VerifyCaptureSource(); if (!verified.Succeeded()) return {{}, verified.diagnostics};
         MapEditSaveReceipt receipt; receipt.sourceSha256 = source.SourceSha256(); receipt.previewOnly = true;
         receipt.codeIdentity = plan.value->Summary(); receipt.codeIdentityGraph = *applied.value;
         return R::Success(std::move(receipt));

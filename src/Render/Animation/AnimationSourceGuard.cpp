@@ -1,5 +1,6 @@
 #include "War3MapCore/Render/AnimationSourceGuard.h"
 #include "War3MapCore/Game/GameDataSource.h"
+#include "War3MapCore/MapArchiveSession.h"
 #include <Windows.h>
 #include <map>
 #include <utility>
@@ -65,6 +66,9 @@ Status AnimationSourceGuard::WatchGameRoot(const std::filesystem::path& root) {
         if (!status.Succeeded()) return status;
     }
     return Verify();
+}
+Status AnimationSourceGuard::WatchMap(const MapArchiveSession& map) {
+    return map.AnswersFromSnapshot() ? Status::Ok() : Watch(map.SourcePath());
 }
 std::vector<std::filesystem::path> AnimationSourceGuard::Paths() const {
     std::vector<std::filesystem::path> paths;

@@ -312,7 +312,7 @@ Result<TerrainEditInspection> CaptureTerrainEditInspection(const MapArchiveSessi
         result.revision_ = edits.Revision();
         result.terrainSourceRevision_ = edits.TerrainSourceRevision();
         result.limits_ = limits;
-        RequireStatus(source.VerifySourceUnchanged());
+        RequireStatus(source.VerifyCaptureSource());
 
         ArchiveExactMemberLimits archiveLimits;
         archiveLimits.memberCount = kMembers.size();
@@ -378,7 +378,7 @@ Result<TerrainEditInspection> CaptureTerrainEditInspection(const MapArchiveSessi
         result.pathingPreservation_ = CapturePathingPreservation(result, edits,
             view.terrainOriginal && view.pathingOriginal->has_value());
         result.identitySha256_ = Identity(result);
-        RequireStatus(source.VerifySourceUnchanged());
+        RequireStatus(source.VerifyCaptureSource());
         if (source.SourceSha256() != result.sourceSha256_ || edits.SessionIdentity() != result.sessionIdentity_
             || edits.Revision() != result.revision_ || edits.TerrainSourceRevision() != result.terrainSourceRevision_)
             Fail("TERRAIN_EDIT_INSPECTION_STALE", "地形影响捕获期间来源或编辑修订发生变化，须重新捕获。");

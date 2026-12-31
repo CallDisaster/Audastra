@@ -222,8 +222,17 @@ Result<InPlaceSaveResult> MapArchiveSession::SaveInPlace(std::span<const MemberR
 
     FileHandle lease(CreateFileW(WindowsApiPath(target).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (!lease.Valid()) return Fail<InPlaceSaveResult>("SOURCE_LEASE_FAILED", "无法取得地图文件读取租约，地图未保存。"
-        + FailureDetails("source-read-lease", GetLastError(), target));
+    if (const DWORD code = lease.Valid() ? ERROR_SUCCESS : GetLastError(); code == ERROR_FILE_NOT_FOUND && openedArchive_) {
+        // 原来的文件没有了（被移走、改名、删掉）：没有要换掉和备份的，在原处重新写一份。
+        auto written = WriteCandidate(target, replacements, removals, false);
+        if (!written.Succeeded() || !written.value) return Forward<InPlaceSaveResult>(std::move(written.diagnostics));
+        return {InPlaceSaveResult{std::move(*written.value), {}, {}}, std::move(written.diagnostics)};
+    } else if (code != ERROR_SUCCESS) {
+        return Fail<InPlaceSaveResult>("SOURCE_LEASE_FAILED", (code == ERROR_SHARING_VIOLATION
+                ? "地图文件正被其他程序占用，等它存完再保存。" : IO::MeansNoFile(code)
+                ? "地图原来所在的文件夹现在打不开（盘没接上，或者文件夹没有了），请用“另存地图为…”存到别处。"
+                : "地图文件现在打不开，地图未保存。") + FailureDetails("source-read-lease", code, target));
+    }
     // 要换掉的文件，平时须还是打开时的那一份。从内存答的会话里，内容没变、只是换了一个文件的（比如从备份拷回来）也算；
     // 作者同意连变了的一起换掉时，它现在是什么内容就备份什么内容。
     std::uint32_t replacedVolume = volumeSerial_;
@@ -232,7 +241,7 @@ Result<InPlaceSaveResult> MapArchiveSession::SaveInPlace(std::span<const MemberR
     const auto unchanged = VerifySourceUnchanged();
     if (!unchanged.Succeeded()) {
         BY_HANDLE_FILE_INFORMATION replaced{};
-        if (!fromSnapshot_ || !RegularFile(lease.Get(), replaced)) return Forward<InPlaceSaveResult>(unchanged.diagnostics);
+        if (!openedArchive_ || !RegularFile(lease.Get(), replaced)) return Forward<InPlaceSaveResult>(unchanged.diagnostics);
         const auto sha = Sha256Handle(lease.Get());
         if (!sha.Succeeded() || !sha.value) return Forward<InPlaceSaveResult>(sha.diagnostics);
         if (*sha.value != sourceSha256_ && !options.replaceChanged) return Forward<InPlaceSaveResult>(unchanged.diagnostics);
@@ -414,7 +423,8 @@ Result<InPlaceSaveResult> MapArchiveSession::SaveInPlace(std::span<const MemberR
         discardRecoveryDirectory();
         return withCleanupDiagnostics(Fail<InPlaceSaveResult>("REPLACE_FAILED", code == ERROR_SHARING_VIOLATION || code == ERROR_ACCESS_DENIED
                 || code == ERROR_UNABLE_TO_REMOVE_REPLACED
-            ? "地图文件正被其他程序占用（例如 World Editor），地图未保存。" + FailureDetails("source-replace", code, target)
+            ? "地图文件正被其他程序占用（例如 World Editor 开着这张图），地图未保存。先在那边关掉这张图再保存，或者另存为别的文件。"
+                + FailureDetails("source-replace", code, target)
             : "替换地图文件失败，原图保持不变。" + FailureDetails("source-replace", code, target)));
     }
 

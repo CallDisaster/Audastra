@@ -118,12 +118,7 @@ Result<std::vector<std::byte>> EditorProject::ReadMapMember(const std::string& n
         return Result<std::vector<std::byte>>::Failure("MapData", "MAP_MEMBER_UNAVAILABLE", std::move(message));
     };
     if (archiveSession_) return ReadArchiveSessionMember(*archiveSession_, name);
-    if (readOnlyArchive_) {
-        std::error_code error;
-        if (sourceArchivePath_.empty() || !std::filesystem::equivalent(sourceArchivePath_, readOnlyArchive_->SourcePath(), error) || error)
-            return fail("当前地图路径与只读来源绑定不一致，不能读取 " + name + "。");
-        return ReadReadOnlyArchiveMember(*readOnlyArchive_, name);
-    }
+    if (readOnlyArchive_) return ReadReadOnlyArchiveMember(*readOnlyArchive_, name);
     if (!sourceArchivePath_.empty()) return fail("地图归档会话不可用，不能从另一来源推测 " + name + "。");
     if (!directorySnapshot_) return fail("当前工作区缺少可信来源快照，不能读取 " + name + "。");
     std::error_code error;
@@ -145,7 +140,7 @@ Result<std::vector<std::byte>> EditorProject::ReadArchiveSessionMember(MapArchiv
 }
 
 void EditorProject::RememberDisplayMembers(const MapArchiveSession& session) {
-    if (!session.HasSourceCaptureLease()) return; // 没有可复用的来源证明时，每个名字都要整图核对，不预读
+    if (!session.CapturesAreFixed()) return; // 没有可复用的来源证明时，每个名字都要整图核对，不预读
     ArchiveExactMemberLimits limits;
     limits.memberCount = 1;
     // 地图阴影不在这里：清单没列出它时由地形工作线程用自己的读取器读（见 WorldShadowInput::readInWorker）。

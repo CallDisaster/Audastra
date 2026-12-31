@@ -35,6 +35,17 @@ struct FileStamp {
 };
 [[nodiscard]] std::optional<FileStamp> StampOf(void* handle) noexcept;
 
+// 看一眼 path 上有没有文件、多大、什么时候写的。不打开它，也就不会挡着别人存。没有文件时后两项是 0。
+struct FileGlance {
+    bool there = false;
+    std::int64_t size = 0, written = 0;
+    bool operator==(const FileGlance&) const = default;
+};
+// 说不准（拒绝访问、网络断断续续）时为空。
+[[nodiscard]] std::optional<FileGlance> GlanceAt(const std::filesystem::path& path) noexcept;
+// 打不开的原因是不是“没有这个文件”，盘和共享文件夹不在了也算。error 是 Windows 错误号。
+[[nodiscard]] bool MeansNoFile(unsigned long error) noexcept;
+
 struct WholeFile {
     std::shared_ptr<const std::vector<std::byte>> bytes;
     FileStamp stamp; // 读的时候文件的大小和时间

@@ -63,6 +63,8 @@ public:
     [[nodiscard]] const Campaign::CampaignInfo& Info() const noexcept { return state_.info; }
     [[nodiscard]] const std::filesystem::path& SourcePath() const noexcept;
     [[nodiscard]] std::string_view SourceSha256() const noexcept;
+    // 打开或存好的那份归档，从内存答，不占着文件；新建还没存过的没有。
+    [[nodiscard]] std::shared_ptr<const MapArchiveSession> Archive() const noexcept { return archive_; }
     [[nodiscard]] const std::vector<Diagnostic>& Diagnostics() const noexcept { return diagnostics_; }
     [[nodiscard]] bool Dirty() const { return edits_.IsDirty(EditSaveTarget::Map); }
     [[nodiscard]] bool CanUndo() const noexcept { return cursor_ != 0; }

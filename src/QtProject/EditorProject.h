@@ -376,6 +376,8 @@ public:
     // 否则界面线程上每读一个都要把整张地图重新核对一遍（大图一秒多）。
     static void RememberDisplayMembers(const MapArchiveSession& session);
     [[nodiscard]] static Result<std::vector<std::byte>> ReadReadOnlyArchiveMember(const MpqWorkspace& archive, const std::string& name);
+    // 会话就是当前地图的那一份。从内存答的会话随地图一起换，文件被移走也算；别的按路径现查。
+    [[nodiscard]] bool MapSourceBound() const;
     // 只用于当前已打开地图；保持自然语言T，明确选择完整Lua保存后端。
     [[nodiscard]] Status ConfigureLuaMapTarget(const std::filesystem::path& configuration);
     [[nodiscard]] Status ClearLuaMapTarget();

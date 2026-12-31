@@ -292,10 +292,13 @@ struct CodeCheckProjectCache::Impl {
         if (!next || !next->triggers || !next->catalog || next->binding.empty()) { fail("工程没有完整的冻结触发器来源。"); return; }
         Poll(cancel, deadline);
         if (next->sourcePath.empty() || next->sourceSha256.empty()) { fail("当前工程没有绑定源地图 SHA；仅检查正文语法。"); return; }
-        auto opened = next->scriptAuditOnly ? MapArchiveSession::OpenScriptAudit(next->sourcePath) : MapArchiveSession::Open(next->sourcePath);
-        if (!opened.Succeeded() || !opened.value) { fail(Reason(opened.diagnostics, "源地图无法只读捕获。")); return; }
-        if (opened.value->SourceSha256() != next->sourceSha256) { fail("源地图已改变，冻结来源身份失效。"); return; }
-        archive.emplace(std::move(*opened.value));
+        if (next->archive) archive.emplace(*next->archive);
+        else {
+            auto opened = next->scriptAuditOnly ? MapArchiveSession::OpenScriptAudit(next->sourcePath) : MapArchiveSession::Open(next->sourcePath);
+            if (!opened.Succeeded() || !opened.value) { fail(Reason(opened.diagnostics, "源地图无法只读捕获。")); return; }
+            archive.emplace(std::move(*opened.value));
+        }
+        if (archive->SourceSha256() != next->sourceSha256) { archive.reset(); fail("源地图已改变，冻结来源身份失效。"); return; }
         map = next->map ? next->map : std::optional<MapDocument>{MapDocument::FromArchive(*archive)};
         auto mapStatus = map->InitializationSourceStatus();
         if (!mapStatus.Succeeded() || !map->Settings() || map->Settings()->scriptLanguage != 0
@@ -983,7 +986,7 @@ Trigger::RemovalPreprocessProvider MakeProjectRemovalPreprocessProvider(std::sha
             CodeCheckRequest request;
             if (auto reason = PrepareContext(owned, snapshot, request, {}, Clock::now() + kScriptCheckTime))
                 return Out::Failure("Trigger.RemoveAudit", "TRIGGER_REMOVE_PREPROCESS_CONTEXT", *reason);
-            if (const auto status = owned.archive->VerifySourceUnchanged(); !status.Succeeded()) return {{}, status.diagnostics};
+            if (const auto status = owned.archive->VerifyCaptureSource(); !status.Succeeded()) return {{}, status.diagnostics};
             const auto inputs = ProjectMapScriptInputs(owned, snapshot, document);
             auto identity = RemovalTemplateIdentity(owned, *snapshot);
             if (!identity.Succeeded() || !identity.value) return {{}, identity.diagnostics};
@@ -1063,7 +1066,7 @@ Trigger::BatchRemovalPreprocessProvider MakeProjectBatchRemovalPreprocessProvide
                             }
                         }
                         if (cachedCoverage) {
-                            const auto currentSha = Sha256File(cachedPath);
+                            const auto currentSha = snapshot->archive ? Result<std::string>::Success(cachedSha) : Sha256File(cachedPath);
                             if (!currentSha.Succeeded() || !currentSha.value || *currentSha.value != cachedSha)
                                 return Out::Failure("Trigger.RemoveAudit", "SOURCE_CHANGED", "源地图文件已变化，请重新审阅批量删除。");
                             return Out::Success(std::move(*cachedCoverage));
@@ -1077,7 +1080,7 @@ Trigger::BatchRemovalPreprocessProvider MakeProjectBatchRemovalPreprocessProvide
             CodeCheckRequest request;
             if (auto reason = PrepareContext(owned, snapshot, request, {}, Clock::now() + kScriptCheckTime))
                 return Out::Failure("Trigger.RemoveAudit", "TRIGGER_REMOVE_PREPROCESS_CONTEXT", *reason);
-            if (const auto status = owned.archive->VerifySourceUnchanged(); !status.Succeeded()) return {{}, status.diagnostics};
+            if (const auto status = owned.archive->VerifyCaptureSource(); !status.Succeeded()) return {{}, status.diagnostics};
 
             const auto inputs = ProjectMapScriptInputs(owned, snapshot, document);
             auto identity = RemovalTemplateIdentity(owned, *snapshot);

@@ -63,13 +63,6 @@ std::optional<OpenTerrain> Open(const std::filesystem::path& path) {
     return OpenTerrain{std::move(*archive.value), std::move(*terrain.value), std::move(binding)};
 }
 
-bool SourceStillCurrent(const OpenTerrain& opened) {
-    const auto status = opened.archive.VerifyUnchanged();
-    if (status.Succeeded()) return true;
-    PrintDiagnostics(status.diagnostics);
-    return false;
-}
-
 std::optional<std::uint32_t> ParseCoordinate(std::string_view input) {
     std::uint32_t value = 0;
     const auto [end, error] = std::from_chars(input.data(), input.data() + input.size(), value);
@@ -135,13 +128,12 @@ std::ostringstream NewOutput() {
     return out;
 }
 
-bool EmitBounded(const OpenTerrain& opened, const std::ostringstream& out) {
+bool EmitBounded(const std::ostringstream& out) {
     // 同目录 MCP 采用相同的 1 MiB JSON 门禁。完整结果要么输出，要么拒绝。
     if (out.view().size() > 1024 * 1024) {
         std::cerr << "Terrain: TERRAIN_JSON_BUDGET: complete result exceeds 1 MiB\n";
         return false;
     }
-    if (!SourceStillCurrent(opened)) return false;
     std::cout << out.view() << '\n';
     return true;
 }
@@ -172,7 +164,7 @@ int RunTerrainSnapshot(const std::filesystem::path& archivePath) {
     out << ",\"ground_maximum\":";
     WriteVector(out, grid->maximum);
     out << ",\"query_limits\":{\"max_tiles\":256,\"max_vertices\":1024,\"max_json_bytes\":1048576}}";
-    return EmitBounded(*opened, out) ? 0 : 1;
+    return EmitBounded(out) ? 0 : 1;
 }
 
 int RunTerrainBlock(const std::filesystem::path& archivePath,
@@ -251,5 +243,5 @@ int RunTerrainBlock(const std::filesystem::path& archivePath,
         out << '}';
     }
     out << "]}";
-    return EmitBounded(*opened, out) ? 0 : 1;
+    return EmitBounded(out) ? 0 : 1;
 }

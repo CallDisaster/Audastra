@@ -1457,6 +1457,8 @@ Status MpqArchive::ExtractTo(
     return status;
 }
 
+const std::shared_ptr<const std::vector<std::byte>>& MpqArchive::MemoryBytes() const noexcept { return impl_->memory; }
+
 std::uint32_t MpqArchive::SectorSize() const noexcept {
     return impl_->sectorSize;
 }

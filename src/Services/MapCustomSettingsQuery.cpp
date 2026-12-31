@@ -10,9 +10,6 @@ Result<std::string> QueryArchiveMapCustomSettings(const std::filesystem::path& s
     auto document = MapDocument::FromReadOnlyArchive(*opened.value);
     if (!document.Succeeded()) return {{}, document.diagnostics};
     const MapDataQueryBinding binding{"archive", 1, 0, opened.value->SourceSha256()};
-    auto result = QueryMapCustomSettings(*document.value, binding, queryJson);
-    auto verified = opened.value->VerifyUnchanged();
-    if (!verified.Succeeded()) return {{}, verified.diagnostics};
-    return result;
+    return QueryMapCustomSettings(*document.value, binding, queryJson);
 }
 } // namespace War3Map::Services

@@ -43,6 +43,7 @@ std::vector<std::byte> Bytes(const QByteArray& value) {
 }
 } // namespace
 
+// 只给要读来源文件的会话用（从内存答的会话手里就有原字节）。
 // 先锁住源，再调用原 MapArchiveSession 的 volume/fileId/SHA 门禁；
 // ReadVerifiedFile 读取期间也持有自己的同类只读租约。恢复读取完成即释放此锁，
 // 后续打包使用拥有的完整字节，不能因恢复任务长时间阻塞用户写回原图。
@@ -120,7 +121,13 @@ void EditorProject::RunProjectSave(ProjectSaveJob& job) {
                 files.push_back({std::move(name), std::move(payload)});
                 return true;
             };
-            if (job.archive_) {
+            if (const auto opened = job.archive_ ? job.archive_->OpenedBytes() : nullptr) {
+                // 工程的基线就是打开时的那一份：地图文件以后变了、没了，工程照样存得全，也不去占着它。
+                if (opened->size() > kProjectBytes) return Failed(tr("工程超过容量限制"));
+                std::vector<std::byte> baseline(opened->size());
+                if (!CopyProjectSaveBytes(baseline, *opened, control)) return {{}, ProjectSaveCancelledStatus().diagnostics};
+                if (!append("baseline/source.w3x", std::move(baseline))) return Failed(tr("工程超过容量限制"));
+            } else if (job.archive_) {
                 job.sourceLease_ = std::make_unique<ProjectSaveJob::SourceLease>(job.sourceArchivePath_);
                 if (!job.sourceLease_->Valid()) return Failed(tr("源地图读取失败或被其他写入占用"));
                 if (!job.archive_->VerifySourceUnchanged(control).Succeeded())

@@ -12,6 +12,7 @@
 #include "ObjectNames.h"
 #include "War3MapCore/MapDocument.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
+#include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
@@ -1394,7 +1395,10 @@ void TriggerModuleTests::RealAudastraNameSamplesRenderReadOnlyProjection() {
     QVERIFY(project.iconProvider_->SetGameRoot(gameRoot.toStdWString()));
     project.iconProvider_->SetUiToolRoot(toolRoot.toStdWString());
     project.iconProvider_->MergeCatalogCategories(*project.uiCatalog_);
-    if (!sourceMap.isEmpty()) QVERIFY(project.iconProvider_->SetMapArchive(sourceMap.toStdWString()));
+    if (!sourceMap.isEmpty()) {
+        auto icons = War3Map::Mpq::MpqArchive::OpenReadOnly(sourceMap.toStdWString()); QVERIFY(icons.Succeeded());
+        project.iconProvider_->SetMapArchive(std::make_shared<const War3Map::Mpq::MpqArchive>(std::move(*icons.value)));
+    }
     project.triggerUndoStack_ = new QUndoStack(&project);
 
     // 给四条真实单位语句及一条实际 Debug 文本建立可见投影；原触发器引用保留完整 wire 原值。

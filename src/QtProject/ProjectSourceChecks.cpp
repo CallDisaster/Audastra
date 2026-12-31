@@ -18,6 +18,13 @@ EditorProject::SourceCheckReuseScope::~SourceCheckReuseScope() {
     project_.sourceCheckedIdentity_ = nullptr;
 }
 
+bool EditorProject::MapSourceBound() const {
+    if (!archiveSession_ || sourceArchivePath_.empty()) return false;
+    std::error_code error;
+    return archiveSession_->AnswersFromSnapshot()
+        || (std::filesystem::equivalent(sourceArchivePath_, archiveSession_->SourcePath(), error) && !error);
+}
+
 Status EditorProject::CheckProjectSources() {
     // 复用只认同一来源对象和同一工程文件路径；来源被换掉或已被标为可疑时重新完整核对。
     const void* identity = archiveSession_ ? static_cast<const void*>(archiveSession_.get())
@@ -30,29 +37,19 @@ Status EditorProject::CheckProjectSources() {
         result.diagnostics.push_back({DiagnosticSeverity::Error, "来源", code, message, std::nullopt});
     };
     if (archiveSession_) {
-        std::error_code error;
-        if (sourceArchivePath_.empty()
-            || !std::filesystem::equivalent(sourceArchivePath_, archiveSession_->SourcePath(), error)
-            || error) {
+        if (!MapSourceBound()) {
             reject("SOURCE_IDENTITY_CHANGED", "源地图路径与当前快照不一致或已不可访问");
         } else {
-            const auto check = archiveSession_->VerifySourceUnchanged();
+            // 从内存答的图总是通过：文件被别的程序改了照样能编辑，写回之前另外会问。
+            const auto check = archiveSession_->VerifyCaptureSource();
             if (!check.Succeeded()) {
                 for (const auto& diagnostic : check.diagnostics)
                     result.diagnostics.push_back(diagnostic);
             }
         }
-    } else if (readOnlyArchive_) {
-        std::error_code error;
-        if (sourceArchivePath_.empty() || !std::filesystem::equivalent(sourceArchivePath_, readOnlyArchive_->SourcePath(), error) || error)
-            reject("SOURCE_IDENTITY_CHANGED", "源地图路径与当前只读绑定不一致或已不可访问");
-        else {
-            const auto check = readOnlyArchive_->VerifyUnchanged();
-            result.diagnostics.insert(result.diagnostics.end(), check.diagnostics.begin(), check.diagnostics.end());
-        }
-    } else if (!sourceArchivePath_.empty()) {
+    } else if (!readOnlyArchive_ && !sourceArchivePath_.empty()) {
         reject("SOURCE_SNAPSHOT_UNAVAILABLE", "当前地图缺少完整来源快照，不能确认来源未变");
-    } else if (directorySnapshot_) {
+    } else if (!readOnlyArchive_ && directorySnapshot_) {
         std::error_code error;
         if (projectRoot_.empty()
             || !std::filesystem::equivalent(projectRoot_, directorySnapshot_->Snapshot().root, error)
@@ -65,7 +62,7 @@ Status EditorProject::CheckProjectSources() {
                     result.diagnostics.push_back(diagnostic);
             }
         }
-    } else if (!projectRoot_.empty()) {
+    } else if (!readOnlyArchive_ && !projectRoot_.empty()) {
         reject("SOURCE_SNAPSHOT_UNAVAILABLE", "当前工作区缺少来源快照");
     }
     if (!projectFilePath_.empty()) {

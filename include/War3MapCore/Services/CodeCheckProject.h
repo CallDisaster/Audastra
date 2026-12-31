@@ -30,6 +30,8 @@ struct CodeCheckProjectSnapshot {
     std::uint64_t revision = 0;
     std::filesystem::path sourcePath;
     std::string sourceSha256;
+    // 从内存答的会话：图里的文件从它取。没有时按 sourcePath 另开一份，并核对 sourceSha256。
+    std::shared_ptr<const MapArchiveSession> archive;
     std::filesystem::path toolRoot, uiRoot, gameRoot;
     // 与F9同次冻结的配置来源；与JASS编辑/保存的工具和UI层独立。
     // 显式runtimeRoot为Flat配置；空时才使用归一后的runtimeYdweRoot Tree。

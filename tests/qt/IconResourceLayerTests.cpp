@@ -1,4 +1,5 @@
 #include "Icons/IconProvider.h"
+#include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/Mpq/MpqWriter.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
 
@@ -48,6 +49,11 @@ bool Archive(const QString& path, const QColor& color, const std::string& name =
     for (const unsigned char value : png) data.push_back(static_cast<std::byte>(value));
     const std::array files{War3Map::Mpq::MpqBuildFile{name, std::move(data), true}};
     return War3Map::Mpq::WriteMpqArchive(Path(path), files).Succeeded();
+}
+
+std::shared_ptr<const War3Map::Mpq::MpqArchive> Opened(const QString& path) {
+    auto archive = War3Map::Mpq::MpqArchive::OpenReadOnly(Path(path));
+    return archive.Succeeded() ? std::make_shared<const War3Map::Mpq::MpqArchive>(std::move(*archive.value)) : nullptr;
 }
 
 QColor Pixel(const QIcon& icon) {
@@ -100,9 +106,9 @@ void IconResourceLayerTests::ArchiveWorkspaceGameExtraPriority() {
     QCOMPARE(Pixel(provider), QColor(Qt::blue));
     provider.SetMapResourceDirectory(Path(workspace));
     QCOMPARE(Pixel(provider), QColor(Qt::green));
-    QVERIFY(provider.SetMapArchive(Path(map)));
+    provider.SetMapArchive(Opened(map));
     QCOMPARE(Pixel(provider), QColor(Qt::red));
-    QVERIFY(provider.SetMapArchive({}));
+    provider.SetMapArchive({});
     QCOMPARE(Pixel(provider), QColor(Qt::green));
     provider.SetMapResourceDirectory({});
     QCOMPARE(Pixel(provider), QColor(Qt::blue));
@@ -119,7 +125,7 @@ void IconResourceLayerTests::BackgroundLoadFillsTheCacheAndFollowsSourceChanges(
     QObject receiver;
     int ready = 0;
     IconProvider provider;
-    QVERIFY(provider.SetMapArchive(Path(first)));
+    provider.SetMapArchive(Opened(first));
     provider.LoadTextures(&receiver, paths, [&] { ++ready; });
     QCOMPARE(ready, 0); // 解码在后台，不占用调用线程
     QTRY_COMPARE(ready, 1);
@@ -130,7 +136,7 @@ void IconResourceLayerTests::BackgroundLoadFillsTheCacheAndFollowsSourceChanges(
     // 解码期间换了地图：旧来源的结果作废，按新来源重做后才通知。
     provider.SetExtraIconDir(Path(temporary.path()));
     provider.LoadTextures(&receiver, paths, [&] { ++ready; });
-    QVERIFY(provider.SetMapArchive(Path(second)));
+    provider.SetMapArchive(Opened(second));
     QTRY_COMPARE(ready, 3);
     QCOMPARE(Pixel(provider), QColor(Qt::magenta));
     // 接收者先销毁：不再通知。
@@ -141,7 +147,7 @@ void IconResourceLayerTests::BackgroundLoadFillsTheCacheAndFollowsSourceChanges(
     // 图标服务先销毁：同样不再通知，也不访问已销毁的缓存。
     {
         IconProvider brief;
-        QVERIFY(brief.SetMapArchive(Path(first)));
+        brief.SetMapArchive(Opened(first));
         brief.LoadTextures(&receiver, paths, [&] { ++ready; });
     }
     QVERIFY(QThreadPool::globalInstance()->waitForDone(10000));
@@ -162,11 +168,11 @@ void IconResourceLayerTests::MapSwitchAndFailedMountInvalidateCache() {
     QVERIFY(provider.IconForTexture("Textures/Shared.png").isNull());
     provider.SetMapResourceDirectory(Path(resource));
     QCOMPARE(Pixel(provider), QColor(Qt::green));
-    QVERIFY(provider.SetMapArchive(Path(first)));
+    provider.SetMapArchive(Opened(first));
     QCOMPARE(Pixel(provider), QColor(Qt::red));
-    QVERIFY(provider.SetMapArchive(Path(second)));
+    provider.SetMapArchive(Opened(second));
     QCOMPARE(Pixel(provider), QColor(Qt::magenta));
-    QVERIFY(!provider.SetMapArchive(Path(temporary.filePath("does-not-exist.mpq"))));
+    provider.SetMapArchive(Opened(temporary.filePath("does-not-exist.mpq")));
     QCOMPARE(Pixel(provider), QColor(Qt::green));
     provider.SetMapResourceDirectory({});
     QVERIFY(provider.IconForTexture("Textures/Shared.png").isNull());
@@ -236,7 +242,7 @@ void IconResourceLayerTests::NormalizedRelativePathsShareCache() {
     }
     const auto archive = temporary.filePath("case.mpq");
     QVERIFY(Archive(archive, QColor(Qt::blue), "Textures/MixedCase.PNG"));
-    QVERIFY(provider.SetMapArchive(Path(archive)));
+    provider.SetMapArchive(Opened(archive));
     QCOMPARE(Pixel(provider, "TEXTURES/mixedcase.png"), QColor(Qt::blue));
 }
 

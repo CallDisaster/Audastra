@@ -106,8 +106,6 @@ Result<MapDocument> MapDocument::OpenReadOnlyArchive(const std::filesystem::path
 }
 
 Result<MapDocument> MapDocument::FromReadOnlyArchive(const MpqWorkspace& archive) {
-    const auto before = archive.VerifyUnchanged();
-    if (!before.Succeeded()) return {std::nullopt, before.diagnostics};
     MapDocument document;
     document.source_ = archive.SourcePath();
     for (auto& member : document.members_) {
@@ -116,8 +114,6 @@ Result<MapDocument> MapDocument::FromReadOnlyArchive(const MpqWorkspace& archive
         if (read.Succeeded()) member.sources.push_back({member.memberName, std::move(*read.value)});
         else { member.state = MapDataState::Unreadable; member.diagnostics = std::move(read.diagnostics); }
     }
-    const auto after = archive.VerifyUnchanged();
-    if (!after.Succeeded()) return {std::nullopt, after.diagnostics};
     document.ParseMembers();
     return Result<MapDocument>::Success(std::move(document));
 }

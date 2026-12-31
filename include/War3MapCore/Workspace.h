@@ -1,5 +1,6 @@
 #pragma once
 
+#include "War3MapCore/IO/SharedFile.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/Types.h"
 
@@ -9,6 +10,8 @@
 #include <vector>
 
 namespace War3Map {
+
+class MapArchiveSession;
 
 struct WorkspaceFile {
     std::filesystem::path relativePath;
@@ -39,7 +42,8 @@ private:
 };
 
 // 只读打开 w3x/w3m（MPQ）地图，并把标准地图数据文件提取到工作目录，
-// 供既有的目录式编辑管线消费。源归档始终只读。
+// 供既有的目录式编辑管线消费。整份读进内存，不占着文件：别的程序照常改写、替换它，
+// 这里的内容始终是打开时的那一份。
 class MpqWorkspace {
 public:
     MpqWorkspace(MpqWorkspace&&) noexcept;
@@ -55,17 +59,15 @@ public:
     // 地图信息（w3i）等标准文件到 outDir/map/ 下，保持原始文件名。
     // 缺失的可选文件只记录诊断，不视为失败。
     [[nodiscard]] Status ExtractMapData(const std::filesystem::path& outDir) const;
+    [[nodiscard]] static Status ExtractMapData(const MapArchiveSession& session, const std::filesystem::path& outDir);
 
     [[nodiscard]] const Mpq::MpqArchive& Archive() const noexcept;
 
-    // 只读绑定持有拒绝写入的文件租约；身份、SHA 和 MPQ 来自同一文件句柄。
     // 已知成员仅为正证据，不授予完整枚举、地图保存或恢复快照能力。
     [[nodiscard]] const std::filesystem::path& SourcePath() const noexcept;
     [[nodiscard]] const std::string& SourceSha256() const noexcept;
+    [[nodiscard]] const IO::FileStamp& SourceStamp() const noexcept;
     [[nodiscard]] const std::vector<Mpq::MpqFileInfo>& KnownMembers() const noexcept;
-    [[nodiscard]] Status VerifyUnchanged() const;
-    // 核对独立后台读取器的新租约；不转移或修改借入的 Windows 文件句柄。
-    [[nodiscard]] Status VerifySourceHandle(void* handle) const;
     [[nodiscard]] Result<std::vector<std::byte>> ReadMember(
         std::string_view name, std::size_t maximumBytes) const;
 

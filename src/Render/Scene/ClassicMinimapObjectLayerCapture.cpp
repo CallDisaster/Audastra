@@ -9,6 +9,7 @@
 #include "War3MapCore/Resources/ImportTable.h"
 #include "War3MapCore/Text/TextUtil.h"
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <optional>
@@ -35,7 +36,7 @@ struct Context {
     std::filesystem::path gameRoot;
     std::uint8_t tileset;
     AnimationSourceGuard guard;
-    Mpq::MpqArchive map;
+    std::optional<Mpq::MpqArchive> map; // 从内存答的会话直接取，不另开归档
     std::optional<Game::GameDataSource> game;
     std::map<std::string, const MemberReplacement*, std::less<>> replacements;
     std::map<std::string, bool, std::less<>> removals;
@@ -46,8 +47,9 @@ struct Context {
     Context(const MapArchiveSession& input, const std::filesystem::path& root, std::uint8_t terrainSet,
         std::span<const MemberReplacement> output, std::span<const std::string> removed,
         const ClassicMinimapObjectLayerLimits& budget)
-        : source(input), limits(budget), gameRoot(root), tileset(terrainSet), map(Take(Mpq::MpqArchive::OpenReadOnly(input.SourcePath()))) {
-        Check(source.VerifySourceUnchanged()); Check(guard.Watch(source.SourcePath()));
+        : source(input), limits(budget), gameRoot(root), tileset(terrainSet) {
+        if (!source.AnswersFromSnapshot()) map.emplace(Take(Mpq::MpqArchive::OpenReadOnly(source.SourcePath())));
+        Check(source.VerifyCaptureSource()); Check(guard.WatchMap(source));
         for (const auto& replacement : output)
             if (!replacements.emplace(Canonical(replacement.name), &replacement).second)
                 Fail("CLASSIC_OBJECT_LAYER_DUPLICATE", "对象来源overlay重复替换成员。");
@@ -64,6 +66,17 @@ struct Context {
         game = Take(Game::GameDataSource::MountStrict(gameRoot, tileset)); Check(guard.Verify());
     }
 
+    // 图里的这个文件；没有时为空。
+    std::optional<std::vector<std::byte>> ReadMap(const std::string& path) {
+        const auto maximum = limits.maxResourceBytes - std::min(sourceBytes, limits.maxResourceBytes);
+        if (map) return map->HasFile(path) ? std::optional(Take(map->ReadFileBounded(path, maximum))) : std::nullopt;
+        if (source.OpenedDirectoryLacks(path)) return std::nullopt;
+        ArchiveExactMemberLimits exact;
+        exact.memberCount = 1; exact.memberBytes = exact.totalBytes = std::min<std::size_t>(maximum, exact.memberBytes);
+        auto member = Take(source.ReadExactMember(path, exact));
+        return member.present ? std::optional(std::move(member.bytes)) : std::nullopt;
+    }
+
     const std::optional<Resources::ResolvedResource>& Read(std::string_view input) {
         const auto path = Canonical(input);
         if (const auto found = cache.find(path); found != cache.end()) return found->second;
@@ -71,6 +84,7 @@ struct Context {
         ClassicMinimapObjectLayer::Dependency dependency;
         dependency.winner.canonicalPath = dependency.winner.sourcePath = path;
         std::optional<Resources::ResolvedResource> resource;
+        std::optional<std::vector<std::byte>> mapped;
         std::string container;
         if (const auto found = replacements.find(path); found != replacements.end()) {
             if (found->second->data.size() > limits.maxResourceBytes - std::min(sourceBytes, limits.maxResourceBytes))
@@ -80,13 +94,12 @@ struct Context {
             dependency.winner.sourceId = "classic-minimap-object-overlay";
             dependency.mapMemberPresent = true; container = source.SourceSha256();
             resource = Resources::ResolvedResource{dependency.winner, found->second->data};
-        } else if (!removals.contains(path) && map.HasFile(path)) {
+        } else if (!removals.contains(path) && (mapped = ReadMap(path))) {
             dependency.winner.layer = Resources::ResourceLayer::MapImport;
             dependency.winner.priority = Resources::ResourcePriority::MapArchive;
             dependency.winner.sourceId = "classic-minimap-object-map";
             dependency.mapMemberPresent = true; container = source.SourceSha256();
-            resource = Resources::ResolvedResource{dependency.winner,
-                Take(map.ReadFileBounded(path, limits.maxResourceBytes - std::min(sourceBytes, limits.maxResourceBytes)))};
+            resource = Resources::ResolvedResource{dependency.winner, std::move(*mapped)};
         } else {
             EnsureGame();
             if (game && game->HasFile(path)) {
@@ -138,7 +151,7 @@ struct Context {
         Check(resolver.AddSource(std::move(resourceSource))); return resolver;
     }
 
-    void Verify() { Check(guard.Verify()); Check(source.VerifySourceUnchanged()); }
+    void Verify() { Check(guard.Verify()); Check(source.VerifyCaptureSource()); }
 };
 
 std::string ConfiguredInvalidModel(Context& context) {

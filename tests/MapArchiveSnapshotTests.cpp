@@ -4,6 +4,7 @@
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/ProjectSaveControl.h"
+#include "War3MapCore/Workspace.h"
 #include "support/PlacedArchive.h"
 
 #include <Windows.h>
@@ -111,6 +112,8 @@ void TestOutsideSavesAreNotHeldUp() {
         const auto map = WriteMap(directory.Path() / "map.w3x", Members());
         auto changed = Members();
         for (auto& member : changed) if (!member.data.empty()) member.data[0] = std::byte{'2'};
+        // 复制会把来源的时间一起带过去：两张图一样大，又写在同一个时钟刻度里，盖上去以后就看不出换过。
+        Sleep(50);
         const auto other = WriteMap(directory.Path() / "other.w3x", changed);
         const auto owner = std::make_shared<const MapArchiveSession>(OpenSnapshot(map));
         const auto copy = *owner;
@@ -129,7 +132,13 @@ void TestOutsideSavesAreNotHeldUp() {
         const auto now = MapArchiveSession::Open(map);
         RequireSuccess(now, "the other program's map can be read");
         Require(now.value->ReadMember("war3map.j").value == std::optional(Bytes("2irst-script")), "the file really holds the other content");
-        Require(!owner->SourceLooksUntouched() && owner->LookAtSource() == SourceFileState::Changed, "the change is seen");
+        const auto seen = owner->LookAtSource();
+        Require(!owner->SourceLooksUntouched() && seen == SourceFileState::Changed
+            && LookAtMapFile(map, now.value->SourceSha256()) == SourceFileState::Opened,
+            "the change is seen: " + std::string(way.name) + ", state " + std::to_string(static_cast<int>(seen)));
+        // 工程文件和恢复点的基线就取这一份，逐字节是打开时的文件。
+        Require(owner->OpenedBytes() && copy.OpenedBytes() == owner->OpenedBytes() && Sha256(*owner->OpenedBytes()).value == owner->SourceSha256()
+            && !now.value->OpenedBytes(), "the opened file is kept byte for byte");
 
         const std::array<std::string, 4> names{"war3map.j", "textures/ROCK.blp", "empty.txt", "absent.mdx"};
         for (const auto* session : {owner.get(), &copy}) {
@@ -217,7 +226,6 @@ void TestLimitsAreKept() {
     Require(cancelled.RequestCancellation() && !MapArchiveSession(session).PinSourceForExactCaptures(&cancelled).Succeeded(), "cancelling still counts");
 }
 
-// 图里有、文件清单没写的文件不在内存里：文件没变时照常读得到，变了就说明，不拿新文件的内容冒充。
 // 文件清单里没写的文件：打开时的那份归档整个留在内存里，来源以后怎么变都读得到，也存得出来。
 void TestUnlistedMembersAreKept() {
     TempDirectory directory;
@@ -268,6 +276,37 @@ void TestUnlistedMembersAreKept() {
     Require(Code(strict.value->SaveCandidate(directory.Path() / "strict.w3x", edits).diagnostics) == "SOURCE_REPLACED", "a strict session does not write");
 }
 
+// 建不了会话的图（没有文件清单）只能看，同样不占着文件，看到的始终是打开时的那一份。
+void TestViewOnlyMapIsNotHeld() {
+    TempDirectory directory;
+    const auto map = PlacedArchive::PlaceArchive(directory.Path() / "map.w3x", {{"war3map.j", Bytes("first-script")}, {"#hash", {}}, {"#blocks", {}}});
+    Require(!MapArchiveSession::OpenForEditing(map).Succeeded(), "there is no list of files");
+    const auto view = MpqWorkspace::OpenReadOnly(map);
+    RequireSuccess(view, "open for viewing");
+    const auto sha = view.value->SourceSha256();
+    Require(sha == Sha256File(map).value && view.value->ReadMember("war3map.j", 100).value == std::optional(Bytes("first-script")), "the content of the file");
+    for (const auto& way : kOutsideSaves) {
+        std::filesystem::remove(directory.Path() / "other.w3x"); // 有的写法用完还留在旁边
+        const auto other = WriteMap(directory.Path() / "other.w3x", Members());
+        const auto error = way.run(map, other);
+        Require(error == 0, std::string(way.name) + " 被拦住了，系统错误 " + std::to_string(error));
+        Require(view.value->SourceSha256() == sha
+            && view.value->ReadMember("war3map.j", 100).value == std::optional(Bytes("first-script")), "still the opened content");
+    }
+    Require(view.value->ExtractMapData(directory.Path() / "view").Succeeded(), "extract the opened content");
+    // 能编辑的图也一样取得出来，清单没写的同样取到，缺的只说一声。
+    const auto listed = PlacedArchive::PlaceArchive(directory.Path() / "listed.w3x", {{"war3map.w3i", Bytes("info")}, {"war3map.w3u", Bytes("units")},
+        {"(listfile)", Bytes("war3map.w3i\r\n")}, {"#hash", {}}, {"#blocks", {}}});
+    const auto session = OpenSnapshot(listed);
+    std::filesystem::remove(listed);
+    const auto extracted = MpqWorkspace::ExtractMapData(session, directory.Path() / "session");
+    Require(extracted.Succeeded(), "extract from the session");
+    const auto file = [&](const char* name) { return Sha256File(directory.Path() / "session" / "map" / name).value; };
+    Require(file("war3map.w3i") == Sha256Text("info").value && file("war3map.w3u") == Sha256Text("units").value
+        && file("(listfile)") == Sha256Text("war3map.w3i\r\n").value && !std::filesystem::exists(directory.Path() / "session" / "map" / "war3map.wtg")
+        && std::ranges::count(extracted.diagnostics, std::string("FILE_ABSENT"), &Diagnostic::code) == 10, "all standard files that exist");
+}
+
 void TestLostAndPutBack() {
     TempDirectory directory;
     const auto map = WriteMap(directory.Path() / "map.w3x", Members());
@@ -283,7 +322,6 @@ void TestLostAndPutBack() {
     InPlaceSaveOptions options;
     options.backupDirectory = directory.Path() / "backups";
     const std::vector<MemberReplacement> edits{{"war3map.j", Bytes("our-edit")}};
-    Require(Code(session.SaveInPlace(edits, {}, options).diagnostics) == "SOURCE_LEASE_FAILED", "there is nothing to write back to");
 
     // 别的编辑器存过的图：没说可以换就不动；说了，先备份它现在的内容，再换成我们的。
     const auto outside = WriteMap(map, {{"war3map.j", Bytes("their-script")}, {"theirs.txt", Bytes("their-file")}});
@@ -297,6 +335,7 @@ void TestLostAndPutBack() {
         "their version is in the backup, byte for byte");
     const auto next = session.AfterSave(saved.value->written, edits, {});
     RequireSuccess(next, "go on from the written map");
+    Require(next.value->OpenedBytes() && Sha256(*next.value->OpenedBytes()).value == saved.value->written.sha256, "the written file is kept from now on");
     Require(next.value->AnswersFromSnapshot() && next.value->VerifySourceUnchanged().Succeeded()
         && next.value->ReadMember("war3map.j").value == std::optional(Bytes("our-edit"))
         && next.value->ReadMember("war3map.w3e").value == std::optional(Bytes("first-terrain")) && !next.value->HasMember("theirs.txt"),
@@ -316,17 +355,31 @@ void TestLostAndPutBack() {
     Require(Sha256File(map).value == std::optional(saved.value->written.sha256), "nothing was written");
 }
 
-// 写到别处的途中来源被换掉：手里读的仍是核对过的那一份，照样写得完。
-void TestCandidateSurvivesAReplacementMidway() {
+// 原来的文件没有了，写回就是在原处重新写一份，没有要备份的；文件夹也没有了才写不回去。
+void TestWriteBackWhereTheFileWas() {
     TempDirectory directory;
-    const auto map = WriteMap(directory.Path() / "map.w3x", Members());
+    std::filesystem::create_directory(directory.Path() / "maps");
+    const auto map = WriteMap(directory.Path() / "maps" / "map.w3x", Members());
     const auto session = OpenSnapshot(map);
-    const HANDLE reader = CreateFileW(map.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-    Require(reader != INVALID_HANDLE_VALUE, "someone else reads the map too");
-    const auto written = session.SaveCandidate(directory.Path() / "candidate.w3x", {});
-    CloseHandle(reader);
-    RequireSuccess(written, "a second reader does not matter");
-    Require(MapArchiveSession::Open(directory.Path() / "candidate.w3x").value->Members().size() == Members().size(), "complete candidate");
+    const auto strict = MapArchiveSession::Open(map);
+    RequireSuccess(strict, "open again");
+    InPlaceSaveOptions options;
+    options.backupDirectory = directory.Path() / "backups";
+    const std::vector<MemberReplacement> edits{{"war3map.j", Bytes("our-edit")}};
+    std::filesystem::remove(map);
+    Require(Code(strict.value->SaveInPlace(edits, {}, options).diagnostics) == "SOURCE_LEASE_FAILED" && !std::filesystem::exists(map),
+        "a strict session has nothing to write back to");
+    const auto saved = session.SaveInPlace(edits, {}, options);
+    RequireSuccess(saved, "write the map where it was");
+    Require(saved.value->written.path == map.lexically_normal() && saved.value->backup.empty() && saved.value->prunedBackups.empty()
+        && Sha256File(map).value == std::optional(saved.value->written.sha256), "nothing was there to be kept");
+    const auto next = session.AfterSave(saved.value->written, edits, {});
+    RequireSuccess(next, "go on from the written map");
+    Require(next.value->SourceLooksUntouched() && next.value->ReadMember("war3map.j").value == std::optional(Bytes("our-edit"))
+        && next.value->ReadMember("war3map.w3e").value == std::optional(Bytes("first-terrain")), "our content plus the edit");
+    std::filesystem::remove_all(directory.Path() / "maps");
+    Require(session.LookAtSource() == SourceFileState::Missing && Code(session.SaveInPlace(edits, {}, options).diagnostics) == "SOURCE_LEASE_FAILED"
+        && !std::filesystem::exists(directory.Path() / "maps"), "the folder is gone as well");
 }
 } // namespace
 
@@ -335,9 +388,10 @@ int main() {
         TestOutsideSavesAreNotHeldUp();
         TestLimitsAreKept();
         TestUnlistedMembersAreKept();
+        TestViewOnlyMapIsNotHeld();
         TestSameContentInAnotherFile();
         TestLostAndPutBack();
-        TestCandidateSurvivesAReplacementMidway();
+        TestWriteBackWhereTheFileWas();
         std::cout << "map archive snapshot tests passed\n";
         return 0;
     } catch (const std::exception& error) {

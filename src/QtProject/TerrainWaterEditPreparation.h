@@ -42,6 +42,8 @@ struct TerrainWaterEditCapture {
 // 与提交复核共用判断，返回最先变化的条件。空字符串表示仍有效。
 [[nodiscard]] const char* TerrainWaterEditRequestMismatch(const EditorProject& project,
     const TerrainWaterEditRequest& request, bool enforceWaterLimits);
+// 用户打开的路径还指着冻结来源。从内存答的会话不看文件，路径现在指着什么都不影响。
+[[nodiscard]] bool TerrainWaterEditRequestPathCurrent(const TerrainWaterEditRequest& request);
 // 后台只读核对用户打开的路径仍指向冻结来源；不读取DOO或重新捕获工程。
 [[nodiscard]] Status VerifyTerrainWaterEditRequestSourcePath(const TerrainWaterEditRequest& request);
 // 后台入口：归档和目录使用同一个Core规则捕获，不读取渲染缓存或注册表。

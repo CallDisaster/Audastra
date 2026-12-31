@@ -38,7 +38,7 @@ Result<Session::PreparedTerrainEdit> TerrainPathingSave::CompleteRealtimeTerrain
         if (!captured.Succeeded() || !captured.value) return {{}, std::move(captured.diagnostics)};
         readSource = std::move(*captured.value);
     }
-    if (readSource && (!binding->archive || !readSource->HasSourceCaptureLease()
+    if (readSource && (!binding->archive || !readSource->CapturesAreFixed()
         || !binding->archive->HasSameSourceIdentity(*readSource)))
         return Output::Failure("Terrain.Edit", "TERRAIN_REALTIME_PATHING_SOURCE", "后台只读来源不属于这份冻结地形的原文件身份。");
     std::size_t copied = 0;

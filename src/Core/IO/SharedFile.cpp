@@ -51,6 +51,20 @@ std::optional<FileStamp> StampOf(void* handle) noexcept {
     return FileStamp{size.EndOfFile.QuadPart, times.LastWriteTime.QuadPart, times.ChangeTime.QuadPart};
 }
 
+bool MeansNoFile(unsigned long error) noexcept {
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND || error == ERROR_NOT_READY || error == ERROR_INVALID_DRIVE
+        || error == ERROR_BAD_NETPATH || error == ERROR_BAD_NET_NAME;
+}
+
+std::optional<FileGlance> GlanceAt(const std::filesystem::path& path) noexcept {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data))
+        return MeansNoFile(GetLastError()) ? std::optional(FileGlance{}) : std::nullopt;
+    if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return FileGlance{};
+    const auto whole = [](DWORD high, DWORD low) { return static_cast<std::int64_t>((std::uint64_t{high} << 32) | low); };
+    return FileGlance{true, whole(data.nFileSizeHigh, data.nFileSizeLow), whole(data.ftLastWriteTime.dwHighDateTime, data.ftLastWriteTime.dwLowDateTime)};
+}
+
 Result<WholeFile> ReadWholeFile(void* handle, std::uint64_t maximumBytes, std::chrono::milliseconds patience) {
     const auto fail = [](std::string code, std::string message) {
         return Result<WholeFile>::Failure("IO", std::move(code), std::move(message));

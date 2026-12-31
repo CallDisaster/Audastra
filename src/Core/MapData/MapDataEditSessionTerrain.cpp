@@ -919,7 +919,7 @@ Result<TerrainStrokeResult> MapDataEditSession::ApplyPreparedTerrainEdit(const P
         return Result<TerrainStrokeResult>::Failure("MapData.Edit", "TERRAIN_EDIT_STALE", "实时通行准备期间会话已变化，未提交。");
     const auto status = CommitCommand(std::move(command), [&](const EditReceipt& receipt) {
         if (plan.realtimeReadSource_) {
-            const auto checked = plan.realtimeReadSource_->VerifySourceUnchanged();
+            const auto checked = plan.realtimeReadSource_->VerifyCaptureSource();
             if (!checked.Succeeded()) return checked;
         }
         if (verifyRealtime) {

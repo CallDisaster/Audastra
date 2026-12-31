@@ -87,7 +87,7 @@ std::shared_ptr<CampaignSession> CampaignSession::Create() {
 
 Result<std::shared_ptr<CampaignSession>> CampaignSession::Open(const std::filesystem::path& path) {
     using Output = Result<std::shared_ptr<CampaignSession>>;
-    auto opened = MapArchiveSession::Open(path);
+    auto opened = MapArchiveSession::OpenForEditing(path);
     if (!opened.Succeeded() || !opened.value) return Forward<std::shared_ptr<CampaignSession>>(opened);
     const std::array<std::string, 1> names{"war3campaign.w3f"};
     const auto exact = opened.value->CaptureExactMembers(names);
@@ -446,7 +446,7 @@ Result<CampaignSaveReceipt> CampaignSession::Save(CampaignRevision expected,
     if (!written.Succeeded() || !written.value) { (void)edits_.CompleteSave(*ticket.value, false); return Forward<CampaignSaveReceipt>(written); }
     receipt.written = *written.value;
     const auto rebased = archive_ ? savingArchive->AfterSave(*written.value, replacements, removals)
-        : MapArchiveSession::Open(written.value->path);
+        : MapArchiveSession::OpenForEditing(written.value->path);
     if (!rebased.Succeeded() || !rebased.value) { (void)edits_.CompleteSave(*ticket.value, false); return Forward<CampaignSaveReceipt>(rebased); }
     (void)edits_.CompleteSave(*ticket.value, true);
     archive_ = std::make_shared<MapArchiveSession>(*rebased.value);

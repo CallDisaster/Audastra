@@ -3,7 +3,7 @@
 #include "ObjectAppearance.h"
 #include "ProjectObjectCatalog.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
-#include "War3MapCore/Mpq/MpqArchive.h"
+#include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/Workspace.h"
 
@@ -39,13 +39,14 @@ public:
                 return ContextResult::Failure("Object.Live", "OBJECT_DOCUMENT_UNAVAILABLE",
                     "原生物编存在但未完整转换，不能用空文档替代。");
             if (!project.sourceArchivePath_.empty()) {
-                const auto archive = Mpq::MpqArchive::OpenReadOnly(project.sourceArchivePath_);
-                if (!archive.Succeeded()) return {{}, archive.diagnostics};
-                if (archive.value->HasFile(std::string(NativeFileName(type))))
+                const auto* session = project.archiveSession_.get();
+                if (!session) return ContextResult::Failure("Object.Live", "OBJECT_DOCUMENT_UNAVAILABLE",
+                    "这张图只能看，不能新增物编文件。");
+                if (!session->OpenedDirectoryLacks(NativeFileName(type)))
                     return ContextResult::Failure("Object.Live", "OBJECT_DOCUMENT_UNAVAILABLE",
                         "地图中已有此类物编文件，但没有可编辑文档；原文件保持不变。");
-                const auto inventory = archive.value->ListFilesStrict();
-                if (!inventory.Succeeded()) return {{}, inventory.diagnostics};
+                if (!session->RoomForNewMembers()) return ContextResult::Failure("Object.Live", "OBJECT_DOCUMENT_UNAVAILABLE",
+                    "这张图加不进新文件，不能新增物编文件。");
             } else if (project.directorySnapshot_) {
                 std::error_code error;
                 for (const auto& path : {project.projectRoot_ / "table" / LniFileName(type),

@@ -751,7 +751,7 @@ Status TerrainSavePlan::VerifySourceInputs(const MapArchiveSession& source, cons
     if (source.SourceSha256() != sourceSha256_)
         return Reject("TERRAIN_SAVE_PLAN_SOURCE_MISMATCH", "写前归档不是地形计划冻结的真实旧来源。");
     if (!saveGate_.Succeeded()) return saveGate_;
-    const auto current = source.VerifySourceUnchanged();
+    const auto current = source.VerifyCaptureSource();
     if (!current.Succeeded()) return current;
     return pathingResources_ ? pathingResources_->VerifySourceInputs(source, limits.maximumBytes) : Status::Ok();
 }

@@ -650,9 +650,7 @@ std::optional<MapCopySaveResult> EditorProject::CommitMapSave(MapSaveJob& job) {
         AddDiagnostics(std::vector<Diagnostic>(job.diagnostics.begin() + diagnosticCount, job.diagnostics.end()));
     }
     QtCommon::DiagnosticTimingScope iconTiming("save-commit-icons");
-    if (iconProvider_ && !iconProvider_->SetMapArchive(sourceArchivePath_)) {
-        AddDiagnostic(tr("警告"), tr("资源"), tr("SAVED_ICON_LAYER_UNAVAILABLE"), tr("地图已保存，但地图图标层未能重新挂载。"));
-    }
+    if (iconProvider_) iconProvider_->SetMapSession(archiveSession_);
     iconTiming.Finish();
     const QString target = QString::fromStdWString(job.written.wstring());
     if (job.inPlace) {

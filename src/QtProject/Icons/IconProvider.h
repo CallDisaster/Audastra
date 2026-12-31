@@ -17,6 +17,7 @@
 #include <vector>
 
 namespace War3Map {
+class MapArchiveSession;
 namespace Trigger {
 class UiCatalog;
 }
@@ -59,7 +60,9 @@ public:
     // 磁盘查找 BLP（解决 MapUI 等地图/YDWE 自带纹理）。传空路径清除。
     void SetExtraIconDir(const std::filesystem::path& dir);
     // 地图层先于游戏层；切换项目必须清除旧来源及缓存。
-    bool SetMapArchive(const std::filesystem::path& path);
+    // 都从内存里的那份取，不另开地图文件，别的程序照常改写、替换它；空的就是没有地图层。
+    void SetMapSession(std::shared_ptr<const War3Map::MapArchiveSession> session);
+    void SetMapArchive(std::shared_ptr<const War3Map::Mpq::MpqArchive> archive); // 只能看的图
     void SetMapResourceDirectory(const std::filesystem::path& path);
 
     // 游戏数据（不含地图层）中是否有该文件，例如原版自带的暂停图标。
@@ -123,6 +126,7 @@ private:
     // 读图标用到的全部来源。归档只读且按位置读取，后台解码拿着一份副本与界面线程同时读是安全的。
     struct Sources {
         std::shared_ptr<const War3Map::Game::GameDataSource> game;
+        std::shared_ptr<const War3Map::MapArchiveSession> session; // 地图层：二者最多有一个
         std::shared_ptr<const War3Map::Mpq::MpqArchive> map;
         std::filesystem::path mapDirectory;
         std::filesystem::path extraDirectory;         // 额外磁盘图标目录（可为空）

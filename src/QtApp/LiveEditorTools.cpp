@@ -130,12 +130,10 @@ template<class Output, class Work> Output RunLiveBoundsWorker(Work work) {
 Status VerifyLiveBoundsResources(const QtProject::TerrainWaterEditRequest& request,
     const MapData::TerrainPathingResources* resources = nullptr) {
     // 此处复核原始来源；草稿已有范围修改时，不能按保存输出的After地形验来源。
-    const auto& opened = request.archivePath.empty() ? request.projectRoot : request.archivePath;
-    std::error_code error;
-    if (!std::filesystem::equivalent(opened, request.sourcePath, error) || error)
+    if (!QtProject::TerrainWaterEditRequestPathCurrent(request))
         return Status::Failure("QtApp.Live", "LIVE_BOUNDS_SOURCE_CHANGED", "当前地图打开路径不再属于范围来源。");
     if (request.archive) {
-        const auto checked = request.archive->VerifySourceUnchanged();
+        const auto checked = request.archive->VerifyCaptureSource();
         if (!checked.Succeeded()) return checked;
         return resources ? resources->VerifySourceInputs(*request.archive, request.maximumBytes) : Status::Ok();
     }
@@ -936,7 +934,7 @@ private:
             std::shared_ptr<MapArchiveSession> archive;
             ~SourcePin() { if (archive) archive->ReleaseSourceCaptureLease(); }
         } sourcePin;
-        if (pinSource && project_.archiveSession_ && !project_.archiveSession_->HasSourceCaptureLease()) {
+        if (pinSource && project_.archiveSession_ && !project_.archiveSession_->CapturesAreFixed()) {
             RunLog::SlowScope slowPin("Agent 写入：固定并核对源地图");
             // 失败（来源已变、无法打开）不在这里报告：下面的来源核对按原路径完整核对并给出诊断。
             if (project_.archiveSession_->PinSourceForExactCaptures().Succeeded()) sourcePin.archive = project_.archiveSession_;
@@ -2666,7 +2664,8 @@ private:
             if (inPlace) {
                 if (!project_.archiveSession_ || project_.sourceArchivePath_.empty())
                     return Mcp::Failure("LIVE_EDITOR_SAVE_PATH", "当前地图没有可写回的已绑定归档来源。");
-                if (!path.empty() && (!std::filesystem::equivalent(path, project_.sourceArchivePath_, error) || error))
+                if (!path.empty() && path.lexically_normal() != project_.sourceArchivePath_.lexically_normal()
+                    && (!std::filesystem::equivalent(path, project_.sourceArchivePath_, error) || error))
                     return Mcp::Failure("LIVE_EDITOR_SAVE_PATH", "写回路径必须是当前打开的地图。");
                 path = project_.sourceArchivePath_;
             } else {

@@ -59,9 +59,7 @@ Result<std::unique_ptr<ProjectSaveJob>> EditorProject::PrepareProjectSave(
             return fail(tr("工程必须保存到源工作区之外的独立位置"));
         // 这里只核对缓存及路径关系；整图 SHA、文件身份和可信读取全部留给 Run。
         if (archiveSession_) {
-            std::error_code sourceError;
-            if (!std::filesystem::equivalent(sourceArchivePath_, archiveSession_->SourcePath(), sourceError) || sourceError)
-                return fail(tr("地图来源不可达或与当前归档快照不一致"));
+            if (!MapSourceBound()) return fail(tr("地图来源不可达或与当前归档快照不一致"));
         } else if (!sourceArchivePath_.empty()) return fail(tr("地图快照不完整，不能创建恢复工程"));
         else if (!directorySnapshot_) return fail(tr("源工作区缺少来源快照"));
 

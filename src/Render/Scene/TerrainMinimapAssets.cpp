@@ -542,7 +542,7 @@ void VerifyEncodedSources(const TerrainMinimapAssetSnapshot& snapshot, const Map
     const auto& binding = snapshot.Binding();
     CaptureContext context{source, limits, facts, dependencies, binding.gameRoot, binding.mainTileset,
         replacements, removals, true};
-    Check(context.guard.Watch(source.SourcePath()));
+    Check(context.guard.WatchMap(source));
     context.Phase({"war3map.w3e"}, binding.originalTerrainBytes, TerrainMinimapDependencyKind::Table);
     const auto& original = context.mapMembers.front();
     if (!original.present || original.bytes.size() != binding.originalTerrainBytes
@@ -627,7 +627,7 @@ Result<TerrainMinimapAssetSnapshot> CaptureTerrainMinimapAssets(const MapArchive
             binding.revision, binding.archiveSha256, binding.currentTerrainSha256};
         CaptureContext context{source, limits, facts, result.dependencies_, binding.gameRoot, terrain->header.mainTileset,
             replacements, removals};
-        Check(context.guard.Watch(source.SourcePath()));
+        Check(context.guard.WatchMap(source));
         std::vector<Diagnostic> diagnostics;
         std::vector<std::string> texturePaths;
         std::vector<std::string> cliffPaths;
@@ -809,8 +809,8 @@ Result<TerrainMinimapAssetSnapshot> CaptureTerrainMinimapAssets(const MapArchive
                 colors[i] = Take(ComputeTerrainMinimapRepresentativeColor(atlas->second->image, TerrainMinimapTextureRole::Cliff)).rgba;
         }
         Check(context.guard.Verify());
-        // 不额外VerifySourceUnchanged重复散列整图：最后一批精确捕获已核SHA/租约，
-        // 本次guard仍持有地图路径拒写租约并在上面核身份/路径；再核编辑修订。
+        // 不额外核对来源、重复散列整图：最后一批精确捕获已核SHA/租约，本次guard仍持有地图路径拒写租约并在
+        // 上面核身份/路径（从内存答的会话本来就不看文件）；再核编辑修订。
         if (!Current(source, edits, binding) || edits.Terrain() != terrain)
             Fail("TERRAIN_ASSETS_STALE", "捕获期间实际会话、修订或地形来源已变化。");
         result.identitySha256_ = SnapshotIdentity(result);
@@ -913,7 +913,7 @@ Status VerifyTerrainMinimapAssetsReadback(const TerrainMinimapAssetSnapshot& sna
         std::vector<TerrainMinimapAssetDependency> dependencies;
         const auto& binding = snapshot.Binding();
         CaptureContext context{saved, limits, facts, dependencies, binding.gameRoot, binding.mainTileset};
-        Check(context.guard.Watch(saved.SourcePath()));
+        Check(context.guard.WatchMap(saved));
         context.Phase({"war3map.w3e"}, terrainBytes, TerrainMinimapDependencyKind::Table);
         const auto& terrain = context.mapMembers.front();
         if (!terrain.present || terrain.bytes.size() != terrainBytes || Take(Sha256(terrain.bytes)) != binding.currentTerrainSha256)

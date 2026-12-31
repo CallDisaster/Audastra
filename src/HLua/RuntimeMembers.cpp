@@ -86,6 +86,6 @@ Status CheckScript(const MapArchiveSession& archive, std::string_view script, co
     sources.push_back({"war3map.j", script});
     const auto checked = Jass::CheckJass(sources);
     if (!checked.Succeeded()) return {checked.diagnostics};
-    return archive.VerifySourceUnchanged();
+    return archive.VerifyCaptureSource();
 }
 } // namespace War3Map::HLua::Detail

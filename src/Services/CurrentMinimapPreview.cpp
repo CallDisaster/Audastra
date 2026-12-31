@@ -368,7 +368,7 @@ Result<MinimapPreview> GenerateCurrentMinimapPreview(const CurrentMinimapPreview
             }
         }
         output.rgbaSha256 = Take(Sha256(output.image.rgba));
-        Check(source.VerifySourceUnchanged());
+        Check(source.VerifyCaptureSource());
         checkpoint();
         output.generationMilliseconds =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();

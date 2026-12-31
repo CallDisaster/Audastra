@@ -2,6 +2,7 @@
 
 #include "War3MapCore/Game/WorldEditStringLoader.h"
 #include "War3MapCore/Image/TextureImage.h"
+#include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/Parallel.h"
 #include "War3MapCore/Trigger/TriggerDataText.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
@@ -204,7 +205,10 @@ void IconProvider::ClearIconCache() {
 
 std::vector<std::byte> IconProvider::Sources::Read(const QString& key, const QString& layer) const {
     // 地图归档/展开资源先于原版游戏。同路径替换应与地图实际使用的资源一致。
-    if (map) {
+    if (session) {
+        auto mapped = session->ReadExactMember(key.toStdString());
+        if (mapped.Succeeded() && mapped.value && !mapped.value->bytes.empty()) return std::move(mapped.value->bytes);
+    } else if (map) {
         auto mapped = map->ReadFile(key.toStdString());
         if (mapped.Succeeded() && mapped.value && !mapped.value->empty()) return std::move(*mapped.value);
     }
@@ -376,14 +380,16 @@ void IconProvider::SetExtraIconDir(const std::filesystem::path& dir) {
     ClearIconCache(); // 已缓存的空结果可能因新目录而变为可解析
 }
 
-bool IconProvider::SetMapArchive(const std::filesystem::path& path) {
+void IconProvider::SetMapSession(std::shared_ptr<const War3Map::MapArchiveSession> session) {
     sources_.map.reset();
+    sources_.session = std::move(session);
     ClearIconCache();
-    if (path.empty()) return true;
-    auto opened = War3Map::Mpq::MpqArchive::OpenReadOnly(path);
-    if (!opened.Succeeded() || !opened.value) return false;
-    sources_.map = std::make_shared<const War3Map::Mpq::MpqArchive>(std::move(*opened.value));
-    return true;
+}
+
+void IconProvider::SetMapArchive(std::shared_ptr<const War3Map::Mpq::MpqArchive> archive) {
+    sources_.session.reset();
+    sources_.map = std::move(archive);
+    ClearIconCache();
 }
 
 void IconProvider::SetMapResourceDirectory(const std::filesystem::path& path) {

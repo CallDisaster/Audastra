@@ -161,7 +161,7 @@ Result<ScriptBaseInputs> CaptureScriptBaseInputs(const ScriptBaseInputsRequest& 
         }
     }
     if ((request.policy == ScriptBasePolicy::MapGameThenLayout || mapGameOnly) && request.archive) {
-        auto source = request.archive->VerifySourceUnchanged();
+        auto source = request.archive->VerifyCaptureSource();
         result.diagnostics.insert(result.diagnostics.end(), source.diagnostics.begin(), source.diagnostics.end());
         if (!source.Succeeded()) return result;
     }

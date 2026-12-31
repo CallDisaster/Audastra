@@ -20,7 +20,7 @@
 #include <vector>
 
 namespace War3Map::QtProject { class EditorProject; }
-namespace War3Map { class MpqWorkspace; }
+namespace War3Map { class MapArchiveSession; class MpqWorkspace; }
 namespace War3Map::Modules {
 
 struct WorldAssetEntry {
@@ -43,7 +43,9 @@ struct WorldTerrainSources {
     std::string archiveSha;
     std::vector<WorldAssetEntry> entries;
     std::optional<std::uint8_t> mainTileset;
-    // 持有只读归档的身份租约；后台仍打开独立解析器，不并发使用借入的MPQ。
+    // 从内存答的会话，或只能看的图：地图里的文件都从它取，不打开地图文件，别的程序照常改写、替换它。
+    // 两个都没有时按 archivePath 打开。
+    std::shared_ptr<const MapArchiveSession> session;
     std::shared_ptr<const MpqWorkspace> readOnlyArchive;
     std::size_t ownedIdentityMetadataCapacityBytes = 0; // 本次实际identity工作vector容量峰值；不是完整内存峰值。
 };
@@ -65,7 +67,7 @@ private:
     MapData::TerrainPathingResources rules_;
     std::shared_ptr<const Render::AnimationSourceGuard> sources_;
 };
-// worker 内打开只读解析器（校验地图 SHA；游戏包按需挂载）。不可复制或并发读取。
+// worker 内打开只读解析器（来源带会话时直接用它，否则校验地图 SHA；游戏包按需挂载）。不可复制或并发读取。
 // 初始场景reader后续仅作来源检查；专用实例reader可在前一资源任务结束后独占移交，
 // 继续实际读取，逐项来源及任务前后租约复核不因挂载复用而省略。
 class WorldResourceReader {

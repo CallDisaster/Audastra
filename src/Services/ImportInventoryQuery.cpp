@@ -376,7 +376,7 @@ SnapshotResult CaptureImportInventory(const MapArchiveSession& source,
     auto impl = std::make_shared<ImportInventorySnapshot::Impl>();
     impl->description.binding = std::move(binding); impl->description.sourceKind = "archive";
     impl->description.hasOpaqueArchiveMembers = source.HasOpaqueMembers();
-    impl->verify = [&source] { return source.VerifySourceUnchanged(); };
+    impl->verify = [&source] { return source.VerifyCaptureSource(); };
     impl->exact = [&source, sha = impl->description.binding.sourceSha256](const std::vector<std::string>& names) {
         return source.DescribeExactMemberIdentities(sha, names);
     };

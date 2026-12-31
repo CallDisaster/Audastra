@@ -134,7 +134,7 @@ struct Context {
         }
         Charge(workingBytes, (source.SourcePath().native().size() + 1) * sizeof(std::filesystem::path::value_type) + 512,
             limits.maximumWorkingBytes, 4);
-        Check(guard.Watch(source.SourcePath()));
+        Check(guard.WatchMap(source));
     }
     // 固定来源及全部已解析模型名按批捕获，避免每个DOO实例都对整份源图重新散列。
     // CaptureExactMembers自身最多256项；每批保留同一只读路径租约。
@@ -304,7 +304,7 @@ void VerifyDependencies(const MapArchiveSession& source, const std::filesystem::
         for (auto index = first; index < end; ++index) context.Release(dependencies[index].name);
         first = end;
     }
-    Cancel(cancellation); Check(context.guard.Verify()); Check(source.VerifySourceUnchanged());
+    Cancel(cancellation); Check(context.guard.Verify()); Check(source.VerifyCaptureSource());
     if (ActualGameRoot(gameRoot) != gameRootIdentity)
         Fail(staleCode, "阴影模型游戏来源路径在复核期间改变了实际目录。");
 }
@@ -610,7 +610,7 @@ Result<std::shared_ptr<const TerrainShadowCasterResources>> TerrainShadowCasterR
                 for (auto& caster : owner->casters_) caster.modelIndex = kept[caster.modelIndex];
             }
         }
-        Cancel(cancellation); Check(context.guard.Verify()); Check(source.VerifySourceUnchanged());
+        Cancel(cancellation); Check(context.guard.Verify()); Check(source.VerifyCaptureSource());
         context.ParseReserve(context.facts.size(), sizeof(TerrainShadowCasterDependency) + sizeof(std::pair<bool, std::size_t>));
         owner->inputs_.reserve(context.facts.size()); owner->inputReadLimits_.reserve(context.facts.size());
         for (auto& [name, dependency] : context.facts) {

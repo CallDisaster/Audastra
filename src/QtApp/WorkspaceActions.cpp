@@ -261,26 +261,27 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath, co
             });
         // 提前返回时也要等后台任务结束，它只用自己按值拿到的数据。
         const auto waitTriggerCatalog = qScopeGuard([&triggerCatalog] { if (triggerCatalog.valid()) triggerCatalog.wait(); });
-        // 归档快照和只读工作区各自完整读取并散列源文件，互不依赖：只读工作区另起线程并行打开。
-        auto readOnlyOpen = std::async(std::launch::async, [&archivePath] {
-            War3Map::QtCommon::DiagnosticTimingScope workspaceTiming("open-readonly-workspace");
-            return War3Map::MpqWorkspace::OpenReadOnly(archivePath);
-        });
         War3Map::QtCommon::DiagnosticTimingScope snapshotTiming("open-archive-snapshot");
         War3Map::MapArchiveSession::OpenObserver observer;
         if (War3Map::QtCommon::DiagnosticTimingsEnabled())
             observer = [](std::string_view event) { War3Map::QtCommon::DiagnosticTimingEvent(event); };
-        // 保留打开时的来源租约，物编目录的精确捕获直接复用这次完整散列；目录准备完马上释放。
-        auto snapshot = War3Map::MapArchiveSession::Open(archivePath, nullptr, observer, true);
+        // 整份读进内存，以后图里的文件都从内存取，不占着地图：别的编辑器照常存得进去。
+        auto snapshot = War3Map::MapArchiveSession::OpenForEditing(archivePath, observer);
         snapshotTiming.Finish();
-        if (snapshot.Succeeded() && snapshot.value) War3Map::QtProject::EditorProject::RememberDisplayMembers(*snapshot.value);
-        auto opened = readOnlyOpen.get();
-        if (!opened.Succeeded() || !opened.value.has_value()) {
-            result.diagnostics = std::move(opened.diagnostics);
-            for (auto& diagnostic : result.diagnostics) diagnostic.severity = War3Map::DiagnosticSeverity::Error;
-            result.diagnostics.push_back({War3Map::DiagnosticSeverity::Error, "地图", "MPQ_OPEN_FAILED",
-                "无法解析地图归档，可能不是有效的 w3x/w3m。"});
-            return result;
+        std::optional<War3Map::MpqWorkspace> readOnly; // 建不了会话的图只能看
+        if (snapshot.Succeeded() && snapshot.value) {
+            War3Map::QtProject::EditorProject::RememberDisplayMembers(*snapshot.value);
+        } else {
+            War3Map::QtCommon::DiagnosticTimingScope workspaceTiming("open-readonly-workspace");
+            auto opened = War3Map::MpqWorkspace::OpenReadOnly(archivePath);
+            if (!opened.Succeeded() || !opened.value) {
+                result.diagnostics = std::move(opened.diagnostics);
+                for (auto& diagnostic : result.diagnostics) diagnostic.severity = War3Map::DiagnosticSeverity::Error;
+                result.diagnostics.push_back({War3Map::DiagnosticSeverity::Error, "地图", "MPQ_OPEN_FAILED",
+                    "无法解析地图归档，可能不是有效的 w3x/w3m。"});
+                return result;
+            }
+            readOnly.emplace(std::move(*opened.value));
         }
 
         // 源归档只读：提取到临时工作目录后走标准目录管线。
@@ -293,7 +294,8 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath, co
         const std::filesystem::path workDir(workspace->path().toStdWString());
         stageSink->store(StageExtractData, std::memory_order_relaxed);
         War3Map::QtCommon::DiagnosticTimingScope extractTiming("open-extract-map-data");
-        const War3Map::Status extractStatus = opened.value->ExtractMapData(workDir);
+        const War3Map::Status extractStatus = readOnly ? readOnly->ExtractMapData(workDir)
+            : War3Map::MpqWorkspace::ExtractMapData(*snapshot.value, workDir);
         extractTiming.Finish();
         if (!extractStatus.Succeeded()) {
             result.diagnostics = extractStatus.diagnostics;
@@ -308,7 +310,7 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath, co
         std::future<std::unique_ptr<War3Map::QtProject::PreparedTriggerLoad>> triggerParse;
         if (triggerCatalog.valid() && !War3Map::QtProject::EditorProject::HasUiCatalogConfig(workDir)) {
             auto triggerSource = War3Map::QtProject::EditorProject::ReadArchiveTriggerSource(workDir,
-                snapshot.Succeeded() && snapshot.value ? &*snapshot.value : nullptr, &*opened.value);
+                readOnly ? nullptr : &*snapshot.value, readOnly ? &*readOnly : nullptr);
             triggerParse = std::async(std::launch::async, [&triggerCatalog, source = std::move(triggerSource)]() mutable {
                 auto prepared = std::make_unique<War3Map::QtProject::PreparedTriggerLoad>(triggerCatalog.get());
                 War3Map::QtCommon::DiagnosticTimingScope timing("open-trigger-parse");
@@ -375,15 +377,6 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath, co
             importDiagnostics.insert(importDiagnostics.end(), diagnostics.begin(), diagnostics.end());
 
         objectsTiming.Finish();
-        War3Map::QtCommon::DiagnosticTimingScope verifyTiming("open-source-verify");
-        const auto sourceStatus = opened.value->VerifyUnchanged();
-        verifyTiming.Finish();
-        if (!sourceStatus.Succeeded() || (snapshot.Succeeded() && snapshot.value
-            && snapshot.value->SourceSha256() != opened.value->SourceSha256())) {
-            result.diagnostics.push_back({War3Map::DiagnosticSeverity::Error, "地图", "MAP_SOURCE_CHANGED",
-                "打开地图期间来源发生变化，当前编辑保持不变。"});
-            return result;
-        }
         ArchiveOpenBinding binding{archivePath, {}, {}, std::move(nativeBaselines), std::move(workspace)};
         binding.lniParsed = std::move(lniParsed);
         // 展开目录到这里已全部写完（LNI 投影在上面）：快照（逐文件散列，多线程）也在工作线程里做。
@@ -391,10 +384,10 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath, co
             War3Map::QtCommon::DiagnosticTimingScope directoryTiming("open-directory-snapshot");
             binding.directory.emplace(War3Map::DirectoryWorkspace::Open(workDir));
         }
-        if (snapshot.Succeeded() && snapshot.value)
+        if (!readOnly)
             binding.session = std::make_unique<War3Map::MapArchiveSession>(std::move(*snapshot.value));
         else {
-            binding.readOnly = std::make_shared<const War3Map::MpqWorkspace>(std::move(*opened.value));
+            binding.readOnly = std::make_shared<const War3Map::MpqWorkspace>(std::move(*readOnly));
             // 里面的文件认不全（例如没有文件清单）：能看能改，但存不了也测不了。打开时就说，不等改完保存才发现。
             const auto reason = std::ranges::find(snapshot.diagnostics, War3Map::DiagnosticSeverity::Error, &War3Map::Diagnostic::severity);
             if (reason != snapshot.diagnostics.end()) reason->message = "这张图只能看，不能保存，也不能测试：" + reason->message;
@@ -403,9 +396,6 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath, co
             binding.catalog = War3Map::QtProject::PrepareProjectObjectCatalog(*binding.session, gameRoot, strings);
         else if (binding.readOnly && prepareCatalog)
             binding.catalog = War3Map::QtProject::PrepareProjectObjectCatalog(*binding.readOnly, gameRoot, strings);
-        // 来源租约留到界面线程绑定完（编辑起点、运行设置等都要按成员核对来源）再放：
-        // 否则每读一个不在快照里的成员都要把整张地图重新散列一遍（大图每次一秒多）。
-        // 打开结束（成功或失败）都会放掉，作者之后用其它工具改这张图不会被挡住。
         if (triggerParse.valid()) {
             War3Map::QtCommon::DiagnosticTimingScope triggerWait("open-trigger-wait");
             binding.triggers = triggerParse.get();
@@ -427,13 +417,6 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath, co
     const std::filesystem::path workDir(binding.workspace->path().toStdWString());
     const QPointer<MainWindow> liveWindow(this);
     const QPointer<War3Map::QtProject::EditorProject> liveProject(project_.get());
-    // 交互基线不持有来源租约（否则作者用其它工具改这张图会被挡住）：打开流程结束时一定放掉。
-    const auto* openedSession = binding.session.get();
-    const auto releaseLease = qScopeGuard([liveProject, &binding, openedSession] {
-        if (binding.session) binding.session->ReleaseSourceCaptureLease();
-        if (openedSession && liveProject && liveProject->archiveSession_.get() == openedSession)
-            liveProject->archiveSession_->ReleaseSourceCaptureLease();
-    });
     War3Map::QtCommon::DiagnosticTimingScope bindTiming("open-bind-workspace");
     const bool openedOk = OpenWorkspacePathImpl(workDir, &binding);
     bindTiming.Finish();
@@ -542,7 +525,8 @@ bool MainWindow::OpenWorkspacePathImpl(const std::filesystem::path& path, Archiv
         project_->readOnlyArchive_ = std::move(archive->readOnly);
         project_->nativeObjectDocuments_ = std::move(archive->nativeBaselines);
         War3Map::QtCommon::DiagnosticTimingScope iconTiming("open-bind-icons");
-        project_->iconProvider_->SetMapArchive(project_->sourceArchivePath_);
+        if (project_->archiveSession_) project_->iconProvider_->SetMapSession(project_->archiveSession_);
+        else if (const auto& view = project_->readOnlyArchive_) project_->iconProvider_->SetMapArchive({view, &view->Archive()});
     }
     project_->directorySnapshot_ = std::make_unique<War3Map::DirectoryWorkspace>(std::move(*snapshot.value));
     project_->diagnosticsModel_->removeRows(0, project_->diagnosticsModel_->rowCount());

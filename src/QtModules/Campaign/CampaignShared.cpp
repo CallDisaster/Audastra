@@ -44,7 +44,7 @@ void CampaignModule::ReloadShared() {
     shared_->objectFieldSchema_ = mainProject_.objectFieldSchema_ ? std::make_unique<ObjectData::ObjectFieldSchema>(*mainProject_.objectFieldSchema_) : nullptr;
     shared_->iconProvider_->SetGameRoot(shared_->war3GameRoot_);
     shared_->iconProvider_->SetUiToolRoot(shared_->uiDataRoot_);
-    shared_->iconProvider_->SetMapArchive(shared_->sourceArchivePath_);
+    shared_->iconProvider_->SetMapSession(session_->Archive());
     if (session_) {
         std::set<QString> names;
         for (std::size_t offset = 0;;) {

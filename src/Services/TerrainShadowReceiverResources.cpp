@@ -113,7 +113,7 @@ public:
         }
         Charge(working, (source.SourcePath().native().size() + 1) * sizeof(std::filesystem::path::value_type) + 512,
             limits_.maximumWorkingBytes, 4);
-        Check(guard_.Watch(source.SourcePath()));
+        Check(guard_.WatchMap(source));
     }
     const ArchiveExactMember& Read(std::string_view name) {
         Cancel(cancellation_);
@@ -166,7 +166,7 @@ public:
         working -= found->second.bytes.size() * 2 + (found->first.size() + kDependencyMetadataBytes) * 4;
         facts.erase(facts.find(name)); files_.erase(found);
     }
-    void Verify() { Check(guard_.Verify()); Check(source_.VerifySourceUnchanged()); }
+    void Verify() { Check(guard_.Verify()); Check(source_.VerifyCaptureSource()); }
     void ReserveWorking(std::size_t count, std::size_t multiple = 1) {
         Charge(working, count, limits_.maximumWorkingBytes, multiple);
     }
