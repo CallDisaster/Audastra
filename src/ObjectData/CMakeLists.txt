@@ -20,7 +20,10 @@ add_library(War3MapObjectData STATIC
     StandardObjectCatalog.cpp
     EffectiveObjectCatalog.cpp
     ReferenceAudit.cpp
+    GameNumbers.cpp
+    GameObjectReading.cpp
     SlkTableText.cpp
+    SlkConversion.cpp
     SlkOptimizer.cpp)
 
 target_include_directories(War3MapObjectData

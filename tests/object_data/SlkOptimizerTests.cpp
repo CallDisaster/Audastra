@@ -18,6 +18,17 @@ int failures = 0;
 void Check(bool condition, std::string_view label) {
     if (!condition) { ++failures; std::cerr << "FAIL: " << label << '\n'; }
 }
+// 不一样时把两边都写出来，换行写成 \n。
+void Same(std::string_view actual, std::string_view expected, std::string_view label) {
+    if (actual == expected) return;
+    const auto shown = [](std::string_view text) {
+        std::string line;
+        for (const char c : text) if (c == '\n') line += "\\n"; else if (c != '\r') line += c;
+        return line.size() > 600 ? line.substr(0, 600) + "…" : line;
+    };
+    Check(false, label);
+    std::cerr << "  is:     " << shown(actual) << "\n  should: " << shown(expected) << '\n';
+}
 std::vector<std::byte> Bytes(std::string_view text) {
     return {reinterpret_cast<const std::byte*>(text.data()), reinterpret_cast<const std::byte*>(text.data() + text.size())};
 }
@@ -57,8 +68,9 @@ struct Fixture {
             {{"ID", "uabi"}, {"field", "abilList"}, {"slk", "UnitAbilities"}, {"type", "abilityList"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
             {{"ID", "udaa"}, {"field", "auto"}, {"slk", "UnitAbilities"}, {"type", "abilCode"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
             {{"ID", "uhab"}, {"field", "heroAbilList"}, {"slk", "UnitAbilities"}, {"type", "abilityList"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
-            {{"ID", "unam"}, {"field", "Name"}, {"slk", "Profile"}, {"type", "string"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
-            {{"ID", "utub"}, {"field", "Ubertip"}, {"slk", "Profile"}, {"type", "string"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
+            {{"ID", "urac"}, {"field", "race"}, {"slk", "UnitData"}, {"type", "unitRace"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
+            {{"ID", "unam"}, {"field", "Name"}, {"slk", "Profile"}, {"index", "0"}, {"type", "string"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
+            {{"ID", "utub"}, {"field", "Ubertip"}, {"slk", "Profile"}, {"index", "0"}, {"type", "string"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
             {{"ID", "ubpx"}, {"field", "Buttonpos"}, {"slk", "Profile"}, {"index", "0"}, {"type", "int"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
             {{"ID", "ubpy"}, {"field", "Buttonpos"}, {"slk", "Profile"}, {"index", "1"}, {"type", "int"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
             {{"ID", "usuf"}, {"field", "EditorSuffix"}, {"slk", "UnitUI"}, {"type", "string"}, {"useUnit", "1"}, {"useHero", "1"}, {"useBuilding", "1"}, {"useItem", "0"}},
@@ -92,6 +104,11 @@ struct Fixture {
         game["Doodads/Doodads.slk"] = Table({"doodID"}, {});
         game["Units/DestructableData.slk"] = Table({"DestructableID"}, {});
 
+        LoadSchema();
+    }
+
+    // 换过字段表的，换完再读一遍。
+    void LoadSchema() {
         ObjectFieldSchemaOptions options;
         options.stringFiles = {}; options.worldEditDataFile = {}; options.unitEditorDataFile = {};
         auto loaded = ObjectFieldSchema::Load(Reader(), options);
@@ -179,7 +196,7 @@ void UnitsAndAbilities() {
     Check(abilityDocument.AddModification(storm, {"Hbz1", 2, 1}, NativeValueType::Int32, std::int32_t{12}).Succeeded(), "level 2 data");
     Check(abilityDocument.AddModification(storm, {"Hbz1", 3, 1}, NativeValueType::Int32, std::int32_t{15}).Succeeded(), "level 3 data beyond table");
     Check(abilityDocument.AddModification(storm, {"atp1", 2, 0}, NativeValueType::String, std::string("Storm, rank 2")).Succeeded(), "level 2 tip");
-    // 另一技能专用字段在游戏里写到同一 DataA 列，不能与进表的值重排顺序：整个物体保留。
+    // 别的技能专用的字段，游戏在这个技能上不读，不带过去。
     Check(abilityDocument.AddCustomObject("A001", "AHbz").Succeeded(), "custom ability with foreign field");
     Check(abilityDocument.AddModification({ObjectType::Ability, "A001"}, {"Adm1", 1, 1}, NativeValueType::Int32, std::int32_t{9}).Succeeded(), "field specific to another ability");
     fixture.map["war3map.w3a"] = Encode(ObjectType::Ability, abilityDocument);
@@ -190,10 +207,10 @@ void UnitsAndAbilities() {
         Check(false, "synthetic optimization succeeds");
         return;
     }
-    Check(result.value->convertedObjects == 4, "h001, h002, H003 and A000 converted");
-    Check(result.value->keptCustomObjects == 3, "parent outside tables, profile collision and foreign field kept");
-    Check(std::any_of(result.value->notes.begin(), result.value->notes.end(), [](const std::string& note) { return note.starts_with("A001"); }),
-        "foreign-field ability reported");
+    Check(result.value->convertedObjects == 5 && result.value->convertedOriginals == 0, "h001, h002, H003, A000 and A001 converted");
+    Check(result.value->keptCustomObjects == 2, "parent outside tables and profile collision kept");
+    Check(std::any_of(result.value->notes.begin(), result.value->notes.end(), [](const std::string& note) { return note.find("游戏不读") != std::string::npos && note.find("2 项") != std::string::npos; }),
+        "the undefined field and the one of another ability are reported");
     Check(result.value->verifiedValues > 0, "effective values compared");
 
     const auto* balance = Find(*result.value, "Units\\UnitBalance.slk");
@@ -205,7 +222,8 @@ void UnitsAndAbilities() {
         original = original.substr(0, original.size() - 3).replace(original.find(";Y3;D0"), 6, ";Y6;D0");
         Check(text.starts_with(original) && text.ends_with("E\r\n"), "original records kept and row count updated");
         Check(RowOf(text, "h001")["hp"] == "1234", "custom HP in table");
-        Check(RowOf(text, "hfoo")["hp"] == "420", "original row keeps default; author override stays in object file");
+        // ncmp 留在物编文件里，照着步兵做的，步兵那一行就不能动。
+        Check(RowOf(text, "hfoo")["hp"] == "420", "the original of a custom unit that stays is not touched");
         Check(RowOf(text, "H003")["hp"] == "650", "hero row copied from parent");
         Check(text.find("B;X2;Y6;") != std::string::npos, "bounds row count updated");
     }
@@ -222,7 +240,7 @@ void UnitsAndAbilities() {
         Check(sections.contains("h001") && sections.at("h001").at("buttonpos") == "2,0", "button x replaced, y inherited");
         Check(sections.contains("h001") && sections.at("h001").at("ubertip") == "\"Basic, sturdy unit.\"", "multi-line tooltip not written; parent value inherited");
         Check(sections.contains("h002") && sections.at("h002").at("name") == "Swordsman", "trigger string expanded");
-        Check(sections.contains("h002") && sections.at("h002").at("ubertip") == "\"Basic, sturdy unit.\"", "an emptied tooltip is not written; the game would take it for a missing one");
+        Check(sections.contains("h002") && sections.at("h002").at("ubertip") == "\"\"", "an emptied tooltip is written as one empty text, not as a missing one");
         Check(Text(profile->bytes).find("[H003]") != std::string::npos, "hero section written even without profile source");
     } else Check(false, "campaign unit strings written");
     if (const auto* objects = Find(*result.value, "war3map.w3u")) {
@@ -233,10 +251,8 @@ void UnitsAndAbilities() {
             const auto* override = document->FindObject(footman);
             Check(override && !override->parentRawcode && override->modifications.size() == 1, "original override kept");
             const auto* residual = document->FindObject(knight);
-            Check(residual && !residual->parentRawcode && residual->modifications.size() == 3, "knight residual: tooltip, suffix, undefined field");
-            const auto* emptied = document->FindObject(named);
-            Check(emptied && !emptied->parentRawcode && emptied->modifications.size() == 1 && emptied->modifications.front().key.fieldId == "utub"
-                && emptied->modifications.front().value == Value{std::string{}}, "the emptied tooltip stays empty in the object file");
+            Check(residual && !residual->parentRawcode && residual->modifications.size() == 2, "knight residual: tooltip and suffix");
+            Check(document->FindObject(named) == nullptr, "an emptied tooltip needs no entry");
             Check(document->FindObject({ObjectType::Unit, "H003"}) == nullptr, "fully converted object leaves no entry");
             const auto* kept = document->FindObject({ObjectType::Unit, "h004"});
             Check(kept && kept->parentRawcode == "zzzz", "unconvertible custom object kept");
@@ -248,7 +264,8 @@ void UnitsAndAbilities() {
     } else Check(false, "ability data written");
     if (const auto* profile = Find(*result.value, "Units\\CampaignAbilityStrings.txt")) {
         const auto sections = War3Map::Text::ParseProfile(Text(profile->bytes));
-        Check(sections.contains("a000") && sections.at("a000").at("tip") == "\"Blizzard - Level 1\",\"Storm, rank 2\"", "level 2 tip replaced in list");
+        Check(sections.contains("a000") && sections.at("a000").at("tip") == "Blizzard - Level 1,\"Storm, rank 2\"", "level 2 tip replaced in list");
+        Check(sections.contains("a001") && sections.at("a001").at("tip") == "Blizzard - Level 1,Blizzard - Level 2", "tips of the stock ability copied");
     } else Check(false, "campaign ability strings written");
     if (const auto* objects = Find(*result.value, "war3map.w3a")) {
         auto parsed = NativeObjectCodec(ObjectType::Ability).Parse(objects->bytes);
@@ -277,34 +294,46 @@ void NothingToConvert() {
     Check(result.Succeeded() && result.value->replacements.empty() && result.value->convertedObjects == 0, "no custom objects means no changes");
 }
 
-// 清空了的文字：原版表里有空格子的列照常写进表；从来没空过的列写进去游戏会出错，留在物编文件里。
+// 清空了的文字：原版写下划线的列写下划线，原版有空格子的列空着；从来没空过的列写进去游戏会出错，留在物编文件里。
 void EmptiedText() {
     Fixture fixture;
     if (!fixture.schema) return;
     auto units = NativeObjectDocument::CreateEmpty(ObjectType::Unit);
     const ObjectKey hero{ObjectType::Unit, "H001"};
     Check(units.value->AddCustomObject("H001", "Hpal").Succeeded(), "custom hero with emptied texts");
-    for (const auto* field : {"udaa", "uabi", "uhab"})
+    for (const auto* field : {"udaa", "uabi", "uhab", "urac"})
         Check(units.value->AddModification(hero, {field}, NativeValueType::String, std::string{}).Succeeded(), "emptied text");
     fixture.map["war3map.w3u"] = Encode(ObjectType::Unit, *units.value);
     const auto result = OptimizeObjectDataToSlk(fixture.Input());
-    Check(result.Succeeded() && result.value->convertedObjects == 1 && result.value->residualFields == 2, "two emptied texts stay in the object file");
+    Check(result.Succeeded() && result.value->convertedObjects == 1 && result.value->residualFields == 1, "one emptied text stays in the object file");
     if (!result.Succeeded()) return;
     const auto* table = Find(*result.value, "Units\\UnitAbilities.slk");
     auto row = table ? RowOf(Text(table->bytes), "H001") : std::map<std::string, std::string>{};
-    Check(row["auto"] == "_" && row["abillist"] == "_" && row["heroabillist"].empty(), "columns that are never empty in the game's table keep the parent's cell");
+    Check(row["auto"] == "_" && row["abillist"] == "_" && !row.contains("heroabillist"), "emptied like the game's own rows");
+    Check(RowOf(Text(Find(*result.value, "Units\\UnitData.slk")->bytes), "H001")["race"] == "human", "a column that is never empty keeps the parent's cell");
     const auto* objects = Find(*result.value, "war3map.w3u");
     const auto parsed = objects ? NativeObjectCodec(ObjectType::Unit).Parse(objects->bytes) : CodecParseResult{};
     const auto* document = dynamic_cast<const NativeObjectDocument*>(parsed.document.get());
     const auto* kept = document ? document->FindObject(hero) : nullptr;
-    Check(kept && !kept->parentRawcode && kept->modifications.size() == 2 && std::ranges::all_of(kept->modifications, [](const auto& modification) {
-        const auto* text = std::get_if<std::string>(&modification.value);
-        return text && text->empty() && (modification.key.fieldId == "udaa" || modification.key.fieldId == "uabi");
-    }), "both stay as empty texts");
+    Check(kept && !kept->parentRawcode && kept->modifications.size() == 1 && kept->modifications.front().key.fieldId == "urac"
+        && kept->modifications.front().value == Value{std::string{}}, "it stays as an empty text");
+}
+
+// 一个文件里一节的原文。
+std::string SectionText(const SlkOptimizerResult& result, std::string_view file, const std::string& id) {
+    const auto* profile = Find(result, file);
+    const auto text = profile ? Text(profile->bytes) : std::string{};
+    const auto at = text.find("[" + id + "]\r\n");
+    if (at == std::string::npos) return "no section";
+    const auto begin = at + id.size() + 4, end = std::min(text.find("\r\n[", begin), text.size());
+    auto section = text.substr(begin, end - begin);
+    while (section.ends_with("\r\n\r\n") || section == "\r\n") section.resize(section.size() - 2);
+    if (end < text.size() && !section.empty() && !section.ends_with("\r\n")) section += "\r\n";
+    return section;
 }
 
 // 引用字符串表的文字：写进表的、留在物编文件里的都换成原文，不再引用的编号交给调用方从字符串表里去掉。
-// 太长的、编号没有或重复的照旧引用；同一个字段写了两遍的也不动。
+// 太长的写进说明文件时和游戏一样截到 1023 个字节；编号没有或重复的照旧引用。
 void ReferencedText() {
     Fixture fixture;
     if (!fixture.schema) return;
@@ -327,7 +356,8 @@ void ReferencedText() {
     if (!result.Succeeded()) for (const auto& diagnostic : result.diagnostics) std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
     Check(result.Succeeded() && result.value->convertedObjects == 1, "one unit converted");
     if (!result.Succeeded()) return;
-    Check(result.value->writtenStrings == std::set<std::uint32_t>{1, 2, 3, 4, 7}, "the numbers the object files do not use any more");
+    Check(result.value->writtenStrings == std::set<std::uint32_t>{1, 2, 3, 4, 5, 7}, "the numbers the object files do not use any more");
+    Check(result.value->convertedOriginals == 2, "both changed stock units are changed in the tables");
     const auto parsed = NativeObjectCodec(ObjectType::Unit).Parse(Find(*result.value, "war3map.w3u")->bytes);
     const auto* document = dynamic_cast<const NativeObjectDocument*>(parsed.document.get());
     Check(document != nullptr, "the object file is read back");
@@ -337,12 +367,14 @@ void ReferencedText() {
             if (const auto* found = modification.key.fieldId == field ? std::get_if<std::string>(&modification.value) : nullptr) return *found;
         return "?";
     };
-    Check(value("hfoo", "unam") == "Changed footman" && value("hfoo", "utub") == std::string(1023, 'a') && value("h001", "utub") == "Two\r\nlines"
-        && value("h004", "unam") == "Kept unit", "texts written out in the object file");
-    Check(value("Hpal", "unam") == "TRIGSTR_006" && value("Hpal", "utub") == "TRIGSTR_005" && value("Hpal", "usuf") == "TRIGSTR_099",
-        "too long, defined twice or missing: still a reference");
+    Check(value("hfoo", "unam") == "?" && value("h001", "utub") == "Two\r\nlines" && value("h004", "unam") == "Kept unit", "texts written out in the object file");
+    Check(value("Hpal", "unam") == "TRIGSTR_006" && value("Hpal", "utub") == "?" && value("Hpal", "usuf") == "TRIGSTR_099", "defined twice or missing: still a reference");
     const auto* profile = Find(*result.value, "Units\\CampaignUnitStrings.txt");
-    Check(profile && War3Map::Text::ParseProfile(Text(profile->bytes)).at("h001").at("name") == "Swordsman", "the name is in the profile");
+    const auto campaign = profile ? War3Map::Text::ParseProfile(Text(profile->bytes)) : decltype(War3Map::Text::ParseProfile({})){};
+    Check(campaign.contains("h001") && campaign.at("h001").at("name") == "Swordsman", "the name is in the profile");
+    Same(SectionText(*result.value, "Units\\CampaignUnitStrings.txt", "Hpal"), "Ubertip=" + std::string(1023, 'b') + "\r\n", "a text that is too long is cut like in the game");
+    const auto* human = Find(*result.value, "Units\\HumanUnitStrings.txt");
+    Same(human ? Text(human->bytes) : std::string{}, "[hfoo]\r\nName=Changed footman\r\nUbertip=" + std::string(1023, 'a') + "\r\n", "the stock unit's own lines are changed where they are");
 
     // 一个自定义物体都没有时，也把改过的原版物体的文字写出来。
     Fixture stock;
@@ -352,12 +384,12 @@ void ReferencedText() {
         && changed.value->AddModification({ObjectType::Unit, "hfoo"}, {"unam"}, NativeValueType::String, std::string("TRIGSTR_003")).Succeeded(), "only a stock unit");
     stock.map["war3map.w3u"] = Encode(ObjectType::Unit, *changed.value);
     const auto only = OptimizeObjectDataToSlk(stock.Input());
-    Check(only.Succeeded() && only.value->convertedObjects == 0 && only.value->replacements.size() == 1
+    Check(only.Succeeded() && only.value->convertedObjects == 0 && only.value->convertedOriginals == 1 && only.value->replacements.size() == 2
         && only.value->writtenStrings == std::set<std::uint32_t>{3}, "the text of a stock unit is written out without any custom object");
 }
 
-// 几个文件都写了同一个键：抄给自定义物体的必须是游戏先读到的那一份，节写在哪一类的文件里、大小写如何都一样。
-void FirstDefinitionIsInherited() {
+// 几个文件都写了同一个键：游戏把各处的几项接在一起，抄给自定义物体的也得是整串；节写在哪一类的文件里、大小写如何都一样。
+void RepeatedKeysAreOneList() {
     Fixture fixture;
     if (!fixture.schema) return;
     fixture.game["Units/CampaignUnitStrings.txt"] += "[HFOO]\r\nName=\r\nName=Campaign Footman\r\nName=Repeated\r\n";
@@ -370,8 +402,295 @@ void FirstDefinitionIsInherited() {
     const auto* profile = result.Succeeded() ? Find(*result.value, "Units\\CampaignUnitStrings.txt") : nullptr;
     const auto sections = profile ? War3Map::Text::ParseProfile(Text(profile->bytes)) : decltype(War3Map::Text::ParseProfile({})){};
     const auto section = sections.find("h001");
-    Check(section != sections.end() && section->second.at("name") == "Campaign Footman" && section->second.at("hotkey") == "F"
-        && section->second.at("ubertip") == "\"Basic, sturdy unit.\"", "the first definition with a value is inherited, whichever file holds it");
+    Check(section != sections.end() && section->second.at("name") == "Campaign Footman,Repeated,Footman,Too late" && section->second.at("hotkey") == "F"
+        && section->second.at("ubertip") == "\"Basic, sturdy unit.\"", "all items of the key, in the order the game reads the files");
+}
+
+std::string ObjectsLeft(const SlkOptimizerResult& result, ObjectType type, std::string_view file) {
+    const auto* objects = Find(result, file);
+    const auto parsed = objects ? NativeObjectCodec(type).Parse(objects->bytes) : CodecParseResult{};
+    const auto* document = dynamic_cast<const NativeObjectDocument*>(parsed.document.get());
+    std::string left;
+    if (document) for (const auto& record : document->Objects()) {
+        left += record.key.rawcode + (record.parentRawcode ? "<" + *record.parentRawcode : "") + ":";
+        for (const auto& modification : record.modifications) left += modification.key.fieldId + std::to_string(modification.key.level.value_or(0)) + ",";
+        left += " ";
+    }
+    return document ? left : "no file";
+}
+std::map<std::string, std::string> SectionOf(const SlkOptimizerResult& result, std::string_view file, const std::string& id) {
+    const auto* profile = Find(result, file);
+    if (!profile) return {};
+    const auto sections = War3Map::Text::ParseProfile(Text(profile->bytes));
+    const auto found = sections.find(id);
+    return found == sections.end() ? std::map<std::string, std::string>{} : std::map<std::string, std::string>(found->second.begin(), found->second.end());
+}
+
+// 改过的原版物体直接改它自己的那一行；一个键写在几处的，合到第一处，不然游戏会接着往后加。
+void StockObjectsChangeInPlace() {
+    Fixture fixture;
+    if (!fixture.schema) return;
+    fixture.game["Units/CampaignUnitStrings.txt"] += "[hfoo]\r\nName=Second name\r\n";
+    auto units = NativeObjectDocument::CreateEmpty(ObjectType::Unit);
+    const ObjectKey footman{ObjectType::Unit, "hfoo"};
+    Check(units.value->AddOriginalObject("hfoo").Succeeded(), "changed footman");
+    Check(units.value->AddModification(footman, {"uhpm"}, NativeValueType::Int32, std::int32_t{999}).Succeeded()
+        && units.value->AddModification(footman, {"ussc"}, NativeValueType::Real, 1.35f).Succeeded()
+        && units.value->AddModification(footman, {"uabi"}, NativeValueType::String, std::string{}).Succeeded()
+        && units.value->AddModification(footman, {"uhab"}, NativeValueType::String, std::string("AHbz")).Succeeded()
+        && units.value->AddModification(footman, {"unam"}, NativeValueType::String, std::string("Guard")).Succeeded()
+        && units.value->AddModification(footman, {"ubpy"}, NativeValueType::Int32, std::int32_t{2}).Succeeded(), "his values");
+    fixture.map["war3map.w3u"] = Encode(ObjectType::Unit, *units.value);
+    const auto result = OptimizeObjectDataToSlk(fixture.Input());
+    if (!result.Succeeded()) for (const auto& diagnostic : result.diagnostics) std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+    Check(result.Succeeded() && result.value->convertedOriginals == 1 && result.value->residualFields == 0, "the footman is changed in the tables");
+    if (!result.Succeeded()) return;
+    Check(ObjectsLeft(*result.value, ObjectType::Unit, "war3map.w3u").empty(), "nothing left in the object file");
+    auto expected = fixture.game["Units/UnitBalance.slk"];
+    expected.replace(expected.find("K420"), 4, "K999");
+    Check(Text(Find(*result.value, "Units\\UnitBalance.slk")->bytes) == expected, "one cell of the table is another");
+    auto row = RowOf(Text(Find(*result.value, "Units\\UnitAbilities.slk")->bytes), "hfoo");
+    Check(row["abillist"] == "_" && row["heroabillist"] == "AHbz" && RowOf(Text(Find(*result.value, "Units\\UnitAbilities.slk")->bytes), "Hpal")["heroabillist"] == "AHhb",
+        "a cell the row did not have is added, the other rows stay");
+    Check(Find(*result.value, "Units\\UnitWeapons.slk") == nullptr, "a table without a change is not written");
+    Check(Text(Find(*result.value, "Units\\CampaignUnitStrings.txt")->bytes) == "// campaign\r\n[ncmp]\r\nName=Campaign Unit\r\n[hfoo]\r\nName=Guard\r\n"
+        && Text(Find(*result.value, "Units\\HumanUnitStrings.txt")->bytes) == "[hfoo]\r\nUbertip=\"Basic, sturdy unit.\"\r\n", "the name stands in one place only");
+    Check(SectionOf(*result.value, "Units\\HumanUnitFunc.txt", "hfoo")["buttonpos"] == "0,2", "one of two numbers changed");
+}
+
+// 说明文件不分大小写也不分类别；表格里开头像数字的编号认不出来。这几种都留在物编文件里。
+void IdsThatCannotMove() {
+    Fixture fixture;
+    if (!fixture.schema) return;
+    auto units = NativeObjectDocument::CreateEmpty(ObjectType::Unit);
+    for (const auto* id : {"h00a", "h00A", "1abc", "A005", "h001"}) Check(units.value->AddCustomObject(id, "hfoo").Succeeded(), "custom unit");
+    auto abilities = NativeObjectDocument::CreateEmpty(ObjectType::Ability);
+    Check(abilities.value->AddCustomObject("A005", "AHbz").Succeeded(), "an ability with the id of a unit");
+    fixture.map["war3map.w3u"] = Encode(ObjectType::Unit, *units.value);
+    fixture.map["war3map.w3a"] = Encode(ObjectType::Ability, *abilities.value);
+    const auto result = OptimizeObjectDataToSlk(fixture.Input());
+    Check(result.Succeeded() && result.value->convertedObjects == 1 && result.value->keptCustomObjects == 5, "only one unit can move");
+    if (result.Succeeded()) Check(ObjectsLeft(*result.value, ObjectType::Unit, "war3map.w3u") == "h00a<hfoo: h00A<hfoo: 1abc<hfoo: A005<hfoo: ", "the others stay custom units");
+}
+
+void AbilityTables(Fixture& fixture) {
+    fixture.game["Units/AbilityMetaData.slk"] = Metadata({
+        {{"ID", "alev"}, {"field", "levels"}, {"slk", "AbilityData"}, {"type", "int"}},
+        {{"ID", "aare"}, {"field", "Area"}, {"slk", "AbilityData"}, {"repeat", "4"}, {"type", "unreal"}},
+        {{"ID", "abuf"}, {"field", "BuffID"}, {"slk", "AbilityData"}, {"repeat", "4"}, {"type", "buffList"}},
+        {{"ID", "amcs"}, {"field", "Cost"}, {"slk", "AbilityData"}, {"repeat", "4"}, {"type", "int"}},
+        {{"ID", "Xyz1"}, {"field", "Data"}, {"slk", "AbilityData"}, {"repeat", "4"}, {"data", "1"}, {"type", "unreal"}, {"useSpecific", "AXyz"}},
+        {{"ID", "Crs"}, {"field", "Data"}, {"slk", "AbilityData"}, {"repeat", "4"}, {"data", "1"}, {"type", "unreal"}, {"useSpecific", "AHbz"}},
+        {{"ID", "Blo2"}, {"field", "Data"}, {"slk", "AbilityData"}, {"repeat", "4"}, {"data", "2"}, {"type", "unreal"}, {"useSpecific", "Ablo,ACbl.AHbz"}},
+        {{"ID", "atar"}, {"field", "targs"}, {"slk", "AbilityData"}, {"repeat", "4"}, {"type", "targetList"}},
+        {{"ID", "atp1"}, {"field", "Tip"}, {"slk", "Profile"}, {"repeat", "4"}, {"index", "0"}, {"type", "string"}},
+        {{"ID", "aub1"}, {"field", "Ubertip"}, {"slk", "Profile"}, {"repeat", "4"}, {"index", "0"}, {"type", "string"}},
+        {{"ID", "auar"}, {"field", "Unart"}, {"slk", "Profile"}, {"index", "0"}, {"type", "icon"}},
+        {{"ID", "areq"}, {"field", "Requires"}, {"slk", "Profile"}, {"index", "-1"}, {"type", "techList"}},
+    });
+    fixture.game["Units/AbilityData.slk"] = Table({"alias", "code", "levels", "Area1", "Area2", "Area3", "Area4", "BuffID1", "BuffID2", "BuffID3", "BuffID4", "Cost1", "DataA1", "DataA2", "DataA3", "DataA4", "DataB1", "targs1", "targs2", "targs3", "targs4"}, {
+        {{"alias", "AHbz"}, {"code", "AHbz"}, {"levels", "3"}, {"Area1", "200"}, {"Area2", "300"}, {"Area3", "400"}, {"Area4", "500"}, {"BuffID1", "BHbz"}, {"BuffID2", "_"}, {"Cost1", "75"},
+            {"DataA1", "0.33"}, {"DataA2", "0.33"}, {"DataA3", "0.33"}, {"DataA4", "0.33"}, {"DataB1", "0.25"}, {"targs1", "ground"}, {"targs2", "ground"}, {"targs3", "ground"}, {"targs4", "ground"}},
+        {{"alias", "AXyz"}, {"code", "AHbz"}, {"levels", "1"}, {"Area1", "100"}, {"DataA1", "5"}, {"DataA2", "6"}, {"DataA3", "7"}, {"DataA4", "8"}}});
+    fixture.LoadSchema();
+}
+
+// 第五级往上没有自己的列，游戏都拿第四级那一格：一样的不用留，不一样的留在物编文件里；没改过的几级不能跟着变。
+void LevelsAboveFour() {
+    Fixture fixture;
+    AbilityTables(fixture);
+    if (!fixture.schema) return;
+    auto abilities = NativeObjectDocument::CreateEmpty(ObjectType::Ability);
+    const auto add = [&](const char* id, std::uint32_t levels, const std::map<std::uint32_t, float>& areas) {
+        Check(abilities.value->AddCustomObject(id, "AHbz").Succeeded()
+            && abilities.value->AddModification({ObjectType::Ability, id}, {"alev", 0, 0}, NativeValueType::Int32, static_cast<std::int32_t>(levels)).Succeeded(), "ability");
+        for (const auto& [level, area] : areas)
+            Check(abilities.value->AddModification({ObjectType::Ability, id}, {"aare", level, 0}, NativeValueType::Unreal, area).Succeeded(), "area of a level");
+    };
+    add("A001", 6, {{1, 1e9f}, {4, 750.5f}, {5, 750.5f}, {6, 900.0f}, {7, 1.0f}});
+    add("A002", 6, {{4, 750.5f}, {5, 800.0f}});
+    add("A003", 6, {{5, 500.0f}});
+    fixture.map["war3map.w3a"] = Encode(ObjectType::Ability, *abilities.value);
+    const auto result = OptimizeObjectDataToSlk(fixture.Input());
+    if (!result.Succeeded()) for (const auto& diagnostic : result.diagnostics) std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+    Check(result.Succeeded() && result.value->convertedObjects == 3, "three abilities converted");
+    if (!result.Succeeded()) return;
+    Check(ObjectsLeft(*result.value, ObjectType::Ability, "war3map.w3a") == "A001:aare6, A002:aare4,aare5, ", "only what the table cannot say");
+    const auto table = Text(Find(*result.value, "Units\\AbilityData.slk")->bytes);
+    Same(RowOf(table, "A001")["area1"] + " " + RowOf(table, "A001")["area4"] + " " + RowOf(table, "A002")["area4"], "1000000000 750.50 500", "the cells of level one and four");
+    // 收起时的图标没有写：游戏在物编文件里读到空的，在说明文件里读不到就换成绿色的默认图标。
+    Check(SectionOf(*result.value, "Units\\CampaignAbilityStrings.txt", "a003")["unart"] == "\"\"", "an icon that is not there stays an empty text");
+}
+
+// 有的字段只认一个技能的编号：照着它做的技能搬进表格以后，字段对不上了，那一格照样读得到。
+// 等级对不上字段定义的旧修改，游戏从来不读，不带过去也不影响别的。
+void FieldsTheGameFindsNoMore() {
+    Fixture fixture;
+    AbilityTables(fixture);
+    if (!fixture.schema) return;
+    auto abilities = NativeObjectDocument::CreateEmpty(ObjectType::Ability);
+    const ObjectKey id{ObjectType::Ability, "A001"};
+    Check(abilities.value->AddCustomObject("A001", "AXyz").Succeeded()
+        && abilities.value->AddModification(id, {"Xyz1", 1, 1}, NativeValueType::Unreal, 0.25f).Succeeded()
+        && abilities.value->AddModification(id, {"aare", 0, 0}, NativeValueType::Unreal, 999.0f).Succeeded()
+        && abilities.value->AddModification(id, {"Xyz1", 1, 2}, NativeValueType::Unreal, 7.0f).Succeeded(), "an ability with a field of its parent");
+    fixture.map["war3map.w3a"] = Encode(ObjectType::Ability, *abilities.value);
+    const auto result = OptimizeObjectDataToSlk(fixture.Input());
+    Check(result.Succeeded() && result.value->convertedObjects == 1 && ObjectsLeft(*result.value, ObjectType::Ability, "war3map.w3a").empty(), "nothing is left in the object file");
+    if (!result.Succeeded()) return;
+    auto row = RowOf(Text(Find(*result.value, "Units\\AbilityData.slk")->bytes), "A001");
+    Same(row["dataa1"] + " " + row["area1"], "0.25 100", "its cells");
+    Check(std::ranges::any_of(result.value->notes, [](const auto& note) { return note.find("游戏不读的修改没有带上：2 项") != std::string::npos; }), "the two changes the game never finds are named");
+}
+
+// 这种字段的第五级往上，搬走以后留在物编文件里也读不到：和第四级不一样的，整个技能留在物编文件里。
+void HighLevelsTheGameFindsNoMore() {
+    Fixture fixture;
+    AbilityTables(fixture);
+    if (!fixture.schema) return;
+    auto abilities = NativeObjectDocument::CreateEmpty(ObjectType::Ability);
+    const auto add = [&](const char* id, std::int32_t levels, const std::map<std::uint32_t, float>& values) {
+        Check(abilities.value->AddCustomObject(id, "AXyz").Succeeded()
+            && abilities.value->AddModification({ObjectType::Ability, id}, {"alev", 0, 0}, NativeValueType::Int32, levels).Succeeded(), "ability");
+        for (const auto& [level, value] : values)
+            Check(abilities.value->AddModification({ObjectType::Ability, id}, {"Xyz1", level, 1}, NativeValueType::Unreal, value).Succeeded(), "value of a level");
+    };
+    add("A001", 6, {{4, 1.0f}, {5, 1.25f}, {6, 1.5f}});
+    add("A002", 6, {{4, 1.5f}});
+    add("A003", 6, {{4, 1.5f}, {5, 1.5f}, {6, 1.5f}});
+    add("A004", 4, {{1, 0.5f}, {4, 1.5f}});
+    fixture.map["war3map.w3a"] = Encode(ObjectType::Ability, *abilities.value);
+    const auto result = OptimizeObjectDataToSlk(fixture.Input());
+    Check(result.Succeeded() && result.value->convertedObjects == 2 && result.value->keptCustomObjects == 2, "two of them move");
+    if (!result.Succeeded()) return;
+    Same(ObjectsLeft(*result.value, ObjectType::Ability, "war3map.w3a"), "A001<AXyz:alev0,Xyz14,Xyz15,Xyz16, A002<AXyz:alev0,Xyz14, ", "the others stay as they are");
+    const auto table = Text(Find(*result.value, "Units\\AbilityData.slk")->bytes);
+    Same(RowOf(table, "A003")["dataa4"] + " " + RowOf(table, "A004")["dataa1"] + " " + RowOf(table, "A004")["dataa3"], "1.50 0.5 7", "their cells");
+}
+
+// 编号只有三个字母的字段，和适用技能写错了标点的字段，游戏照样读得到，搬过去的值要一样。
+void FieldsWithOddNames() {
+    Fixture fixture;
+    AbilityTables(fixture);
+    if (!fixture.schema) return;
+    auto abilities = NativeObjectDocument::CreateEmpty(ObjectType::Ability);
+    const ObjectKey id{ObjectType::Ability, "A001"};
+    Check(abilities.value->AddCustomObject("A001", "AHbz").Succeeded()
+        && abilities.value->AddModification(id, {"Crs", 1, 1}, NativeValueType::Unreal, 0.02f).Succeeded()
+        && abilities.value->AddModification(id, {"Blo2", 1, 2}, NativeValueType::Unreal, 0.0f).Succeeded(), "a curse and a frenzy");
+    fixture.map["war3map.w3a"] = Encode(ObjectType::Ability, *abilities.value);
+    const auto result = OptimizeObjectDataToSlk(fixture.Input());
+    Check(result.Succeeded() && result.value->convertedObjects == 1 && ObjectsLeft(*result.value, ObjectType::Ability, "war3map.w3a").empty(), "nothing is left in the object file");
+    if (!result.Succeeded()) return;
+    auto row = RowOf(Text(Find(*result.value, "Units\\AbilityData.slk")->bytes), "A001");
+    Same(row["dataa1"] + " " + row["datab1"], "0.020 0", "its cells, spelled the way the game reads them exactly");
+    Check(std::ranges::none_of(result.value->notes, [](const auto& note) { return note.find("游戏不读") != std::string::npos; }), "nothing was taken for something the game never reads");
+}
+
+// 很老的地图里“目标允许”不带等级，游戏载入时补到每一级；后面写明了等级的那一级听前面的。
+void OldTargetsCoverEveryLevel() {
+    Fixture fixture;
+    AbilityTables(fixture);
+    if (!fixture.schema) return;
+    auto abilities = NativeObjectDocument::CreateEmpty(ObjectType::Ability);
+    const auto add = [&](const char* id, std::uint32_t level, const char* targets) {
+        return abilities.value->AddModification({ObjectType::Ability, id}, {"atar", level, 0}, NativeValueType::String, std::string(targets)).Succeeded();
+    };
+    Check(abilities.value->AddCustomObject("A001", "AHbz").Succeeded() && add("A001", 0, "alive,dead"), "an old ability");
+    Check(abilities.value->AddCustomObject("A002", "AHbz").Succeeded() && add("A002", 2, "air") && add("A002", 0, "alive,dead"), "one level is written before it");
+    Check(abilities.value->AddCustomObject("A003", "AHbz").Succeeded() && add("A003", 0, "alive,dead")
+        && abilities.value->AddModification({ObjectType::Ability, "A003"}, {"alev", 0, 0}, NativeValueType::Int32, std::int32_t{6}).Succeeded(), "more levels than columns");
+    fixture.map["war3map.w3a"] = Encode(ObjectType::Ability, *abilities.value);
+    const auto result = OptimizeObjectDataToSlk(fixture.Input());
+    if (!result.Succeeded()) for (const auto& diagnostic : result.diagnostics) std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+    Check(result.Succeeded() && result.value->convertedObjects == 2 && result.value->keptCustomObjects == 1, "two of them move");
+    if (!result.Succeeded()) return;
+    const auto table = Text(Find(*result.value, "Units\\AbilityData.slk")->bytes);
+    const auto targets = [&](const char* id) { auto row = RowOf(table, id); return row["targs1"] + "|" + row["targs2"] + "|" + row["targs3"] + "|" + row["targs4"]; };
+    Same(targets("A001"), "alive,dead|alive,dead|alive,dead|ground", "every level the ability has");
+    Same(targets("A003"), "alive,dead|alive,dead|alive,dead|alive,dead", "all four columns");
+    Same(ObjectsLeft(*result.value, ObjectType::Ability, "war3map.w3a"), "A002<AHbz:atar2,atar0, ", "the same level twice stays where it is");
+}
+
+// 整行归一个字段的键，游戏不管引号，见到逗号就分开。改过的科技，需求有几级按科技有几级算。
+void WholeLinesAndUpgrades() {
+    Fixture fixture;
+    fixture.game["Units/AbilityBuffMetaData.slk"] = Metadata({
+        {{"ID", "ftip"}, {"field", "Bufftip"}, {"slk", "Profile"}, {"index", "-1"}, {"type", "string"}},
+        {{"ID", "fube"}, {"field", "Buffubertip"}, {"slk", "Profile"}, {"index", "-1"}, {"type", "string"}},
+    });
+    fixture.game["Units/AbilityBuffData.slk"] = Table({"alias", "code"}, {{{"alias", "BHbz"}, {"code", "BHbz"}}});
+    fixture.game["Units/HumanAbilityStrings.txt"] += "[BHbz]\r\nBufftip=\"Cold, very cold\"\r\nBuffubertip=Slow\r\n";
+    fixture.game["Units/UpgradeMetaData.slk"] = Metadata({
+        {{"ID", "glvl"}, {"field", "maxlevel"}, {"slk", "UpgradeData"}, {"type", "int"}},
+        {{"ID", "gnam"}, {"field", "Name"}, {"slk", "Profile"}, {"repeat", "1"}, {"index", "0"}, {"type", "string"}},
+        {{"ID", "greq"}, {"field", "Requires"}, {"slk", "Profile"}, {"repeat", "1"}, {"index", "-1"}, {"appendIndex", "1"}, {"type", "techList"}},
+    });
+    fixture.game["Units/UpgradeData.slk"] = Table({"upgradeid", "maxlevel"}, {{{"upgradeid", "Rhme"}, {"maxlevel", "3"}}});
+    fixture.game["Units/HumanUpgradeStrings.txt"] = "[Rhme]\r\nName=Iron,Steel,Mithril\r\n";
+    fixture.game["Units/HumanUpgradeFunc.txt"] = "[Rhme]\r\nRequires1=hkee\r\nRequires2=hcas\r\nRequirescount=3\r\n";
+    fixture.LoadSchema();
+    if (!fixture.schema) return;
+    auto buffs = NativeObjectDocument::CreateEmpty(ObjectType::Buff);
+    Check(buffs.value->AddCustomObject("B001", "BHbz").Succeeded()
+        && buffs.value->AddModification({ObjectType::Buff, "B001"}, {"fube"}, NativeValueType::String, std::string("one, two")).Succeeded(), "a buff");
+    auto upgrades = NativeObjectDocument::CreateEmpty(ObjectType::Upgrade);
+    const ObjectKey upgrade{ObjectType::Upgrade, "R001"};
+    Check(upgrades.value->AddCustomObject("R001", "Rhme").Succeeded()
+        && upgrades.value->AddModification(upgrade, {"glvl", 0, 0}, NativeValueType::Int32, std::int32_t{2}).Succeeded()
+        && upgrades.value->AddModification(upgrade, {"greq", 1, 0}, NativeValueType::String, std::string("halt,hbla")).Succeeded()
+        && upgrades.value->AddModification(upgrade, {"gnam", 2, 0}, NativeValueType::String, std::string("Better, much better")).Succeeded(), "an upgrade");
+    // 只剩一级的科技，名字写不进说明文件；第二级和第三级的名字游戏读不到，不用管。没写等级的名字也读不到。
+    const ObjectKey single{ObjectType::Upgrade, "R002"};
+    Check(upgrades.value->AddCustomObject("R002", "Rhme").Succeeded()
+        && upgrades.value->AddModification(single, {"glvl", 0, 0}, NativeValueType::Int32, std::int32_t{1}).Succeeded()
+        && upgrades.value->AddModification(single, {"gnam", 0, 0}, NativeValueType::String, std::string("Nobody reads it")).Succeeded()
+        && upgrades.value->AddModification(single, {"gnam", 1, 0}, NativeValueType::String, std::string("Two\nlines")).Succeeded()
+        && upgrades.value->AddModification(single, {"gnam", 3, 0}, NativeValueType::String, std::string("Three\nlines")).Succeeded(), "an upgrade with one level");
+    fixture.map["war3map.w3h"] = Encode(ObjectType::Buff, *buffs.value);
+    fixture.map["war3map.w3q"] = Encode(ObjectType::Upgrade, *upgrades.value);
+    const auto result = OptimizeObjectDataToSlk(fixture.Input());
+    if (!result.Succeeded()) for (const auto& diagnostic : result.diagnostics) std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+    Check(result.Succeeded() && result.value->convertedObjects == 3 && result.value->residualFields == 1, "buff and upgrades converted");
+    if (!result.Succeeded()) return;
+    Same(ObjectsLeft(*result.value, ObjectType::Upgrade, "war3map.w3q"), "R002:gnam1, ", "only the name that cannot be written stays");
+    Same(SectionText(*result.value, "Units\\CampaignUnitStrings.txt", "R002"), "Name=Iron\r\nRequires1=hkee\r\nRequires2=hcas\r\nRequirescount=1\r\n", "lines of the upgrade with one level");
+    const auto* common = Find(*result.value, "Units\\HumanAbilityStrings.txt");
+    Check(common == nullptr, "the file with the stock buff is not touched");
+    Same(SectionText(*result.value, "Units\\CampaignUnitStrings.txt", "B001"), "Bufftip=Cold\r\nBuffubertip=one, two\r\n", "lines of the buff the game reads the same way");
+    // 只有两级：物编里写着的科技，第三个名字游戏本来就读不到。
+    Same(SectionText(*result.value, "Units\\CampaignUnitStrings.txt", "R001"), "Name=Iron,\"Better, much better\"\r\nRequires=halt,hbla\r\n"
+        "Requires1=hkee\r\nRequires2=hcas\r\nRequirescount=2\r\n", "lines of the upgrade");
+}
+
+// 提示文字用 <编号,列名> 引用技能的数：表格里的列名要一字不差，改过的值不分大小写都认。搬过去会让提示变成 0 的，整个技能留着。
+void QuotedNumbersKeepTheirAbility() {
+    Fixture fixture;
+    AbilityTables(fixture);
+    if (!fixture.schema) return;
+    auto abilities = NativeObjectDocument::CreateEmpty(ObjectType::Ability);
+    for (const auto* id : {"A001", "A002"})
+        Check(abilities.value->AddCustomObject(id, "AHbz").Succeeded()
+            && abilities.value->AddModification({ObjectType::Ability, id}, {"aare", 1, 0}, NativeValueType::Unreal, 250.0f).Succeeded()
+            && abilities.value->AddModification({ObjectType::Ability, id}, {"amcs", 1, 0}, NativeValueType::Int32, std::int32_t{25}).Succeeded(), "ability");
+    Check(abilities.value->AddModification({ObjectType::Ability, "A002"}, {"aub1", 1, 0}, NativeValueType::String,
+        std::string("Hits <A001,AreA1> and <A002,Area1> around for <A002,Cost1>.")).Succeeded(), "a text with three numbers");
+    fixture.map["war3map.w3a"] = Encode(ObjectType::Ability, *abilities.value);
+    const auto result = OptimizeObjectDataToSlk(fixture.Input());
+    Check(result.Succeeded() && result.value->convertedObjects == 1 && ObjectsLeft(*result.value, ObjectType::Ability, "war3map.w3a") == "A001<AHbz:aare1,amcs1, ",
+        "the ability whose column is spelled in another way stays");
+}
+
+// 图里带着自己的字段定义表：只把引用的文字换成原文，物体都不搬。
+void OwnFieldTableIsRespected() {
+    Fixture fixture;
+    if (!fixture.schema) return;
+    auto units = NativeObjectDocument::CreateEmpty(ObjectType::Unit);
+    Check(units.value->AddCustomObject("h001", "hfoo").Succeeded(), "a custom unit");
+    fixture.map["war3map.w3u"] = Encode(ObjectType::Unit, *units.value);
+    fixture.map["units\\unitmetadata.slk"] = Bytes(fixture.game["Units/UnitMetaData.slk"]);
+    const auto result = OptimizeObjectDataToSlk(fixture.Input());
+    Check(result.Succeeded() && result.value->replacements.empty() && result.value->keptCustomObjects == 1 && result.value->notes.size() == 1, "nothing is moved");
 }
 
 } // namespace
@@ -380,7 +699,17 @@ int main() {
     UnitsAndAbilities();
     EmptiedText();
     ReferencedText();
-    FirstDefinitionIsInherited();
+    RepeatedKeysAreOneList();
+    StockObjectsChangeInPlace();
+    IdsThatCannotMove();
+    LevelsAboveFour();
+    FieldsTheGameFindsNoMore();
+    HighLevelsTheGameFindsNoMore();
+    FieldsWithOddNames();
+    OldTargetsCoverEveryLevel();
+    WholeLinesAndUpgrades();
+    QuotedNumbersKeepTheirAbility();
+    OwnFieldTableIsRespected();
     LniRejected();
     NothingToConvert();
     if (failures) { std::cerr << failures << " failure(s)\n"; return 1; }

@@ -55,6 +55,8 @@ public:
     // 只读取得实际二进制存储类型；缺对象/字段、不安全或歧义文档返回空，绝不从 Value 猜 Real/Unreal。
     [[nodiscard]] std::optional<NativeValueType> ModificationValueType(
         const ObjectKey& object, const ModificationKey& modification) const noexcept;
+    // 一个对象全部修改的存储类型，先后和 modifications 一样；取不全时返回空表。
+    [[nodiscard]] std::vector<NativeValueType> ModificationValueTypes(const ObjectKey& object) const;
     // 只读计算现在写出来的实际 wire 大小，不序列化、不复制字段，也不从元数据猜存储类型。
     // 不安全、不能编辑或内部存储不一致时返回空；对象大小包含对象头。
     [[nodiscard]] std::optional<std::size_t> SerializedByteSize() const noexcept;

@@ -87,6 +87,24 @@ std::string DropUnusedStrings(const MapArchiveSession& map, const std::set<std::
         + (unsure == 0 ? "" : "图里有认不出名字的文件，说不准用没用到的 " + std::to_string(unsure) + " 条都留着。");
 }
 
+struct TestCopy {
+    ObjectData::SlkOptimizerResult tables;
+    std::vector<MemberReplacement> files; // 换进图里的
+};
+// 转换并写出测试副本。没有可转换物体时也写，测试流程始终从本次独占目录的产物启动。
+// 测试目录被清理租约锁着，不能直接在里面保存归档；先在目录外保存回读，再复制进来核对 SHA。
+Result<TestCopy> WriteCopy(const MapArchiveSession& source, const ObjectData::SlkOptimizerInput& input, const std::filesystem::path& target) {
+    auto tables = ObjectData::OptimizeObjectDataToSlk(input);
+    if (!tables.Succeeded()) return {std::nullopt, std::move(tables.diagnostics)};
+    TestCopy copy{std::move(*tables.value), {}};
+    for (auto& file : copy.tables.replacements) copy.files.push_back({std::move(file.name), std::move(file.bytes)});
+    if (auto strings = DropUnusedStrings(source, copy.tables.writtenStrings, copy.files); !strings.empty())
+        copy.tables.notes.insert(copy.tables.notes.begin(), std::move(strings));
+    auto saved = Services::SaveMapTestCopyOutside(source, copy.files, target, 1024ull * 1024 * 1024, "Map.Test.Slk", "MAP_TEST_SLK");
+    if (!saved.Succeeded()) return {std::nullopt, std::move(saved.diagnostics)};
+    return Result<TestCopy>::Success(std::move(copy));
+}
+
 Status Info(Status status, std::string code, std::string message) {
     status.diagnostics.push_back({DiagnosticSeverity::Info, "Map.Test.Slk", std::move(code), std::move(message)});
     return status;
@@ -94,7 +112,7 @@ Status Info(Status status, std::string code, std::string message) {
 
 } // namespace
 
-// 原生实现：不调用外部 Lua/w3x2lni。自定义物体写入 SLK 表行与 profile 节，
+// 原生实现：不调用外部 Lua/w3x2lni。自定义物体和改过的原版物体写入 SLK 表行与 profile 节，
 // 无法表示的修改留在精简物编文件；优化器内部回读逐字段证明有效值不变，
 // 写出后再从候选归档重新读取每个替换成员核对字节。
 Status OptimizeMapTestSlk(const Services::MapTestSlkRequest& request) {
@@ -127,33 +145,29 @@ Status OptimizeMapTestSlk(const Services::MapTestSlkRequest& request) {
     };
     input.gameFile = [&game](const std::string& name) { return game.value->ReadFile(name); };
     input.schema = &*schema.value;
-    auto optimized = ObjectData::OptimizeObjectDataToSlk(input);
-    if (!optimized.Succeeded()) return Diagnostics(optimized);
-
-    std::vector<MemberReplacement> replacements;
-    replacements.reserve(optimized.value->replacements.size());
-    for (const auto& replacement : optimized.value->replacements) replacements.push_back({replacement.name, replacement.bytes});
-    if (auto strings = DropUnusedStrings(*source.value, optimized.value->writtenStrings, replacements); !strings.empty())
-        optimized.value->notes.insert(optimized.value->notes.begin(), std::move(strings));
-    // 没有可转换物体时也写出候选，测试流程始终从本次独占目录的产物启动。
-    // 测试目录被清理租约锁着，不能直接在里面保存归档；先在目录外保存回读，再复制进来核对 SHA。
-    auto saved = Services::SaveMapTestCopyOutside(*source.value, replacements, request.outputMap,
-        1024ull * 1024 * 1024, "Map.Test.Slk", "MAP_TEST_SLK");
-    if (!saved.Succeeded()) return Diagnostics(saved);
+    auto copy = WriteCopy(*source.value, input, request.outputMap);
+    // 保护过的图文件表不能加大：放不下时改过的原版物体留着不搬，要换的文件少得多。
+    if (std::ranges::any_of(copy.diagnostics, [](const auto& item) { return item.code == "OPAQUE_HASH_TABLE_FULL"; })) {
+        input.keepOriginals = true;
+        copy = WriteCopy(*source.value, input, request.outputMap);
+        if (copy.Succeeded()) copy.value->tables.notes.insert(copy.value->tables.notes.begin(), "图里的文件表快满了，改过的原版物体留在物编文件里，载入会慢一些。");
+    }
+    if (!copy.Succeeded()) return Diagnostics(copy);
 
     // 没换的文件在写出时已经逐个比过原始块，这里只再读一遍换掉的，不必把整张图又解开一次。
     const auto output = Mpq::MpqArchive::OpenReadOnly(request.outputMap);
     if (!output.Succeeded()) return Diagnostics(output);
-    for (const auto& replacement : replacements) {
+    for (const auto& replacement : copy.value->files) {
         const auto written = output.value->ReadFile(replacement.name);
         if (!written.Succeeded()) return Diagnostics(written);
         if (*written.value != replacement.data)
             return Failure("MAP_TEST_SLK_READBACK", "SLK 测试副本回读与写入内容不一致：" + replacement.name);
     }
 
-    const auto& summary = *optimized.value;
+    const auto& summary = copy.value->tables;
     Status status = Info(Status::Ok(), "MAP_TEST_SLK_SUMMARY",
-        "SLK 优化：" + std::to_string(summary.convertedObjects) + " 个自定义物体写入表格，"
+        "SLK 优化：" + std::to_string(summary.convertedObjects) + " 个自定义物体、"
+        + std::to_string(summary.convertedOriginals) + " 个改过的原版物体写入表格，"
         + std::to_string(summary.keptCustomObjects) + " 个保留为物编自定义物体，"
         + std::to_string(summary.residualFields) + " 项修改留在物编文件；回读核对 "
         + std::to_string(summary.verifiedValues) + " 个值。");

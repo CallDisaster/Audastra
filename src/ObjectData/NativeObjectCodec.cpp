@@ -407,6 +407,20 @@ std::optional<NativeValueType> NativeObjectDocument::ModificationValueType(
     return std::nullopt;
 }
 
+std::vector<NativeValueType> NativeObjectDocument::ModificationValueTypes(const ObjectKey& object) const {
+    const auto* record = Supports(NativeObjectOperation::Edit) ? FindObject(object) : nullptr;
+    if (!record) return {};
+    const auto objectIndex = static_cast<std::size_t>(record - objects_.data());
+    const auto stored = std::ranges::find_if(storage_, [objectIndex](const ObjectStorage& item) { return !item.deleted && item.publicObjectIndex == objectIndex; });
+    if (stored == storage_.end() || stored->modifications.size() != record->modifications.size()) return {};
+    std::vector<NativeValueType> types(record->modifications.size());
+    for (const auto& field : stored->modifications) {
+        if (field.publicModificationIndex >= types.size()) return {};
+        types[field.publicModificationIndex] = field.valueType;
+    }
+    return types;
+}
+
 std::optional<std::size_t> NativeObjectDocument::StoredObjectSerializedByteSize(
     const ObjectStorage& object) const noexcept {
     if (object.deleted || object.publicObjectIndex >= objects_.size()

@@ -11,10 +11,10 @@
 
 namespace War3Map::ObjectData {
 
-// 原生 SLK 优化：把地图的自定义物体写成 SLK 表行和 profile 节，游戏直接从表中加载，
-// 不再在载入时逐个复制父物体。原版物体的表行、profile 节和地图对它们的修改都逐字节保留。
-// 写不进表的修改（超出表列的等级、含引号/换行的文本、清空了的文字、未定义字段等）留在精简后的物编文件里，
-// 由游戏叠加读取；完成后按同一读取规则回读，逐字段证明每个被转换物体的有效值不变。
+// 原生 SLK 优化：地图的自定义物体写成 SLK 表行和 profile 节，改过的原版物体直接改表格里它自己的那一行。
+// 物编文件里有记录的物体，游戏读它的每一个值都要把整张字段表走一遍，搬走以后就直接读表格，载入快得多。
+// 写不进表的修改（超出表列的等级、含引号/换行的文本、不能空着的列里清空了的文字等）留在精简后的物编文件里，
+// 由游戏叠加读取。写数、拆分文字都照游戏自己的读法；写完重新读一遍，逐个值证明搬走的物体和原来读到的一样。
 // 物编里引用字符串表的文字都换成原文，这些编号在 writtenStrings 里：地图别处也没用到的，调用方可以从字符串表里去掉。
 struct SlkOptimizerInput {
     // 地图成员；不存在返回空。名称为游戏内路径，例如 "Units\\UnitData.slk"、"war3map.w3u"。
@@ -22,6 +22,8 @@ struct SlkOptimizerInput {
     // 游戏 MPQ 文件；地图同名成员优先（与游戏加载顺序一致）。
     ObjectFieldSchema::FileReader gameFile;
     const ObjectFieldSchema* schema = nullptr;
+    // 改过的原版物体留在物编文件里：它们的文字散在许多说明文件里，图的文件表放不下时只搬自定义物体。
+    bool keepOriginals = false;
 };
 
 struct SlkOptimizerReplacement {
@@ -32,6 +34,7 @@ struct SlkOptimizerReplacement {
 struct SlkOptimizerResult {
     std::vector<SlkOptimizerReplacement> replacements;
     std::size_t convertedObjects = 0;   // 已写入 SLK 的自定义物体
+    std::size_t convertedOriginals = 0; // 改过的值已写入 SLK 的原版物体
     std::size_t keptCustomObjects = 0;  // 保留为物编自定义物体（附原因）
     std::size_t residualFields = 0;     // 留在物编文件里的修改
     std::size_t verifiedValues = 0;     // 回读逐字段比较的值数量

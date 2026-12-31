@@ -39,7 +39,7 @@ std::optional<std::string> ProfileValue(std::string_view text, std::string_view 
         auto end = text.find('\n', start); if (end == std::string_view::npos) end = text.size();
         auto line = text.substr(start, end - start); if (line.ends_with('\r')) line.remove_suffix(1);
         start = end + 1;
-        if (line.starts_with('[')) { section = line == "[" + std::string(id) + "]"; continue; }
+        if (line.starts_with('[')) { section = line.starts_with("[" + std::string(id) + "]"); continue; } // 原版有的节名后面还有空白
         if (section && line.starts_with(std::string(key) + "=")) return std::string(line.substr(key.size() + 1));
     }
     return std::nullopt;
@@ -92,7 +92,7 @@ int main(int argc, char** argv) {
         Add(*units.value, ObjectType::Unit, "H001", {"utub"}, NativeValueType::String, std::string("Strong, fast"));
         Require(units.value->AddCustomObject("E001", "Ecen").Succeeded(), "custom hero");
         Add(*units.value, ObjectType::Unit, "E001", {"utub"}, NativeValueType::String, std::string{});
-        // 作者对原版物体的修改不进表，原样留在物编文件。
+        // 作者对原版物体的修改直接改表格里它自己的那一行。
         Require(units.value->AddOriginalObject("hfoo").Succeeded(), "original unit override");
         Add(*units.value, ObjectType::Unit, "hfoo", {"uhpm"}, NativeValueType::Int32, std::int32_t{777});
         Add(*units.value, ObjectType::Unit, "hfoo", {"unam"}, NativeValueType::String, std::string("TRIGSTR_043"));
@@ -146,22 +146,18 @@ int main(int argc, char** argv) {
         const auto abilityData = final.value->ReadMember("Units\\AbilityData.slk"); Success(abilityData, "read ability table");
         Require(SlkHasRow(AsText(*abilityData.value), "A000"), "custom ability becomes a table row");
 
-        // 精简后的单位物编只剩作者对原版物体的修改。
+        // 单位物编里一个也不剩：游戏载入时不用再逐个去查修改。
         const auto residualBytes = final.value->ReadMember("war3map.w3u"); Success(residualBytes, "read residual unit object data");
         const auto residual = ObjectData::NativeObjectCodec(ObjectType::Unit).Parse(*residualBytes.value);
         Require(residual.Succeeded(), "residual unit object data parses");
         const auto* residualDocument = dynamic_cast<const ObjectData::NativeObjectDocument*>(residual.document.get());
         Require(residualDocument != nullptr, "residual document type");
-        Require(residualDocument->FindObject({ObjectType::Unit, "H001"}) == nullptr, "converted custom unit leaves the object file");
-        const auto textOf = [&](const char* id, std::string_view field) -> std::optional<std::string> {
-            if (const auto* record = residualDocument->FindObject({ObjectType::Unit, id}))
-                for (const auto& modification : record->modifications)
-                    if (const auto* text = modification.key.fieldId == field ? std::get_if<std::string>(&modification.value) : nullptr) return *text;
-            return std::nullopt;
-        };
-        Require(textOf("E001", "utub") == std::optional<std::string>(""), "the tooltip the author emptied stays empty in the object file");
-        Require(textOf("hfoo", "unam") == std::optional<std::string>("Also in the script") && textOf("hfoo", "utub") == std::optional<std::string>("Tip"),
-            "author override of the original unit stays, its texts are written out");
+        Require(residualDocument->Objects().empty(), "custom units, an emptied tooltip and a changed stock unit all leave the object file");
+        Require(ProfileValue(profile, "E001", "Ubertip") == std::optional<std::string>("\"\""), "the tooltip the author emptied stays empty");
+        const auto humanProfile = final.value->ReadMember("Units\\HumanUnitStrings.txt"); Success(humanProfile, "read the stock unit's own text file");
+        const auto stockUnit = ProfileValue(AsText(*humanProfile.value), "hfoo", "Name").value_or("?") + "|" + ProfileValue(AsText(*humanProfile.value), "hfoo", "Ubertip").value_or("?")
+            + "|" + ProfileValue(profile, "hfoo", "Name").value_or("?") + "|" + SlkCell(AsText(*unitBalance.value), "hfoo", "HP");
+        Require(stockUnit == "Also in the script|Tip|?|777", ("a changed stock unit is changed where it stands, its texts are written out: " + stockUnit).c_str());
         // 地图信息里用着的 42、脚本里也用着的 43 留着；只给物编用的 46 和 45、没有地方用的 44 去掉了。
         const auto strings = final.value->ReadMember("war3map.wts"); Success(strings, "read the string table");
         Require(AsText(*strings.value) == "STRING 42\r\n{\r\nName of the map\r\n}\r\n\r\nSTRING 43\r\n{\r\nAlso in the script\r\n}\r\n\r\n",
@@ -221,7 +217,7 @@ int main(int argc, char** argv) {
                 if (member.name != "opaque/resource.bin") listed += member.name + "\r\n";
             }
             files.push_back({"(listfile)", Bytes(listed)}); files.push_back({"#hash", {}}); files.push_back({"#blocks", {}});
-            const auto map = PlacedArchive::PlaceArchive(namelessTemp.root / "source.w3x", files);
+            const auto map = PlacedArchive::PlaceArchive(namelessTemp.root / "source.w3x", files, 256);
             Services::MapTestSlkRequest written{map, map.parent_path() / "tables.w3x", game, map.parent_path(), *Sha256File(map).value};
             const auto made = Script::OptimizeMapTestSlk(written); Success(made, "write the tables");
             const auto result = MapArchiveSession::Open(written.outputMap); Success(result, "open the result");
@@ -230,6 +226,36 @@ int main(int argc, char** argv) {
             const auto text = AsText(*table.value);
             Require(text.find("STRING 44\r\n") != std::string::npos && text.find("STRING 45\r\n") == std::string::npos, "a string nobody is seen using stays");
             Require(std::ranges::any_of(made.diagnostics, [](const auto& note) { return note.message.find("说不准用没用到的 1 条") != std::string::npos; }), "the note says so");
+
+            // 这样的图文件表不能加大。改过的原版物体散在许多说明文件里，放不下就留在物编文件里，自定义物体照样搬。
+            const auto renamed = [](ObjectType type, const std::vector<std::byte>& bytes, const ObjectData::ModificationKey& name, std::initializer_list<const char*> ids) {
+                auto parsed = ObjectData::NativeObjectCodec(type).Parse(bytes);
+                auto* document = dynamic_cast<ObjectData::NativeObjectDocument*>(parsed.document.get());
+                Require(document != nullptr, "read the object file again");
+                for (const auto* id : ids) {
+                    Require(document->AddOriginalObject(id).Succeeded(), id);
+                    Add(*document, type, id, name, NativeValueType::String, std::string("Renamed"));
+                }
+                return *ObjectData::NativeObjectCodec(type).Serialize(*document).value;
+            };
+            auto crowded = files;
+            for (auto& file : crowded) {
+                if (file.name == "war3map.w3u") file.data = renamed(ObjectType::Unit, *unitBytes.value, {"unam"}, {"ogru", "ugho", "earc", "nban"});
+                if (file.name == "war3map.w3a") file.data = renamed(ObjectType::Ability, *abilityBytes.value, {"anam", 0, 0}, {"AHbz", "AOww", "AUan", "AEmb", "ANrf"});
+                if (file.name == "(listfile)") file.data = Bytes(listed + "war3map.w3q\r\n");
+            }
+            const auto noUpgrades = ObjectData::NativeObjectCodec(ObjectType::Upgrade).Serialize(*ObjectData::NativeObjectDocument::CreateEmpty(ObjectType::Upgrade).value);
+            crowded.insert(crowded.begin(), {"war3map.w3q", renamed(ObjectType::Upgrade, *noUpgrades.value, {"gnam", 1, 0}, {"Rhme", "Rome", "Rume", "Resm"})});
+            const auto full = PlacedArchive::PlaceArchive(namelessTemp.root / "crowded.w3x", crowded, 32);
+            Services::MapTestSlkRequest squeezed{full, full.parent_path() / "squeezed.w3x", game, full.parent_path(), *Sha256File(full).value};
+            const auto fitted = Script::OptimizeMapTestSlk(squeezed); Success(fitted, "write what fits into the file table");
+            Require(std::ranges::any_of(fitted.diagnostics, [](const auto& note) { return note.message.find("文件表快满了") != std::string::npos; }), "the note names the full file table");
+            const auto squeezedMap = MapArchiveSession::Open(squeezed.outputMap); Success(squeezedMap, "open the squeezed result");
+            const auto smallUnits = squeezedMap.value->ReadMember("war3map.w3u"); Success(smallUnits, "read its unit file");
+            const auto left = ObjectData::NativeObjectCodec(ObjectType::Unit).Parse(*smallUnits.value);
+            const auto* document = dynamic_cast<const ObjectData::NativeObjectDocument*>(left.document.get());
+            Require(document && document->FindObject({ObjectType::Unit, "ogru"}) && !document->FindObject({ObjectType::Unit, "H001"})
+                && !squeezedMap.value->HasMember("Units\\OrcUnitStrings.txt"), "custom units are moved, changed stock units stay");
         }
 
         // 拒绝路径：缺游戏目录、地图含 LNI 物编。均不写出地图。
