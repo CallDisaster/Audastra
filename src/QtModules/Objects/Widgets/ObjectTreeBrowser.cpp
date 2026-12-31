@@ -4,6 +4,7 @@
 #include "Icons/SvgIcons.h"
 #include "ObjectClassification.h"
 #include "Widgets/SearchField.h"
+#include "Widgets/WheelTextSize.h"
 
 #include <QCheckBox>
 #include <QHBoxLayout>
@@ -96,6 +97,7 @@ ObjectTreeBrowser::ObjectTreeBrowser(IconProvider* icons, QWidget* parent)
     view_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     view_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     view_->setContextMenuPolicy(Qt::CustomContextMenu);
+    new UiKit::WheelTextSize(view_, QStringLiteral("object-list"));
     layout->addWidget(view_, 1);
     model_ = new LazyIconModel(icons_, this);
     filter_ = new QSortFilterProxyModel(this);

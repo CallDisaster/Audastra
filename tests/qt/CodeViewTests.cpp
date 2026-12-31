@@ -4,6 +4,7 @@
 #include "Widgets/CodeViewHighlight.h"
 #include "Widgets/CodeProblemsView.h"
 #include "Widgets/ProblemList.h"
+#include "Widgets/WheelTextSize.h"
 #include "Theme/ThemeManager.h"
 
 #include <QAbstractItemView>
@@ -13,13 +14,18 @@
 #include <QVBoxLayout>
 #include <QFile>
 #include <QFontMetricsF>
+#include <QHeaderView>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSettings>
 #include <QSignalSpy>
+#include <QTableWidget>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QTextBlock>
 #include <QTimer>
 #include <QTreeWidget>
+#include <QWheelEvent>
 
 #include <atomic>
 #include <chrono>
@@ -535,6 +541,51 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!view.IsChecking(), 5000); QVERIFY(view.CheckResult().completed);
         QVERIFY(!view.CheckResult().semanticChecked); QVERIFY(view.LexSnapshot().budgetExceeded);
         jumps.clear(); QTest::keyClick(&view, Qt::Key_F12); QCOMPARE(jumps.size(), 1); QCOMPARE(jumps.front().at(1).toString(), QString{});
+    }
+    // 按住 Ctrl 滚动滚轮改字号：几个代码框一起变，记得住，Ctrl+0 回到原来。
+    void CtrlWheelChangesTheTextSize() {
+        QTemporaryDir folder; QVERIFY(folder.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, folder.path());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QCoreApplication::setOrganizationName(QStringLiteral("AudastraTests")); QCoreApplication::setApplicationName(QStringLiteral("CodeView"));
+        const auto wheel = [](QAbstractScrollArea& view, int turn, Qt::KeyboardModifiers keys) {
+            const QPointF at(12, 12);
+            QWheelEvent event(at, view.viewport()->mapToGlobal(at), {}, {0, turn}, Qt::NoButton, keys, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(view.viewport(), &event);
+        };
+        const auto pixels = [](const QWidget& view) { return view.font().pixelSize(); }; // 测试环境里没有字体，QFontInfo 读不出字号
+        CodeView first, second; first.resize(400, 300); first.show(); second.show();
+        first.SetText(QStringLiteral("function Alpha takes nothing returns nothing\n\tcall Beta()\nendfunction\n"));
+        const int usual = pixels(first), gutter = first.GutterWidth();
+        QVERIFY(usual > 0);
+        wheel(first, 120, Qt::NoModifier); wheel(first, 120, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(pixels(first), usual);
+        wheel(first, 60, Qt::ControlModifier); QCOMPARE(pixels(first), usual); // 触摸板半格先攒着
+        wheel(first, 60, Qt::ControlModifier); QCOMPARE(pixels(first), usual + 1);
+        wheel(first, 960, Qt::ControlModifier);
+        QCOMPARE(pixels(first), usual + 9); QCOMPARE(pixels(second), usual + 9);
+        QCOMPARE(first.document()->defaultFont().pixelSize(), usual + 9);
+        QCOMPARE(first.tabStopDistance(), QFontMetricsF(first.font()).horizontalAdvance(QLatin1Char(' ')) * 4);
+        QVERIFY(first.GutterWidth() > gutter);
+        CodeView later; later.ensurePolished(); QCOMPARE(pixels(later), usual + 9); // 新开的也一样大
+        wheel(first, 120 * 100, Qt::ControlModifier); QCOMPARE(pixels(first), 36);
+        wheel(first, -120 * 100, Qt::ControlModifier); QCOMPARE(pixels(first), 9);
+        QTest::keyClick(&second, Qt::Key_0, Qt::ControlModifier);
+        QCOMPARE(pixels(first), usual); QCOMPARE(pixels(later), usual); QCOMPARE(first.GutterWidth(), gutter);
+        QVERIFY(QSettings().allKeys().isEmpty());
+        // 树里的行跟着变高；换了 key 的互不相干。
+        QTreeWidget tree; auto* row = new QTreeWidgetItem(&tree, {QStringLiteral("条件")}); tree.show();
+        new WheelTextSize(&tree, QStringLiteral("test-tree"));
+        const int height = tree.visualItemRect(row).height();
+        wheel(tree, 120 * 12, Qt::ControlModifier);
+        QCOMPARE(pixels(tree), usual + 12); QVERIFY(tree.visualItemRect(row).height() > height); QCOMPARE(pixels(first), usual);
+        QTest::keyClick(&tree, Qt::Key_0, Qt::ControlModifier); QCOMPARE(tree.visualItemRect(row).height(), height);
+        QTableWidget table(3, 1); table.verticalHeader()->setDefaultSectionSize(34); table.show();
+        new WheelTextSize(&table, QStringLiteral("test-table"));
+        wheel(table, 120 * 8, Qt::ControlModifier); QCOMPARE(table.rowHeight(2), 34 + 12);
+        QTest::keyClick(&table, Qt::Key_0, Qt::ControlModifier); QCOMPARE(table.rowHeight(2), 34);
+        QSettings::setDefaultFormat(QSettings::NativeFormat);
+        QCoreApplication::setOrganizationName({}); QCoreApplication::setApplicationName({});
     }
     void AsyncDisplayOffsetsUseActualQtLineAndWhitespaceNormalization() {
         CodeView view;

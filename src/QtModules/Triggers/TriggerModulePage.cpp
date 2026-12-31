@@ -18,6 +18,7 @@
 #include "Widgets/SearchField.h"
 #include "Widgets/CodeView.h"
 #include "Widgets/CodeProblemsView.h"
+#include "Widgets/WheelTextSize.h"
 #include "TriggerCodeChecking.h"
 #include "TriggerLuaScripts.h"
 
@@ -209,6 +210,7 @@ void TriggerModule::BuildPage() {
     explorerView_->header()->setStretchLastSection(false);
     explorerView_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     explorerView_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    new UiKit::WheelTextSize(explorerView_, QStringLiteral("trigger-list"));
     explorerLayout->addWidget(explorerView_, 1);
     summary_ = new QLabel(explorerPane);
     summary_->setObjectName("subtitle");
@@ -327,6 +329,7 @@ void TriggerModule::BuildPage() {
     ecaView_->setIndentation(18);
     ecaView_->setIconSize(QSize(18, 18));
     ecaView_->setAnimated(true);
+    new UiKit::WheelTextSize(ecaView_, QStringLiteral("trigger-logic"));
     // 默认把余量交给语句；两列仍可拖宽或双击适配，手动调整后不再自动覆盖。
     auto* logicHeader = ecaView_->header();
     logicHeader->setMaximumSectionSize(kMaximumLogicColumnWidth);

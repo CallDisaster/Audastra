@@ -60,7 +60,8 @@ qt_add_library(War3MapQtUiKit STATIC
     Widgets/TableRowFilter.cpp Widgets/TableRowFilter.h
     Widgets/ResponsiveToolBar.h
     Widgets/WarcraftTextPreview.cpp
-    Widgets/WarcraftTextPreview.h)
+    Widgets/WarcraftTextPreview.h
+    Widgets/WheelTextSize.cpp Widgets/WheelTextSize.h)
 add_library(War3MapEditor::QtUiKit ALIAS War3MapQtUiKit)
 
 qt_add_resources(War3MapQtUiKit "war3map_uikit_style"

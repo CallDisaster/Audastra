@@ -11,6 +11,7 @@
 #include "Widgets/ObjectTreeBrowser.h"
 #include "Widgets/ResponsiveToolBar.h"
 #include "Widgets/SearchField.h"
+#include "Widgets/WheelTextSize.h"
 #include "Icons/SvgIcons.h"
 
 #include "War3MapCore/Game/GameDataSource.h"
@@ -521,6 +522,7 @@ void ObjectModule::BuildPage() {
     ConfigureTable(standardFields);
     // 字段名仍可拖动调整；较窄宿主优先给可编辑值留出阅读空间。
     standardFields->setColumnWidth(0, 240);
+    new UiKit::WheelTextSize(standardFields, QStringLiteral("object-fields"));
     objectDetailPages_->addWidget(standardFields);
 
     objectFieldView_ = new QTableView;
@@ -537,6 +539,7 @@ void ObjectModule::BuildPage() {
     ConfigureTable(objectFieldView_);
     for (int column : {1, 2, 4}) objectFieldView_->hideColumn(column);
     objectFieldView_->setColumnWidth(0, 240);
+    new UiKit::WheelTextSize(objectFieldView_, QStringLiteral("object-fields"));
     objectDetailPages_->addWidget(objectFieldView_);
     propertyLayout->addWidget(objectDetailPages_, 1);
     splitter->addWidget(properties);

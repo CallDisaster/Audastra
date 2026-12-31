@@ -3,6 +3,7 @@
 #include "Widgets/CodeJassAssist.h"
 #include "Widgets/CodeViewGutter.h"
 #include "Widgets/CodeViewHighlight.h"
+#include "Widgets/WheelTextSize.h"
 #include "Fonts/FontLoader.h"
 
 #include <QAbstractItemView>
@@ -173,6 +174,7 @@ CodeView::CodeView(QWidget* parent) : QPlainTextEdit(parent), impl_(std::make_un
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this, &CodeView::RepositionAssist);
     connect(horizontalScrollBar(), &QScrollBar::valueChanged, this, &CodeView::RepositionAssist);
     UpdateGutterWidth();
+    new WheelTextSize(this, QStringLiteral("code"));
 }
 CodeView::~CodeView() { impl_->stop.request_stop(); impl_->pending.reset(); }
 void CodeView::SetEditable(bool editable) { impl_->desiredEditable = editable; setReadOnly(impl_->loading || !editable); setUndoRedoEnabled(editable); }
