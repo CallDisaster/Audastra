@@ -453,6 +453,37 @@ ButtonPosition ReadButton(std::span<const ObjectFieldRow> rows, ButtonKind kind)
     return position;
 }
 
+namespace {
+std::map<std::string, std::string> ListedNames(const ObjectCommandContext& context) {
+    std::map<std::string, std::string> names;
+    if (const auto listed = ListObjects(context, ObjectListScope::All); listed.Succeeded())
+        for (const auto& row : *listed.value) names.emplace(row.key.rawcode, row.nameResolution.displayName);
+    return names;
+}
+} // namespace
+
+std::vector<BaselessObject> FindBaselessObjects(const ObjectCommandContext& context) {
+    std::vector<BaselessObject> found;
+    if (!context.document || !context.standard || !context.standard->Count(context.type)) return found;
+    for (const auto& record : context.document->Objects()) {
+        if (!record.parentRawcode) continue;
+        std::set<std::string_view> passed{record.key.rawcode};
+        std::string_view base = *record.parentRawcode;
+        // 父物体也可能是图里的自定义物体：单位那样写，游戏就造不出来；别的物体沿着找下去，绕回来的也算找不到。
+        while (context.type != ObjectType::Unit && passed.insert(base).second && !context.standard->Find(context.type, base)) {
+            const auto* parent = context.document->FindObject({context.type, std::string(base)});
+            if (!parent || IsStandardObjectOverride(*parent)) break;
+            base = *parent->parentRawcode;
+        }
+        if (!context.standard->Find(context.type, base)) found.push_back({record.key, {}, std::string(base)});
+    }
+    if (found.empty()) return found;
+    const auto names = ListedNames(context);
+    for (auto& item : found) if (const auto name = names.find(item.object.rawcode); name != names.end()) item.name = name->second;
+    std::ranges::stable_sort(found, {}, [](const auto& item) -> const std::string& { return item.object.rawcode; });
+    return found;
+}
+
 std::vector<CrashingButton> FindCrashingButtons(const ObjectCommandContext& context) {
     std::vector<CrashingButton> found;
     if (!context.document || !context.standard || !context.schema) return found;
@@ -478,9 +509,7 @@ std::vector<CrashingButton> FindCrashingButtons(const ObjectCommandContext& cont
         for (const auto kind : {ButtonKind::Ordinary, ButtonKind::Closed, ButtonKind::Learn}) {
             const auto position = ReadButton(*rows.value, kind);
             if (position.Where() != ButtonPosition::Place::Crash) continue;
-            if (names.empty())
-                if (const auto listed = ListObjects(context, ObjectListScope::All); listed.Succeeded())
-                    for (const auto& row : *listed.value) names.emplace(row.key.rawcode, row.nameResolution.displayName);
+            if (names.empty()) names = ListedNames(context);
             const auto name = names.find(record.key.rawcode);
             found.push_back({record.key, name == names.end() ? std::string{} : name->second, kind, position});
         }

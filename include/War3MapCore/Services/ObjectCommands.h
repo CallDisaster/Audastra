@@ -94,6 +94,14 @@ struct CrashingButton {
     ObjectData::ButtonPosition position;
 };
 [[nodiscard]] std::vector<CrashingButton> FindCrashingButtons(const ObjectCommandContext& context);
+// 原始物体找不到的自定义物体（多半是从别的版本的地图里拿来的），按 id 排好。技能和物品会让游戏一进图就崩溃，单位在游戏里造不出来。
+// 原始物体就是自己的那种不在内：转成编辑用的文档以后，它和改过的原版物体没有区别。
+struct BaselessObject {
+    ObjectData::ObjectKey object;
+    std::string name;
+    std::string base; // 沿着父物体一路找下去，找不到的那一个
+};
+[[nodiscard]] std::vector<BaselessObject> FindBaselessObjects(const ObjectCommandContext& context);
 [[nodiscard]] Result<ObjectData::ObjectFieldMatch> ResolveObjectField(
     const ObjectCommandContext& context, const std::string& id,
     const std::string& field, std::optional<std::uint32_t> level = {},

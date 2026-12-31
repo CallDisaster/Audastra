@@ -223,6 +223,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     // 图里没有能开局的脚本时，原样测试一定进不去：触发器读得出来就给测试副本重建一份，原图不动。
     const bool rebuildScript = !changed && project_->triggerDocument_ && project_->uiCatalog_ && !Script::HasEntryFunctions(*project_->archiveSession_);
     const bool snapshot = changed || rebuildScript;
+    if (!snapshot) project_->ReportObjectProblems(); // 直接测试磁盘上的图；另存测试副本时，存图那一步会查
     auto input = project_->sourceArchivePath_;
     std::optional<Services::MapTestScenarioPlan> scenarioPlan;
     // 测试副本写在测试目录旁的“.input”目录：候选写出锁住目标的每一级祖先且不共享删除，与持有删除权限的

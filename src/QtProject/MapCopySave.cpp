@@ -317,32 +317,7 @@ std::unique_ptr<MapSaveJob> EditorProject::PrepareMapSaveImpl(
         }
         ReplaceDiagnostics(QStringLiteral("Lua.Rawcode"), std::move(rawcodeWarnings));
     }
-    // 按钮位置超出格子，游戏一要显示就崩溃。存图照常，写明是哪几个；物编来源还没读过的不为这个去读。
-    if (standardCatalog_ && objectFieldSchema_) {
-        std::string examples;
-        std::size_t total = 0;
-        for (std::size_t index = 0; index < kObjectTypes.size(); ++index) {
-            if (!objectDocuments_[index]) continue;
-            Services::ObjectCommandContext context;
-            context.type = kObjectTypes[index];
-            context.document = objectDocuments_[index].get();
-            context.standard = standardCatalog_.get();
-            context.schema = objectFieldSchema_.get();
-            context.nameMap = mapDocument_.get();
-            context.appearance = ProjectObjectAppearance(*this, context.type);
-            for (const auto& button : Services::FindCrashingButtons(context)) {
-                if (++total > 5) continue;
-                examples += (examples.empty() ? "" : "；") + button.object.rawcode + (button.name.empty() ? "" : " " + button.name)
-                    + "（" + (button.kind == ObjectData::ButtonKind::Closed ? "关闭状态，" : button.kind == ObjectData::ButtonKind::Learn ? "学习菜单，" : "")
-                    + button.position.Text() + "）";
-            }
-        }
-        std::vector<Diagnostic> buttons;
-        if (total) buttons.push_back({DiagnosticSeverity::Warning, "Object.Buttons", "OBJECT_BUTTON_POSITION_CRASH",
-            "这些按钮位置超出了格子，游戏一要显示就会崩溃（比如选中单位时）：" + examples + (total > 5 ? "……一共 " + std::to_string(total) + " 处。" : "。")
-            + "X 只能是 0 到 3、Y 只能是 0 到 2；要藏图标，X 填 0、Y 填 -11，两个一起填。", std::nullopt});
-        ReplaceDiagnostics(QStringLiteral("Object.Buttons"), std::move(buttons));
-    }
+    ReportObjectProblems(); // 存图照常，只写明是哪几个
     if (sourceArchivePath_.empty()) {
         return fail(tr("REPACK_NO_SOURCE"), tr("当前工程没有源地图归档。"));
     }

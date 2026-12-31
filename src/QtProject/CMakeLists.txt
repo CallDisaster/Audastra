@@ -3,7 +3,7 @@
 qt_add_library(War3MapQtProject STATIC
     EditorProject.cpp
     ProjectLuaFolder.cpp ProjectLuaFolder.h
-    ProjectObjectCatalog.cpp ProjectObjectCatalog.h
+    ProjectObjectCatalog.cpp ProjectObjectCatalog.h ObjectProblems.cpp
     RecentMapsStore.cpp RecentMapsStore.h
     Commands/MapDataCommands.cpp
     Commands/MapDataCommands.h

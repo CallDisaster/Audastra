@@ -205,6 +205,38 @@ void SavingNamesTheButtonsThatCrashTheGame() {
     fixture.Unchanged();
 }
 
+// 原始物体不存在的自定义物体：图照常存，错误列表里写明是哪几个；它没了，那一条也没了。
+void SavingNamesTheObjectsWithoutAnOriginal() {
+    Fixture fixture(true);
+    auto& project = *fixture.project;
+    auto native = EmptyNative(2);
+    Require(native.AddCustomObject("h010", "h9ZZ").Succeeded()
+        && native.AddModification(Unit("h010"), {"unam", {}, {}, {}}, NativeValueType::String, std::string("Lost")).Succeeded(), "a unit made from one the game does not have");
+    const auto bytes = NativeObjectCodec(ObjectType::Unit).Serialize(native);
+    const auto text = bytes.Succeeded() ? ConvertNativeObjectDataToLni(ObjectType::Unit, *bytes.value) : decltype(ConvertNativeObjectDataToLni(ObjectType::Unit, *bytes.value)){};
+    auto parsed = LniObjectCodec(ObjectType::Unit).Parse(text.Succeeded() ? *text.value : std::vector<std::byte>{});
+    const auto* lost = parsed.Succeeded() ? dynamic_cast<const LniObjectDocument*>(parsed.document.get()) : nullptr;
+    Require(lost != nullptr, "read the unit");
+    const auto told = [&](const char* code) {
+        QStringList texts;
+        for (int row = 0; row < project.diagnosticsModel_->rowCount(); ++row)
+            if (project.diagnosticsModel_->index(row, 2).data().toString() == QLatin1String(code))
+                texts.append(project.diagnosticsModel_->index(row, 3).data().toString());
+        return texts;
+    };
+    project.ReportObjectProblems();
+    Require(told("OBJECT_BASE_MISSING").isEmpty() && told("OBJECT_BASE_MISSING_CRASH").isEmpty(), "every unit of the map has an original");
+    const auto own = std::move(project.objectDocuments_[0]);
+    project.objectDocuments_[0] = std::make_unique<LniObjectDocument>(*lost);
+    project.ReportObjectProblems(); project.ReportObjectProblems();
+    Require(told("OBJECT_BASE_MISSING").size() == 1 && told("OBJECT_BASE_MISSING").front().contains(QStringLiteral("h010"))
+        && told("OBJECT_BASE_MISSING").front().contains(QStringLiteral("h9ZZ")) && told("OBJECT_BASE_MISSING_CRASH").isEmpty(),
+        "the unit and its missing original are named once; a unit does not crash the game");
+    project.objectDocuments_[0] = std::make_unique<LniObjectDocument>(*own);
+    project.ReportObjectProblems();
+    Require(told("OBJECT_BASE_MISSING").isEmpty(), "nothing is left to tell when the unit is gone");
+}
+
 // 保存以后再撤销到保存以前：删掉的物体回来时，名称也要回来（名称只存在外观文件里）。
 void UndoingPastASaveBringsTheAppearanceBack() {
     Fixture fixture(true);
@@ -553,6 +585,7 @@ int main(int argc, char** argv) {
         DirtyGameEditsCannotAcquireReadOnlyMapWriteback();
         ModernMapSavesObjectsAndAppearanceTogether();
         SavingNamesTheButtonsThatCrashTheGame();
+        SavingNamesTheObjectsWithoutAnOriginal();
         UndoingPastASaveBringsTheAppearanceBack();
         ModernMapShowsItsNames();
         FrozenTaskOwnsSourcesAndChecksFinalTableChanges();

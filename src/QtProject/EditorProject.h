@@ -249,6 +249,8 @@ public:
     void AddDiagnostics(const std::vector<Diagnostic>& diagnostics, bool log = true);
     // 用同一来源的新结果整体替换错误列表里该来源的旧条目（例如世界页每次重新读取资源）。
     void ReplaceDiagnostics(const QString& subsystem, std::vector<Diagnostic> diagnostics, bool log = true);
+    // 在游戏里会出错的物体写进错误列表；没有的话去掉上一次写的（ObjectProblems.cpp）。
+    void ReportObjectProblems();
     void ClearDiagnostics();
 
     // 触发器工作区（TriggerWorkspace.cpp）。

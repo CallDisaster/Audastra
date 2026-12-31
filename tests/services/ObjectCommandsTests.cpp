@@ -485,6 +485,37 @@ void DeletionRemainsFailClosed() {
     }
     Require(context.document->FindObject(assessment.subject), "rejected deletion preserved exact object");
 }
+// 原始物体找不到的自定义物体：直接找不到、隔着图里另一个物体找不到、绕成一圈都算；改原版物体的、找得到的不算。
+void ObjectsWithoutAnOriginalAreFound() {
+    ObjectCommandsFixture fixture;
+    for (const auto& kind : ObjectCommandsFixture::kinds) {
+        auto native = NativeObjectDocument::CreateEmpty(kind.type);
+        Require(native.Succeeded(), "empty native table");
+        const std::string first(1, kind.custom[0]);
+        for (const auto& [id, base] : {std::pair{first + "900", std::string("zzzz")}, std::pair{first + "901", first + "900"},
+                 std::pair{first + "902", std::string(kind.base)}, std::pair{first + "903", first + "902"},
+                 std::pair{first + "905", first + "906"}, std::pair{first + "906", first + "905"}})
+            Require(native.value->AddCustomObject(id, base).Succeeded(), "a custom object of the map");
+        Require(native.value->AddOriginalObject(kind.base).Succeeded() && native.value->AddOriginalObject("yyyy").Succeeded(), "changed original objects");
+        const auto bytes = NativeObjectCodec(kind.type).Serialize(*native.value);
+        Require(bytes.Succeeded(), "serialize the native table");
+        const auto text = ConvertNativeObjectDataToLni(kind.type, *bytes.value);
+        Require(text.Succeeded(), "convert the native table");
+        auto parsed = LniObjectCodec(kind.type).Parse(*text.value);
+        const auto* document = parsed.Succeeded() ? dynamic_cast<const LniObjectDocument*>(parsed.document.get()) : nullptr;
+        Require(document != nullptr, "the map's objects are read");
+        auto context = fixture.Context(kind.type); context.document = document;
+        std::string found;
+        for (const auto& item : FindBaselessObjects(context)) found += item.object.rawcode + '<' + item.base + ' ';
+        // 单位的父物体是图里的自定义物体，在游戏里也造不出来。
+        const auto expected = kind.type == ObjectType::Unit
+            ? first + "900<zzzz " + first + "901<" + first + "900 " + first + "903<" + first + "902 " + first + "905<" + first + "906 " + first + "906<" + first + "905 "
+            : first + "900<zzzz " + first + "901<zzzz " + first + "905<" + first + "905 " + first + "906<" + first + "906 ";
+        Require(found == expected, "every object without an original is named with the object that is missing");
+        context.standard = nullptr;
+        Require(FindBaselessObjects(context).empty(), "without the game's own objects nothing is said");
+    }
+}
 void CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly() {
     // 地图里已改过的原版单位（例如 u001 的整数生命值在原生物编里以 Real/Unreal 存成浮点）：
     // 用 PlanObjectCreation 复制出自定义单位后，直接投影回原生文档（小地图冻结与存图同一路径）
@@ -530,7 +561,7 @@ void CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly() {
 }
 }
 int main() {
-    try { AllKindsReadCreateAndRoundtrip(); ListedNamesAreTheEditorsAndTheirOwn(); DoodadColoursPerVariation(); NewBuffsNeverShareIdsWithAbilities(); NewIdsAvoidTheKindThatSharesThem(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); FieldsWithoutAValue(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); SeveralLinesUseTheEditorsLineBreaks(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
+    try { AllKindsReadCreateAndRoundtrip(); ListedNamesAreTheEditorsAndTheirOwn(); DoodadColoursPerVariation(); NewBuffsNeverShareIdsWithAbilities(); NewIdsAvoidTheKindThatSharesThem(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); FieldsWithoutAValue(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); ObjectsWithoutAnOriginalAreFound(); SeveralLinesUseTheEditorsLineBreaks(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
         std::cout << "ObjectCommands tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "ObjectCommands test failure: " << error.what() << '\n'; return 1; }
 }

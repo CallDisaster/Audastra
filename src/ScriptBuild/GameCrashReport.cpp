@@ -58,12 +58,17 @@ const std::string* Culprit(const std::vector<std::string>& stack) {
     }
     return storm ? storm : stack.empty() ? nullptr : &stack.front();
 }
-// 显示命令按钮的那段代码不看位置对不对，按钮不在 4×3 的格子里就崩在这里。地址是用同一张图在各个版本的游戏里试出来的；
-// 1.27b 不会崩，它自己把按钮挪到空格子里。
-bool ShowsCommandButton(const IO::FileVersion& game, std::string_view place) {
-    static constexpr std::array<std::pair<IO::FileVersion, std::string_view>, 6> places{{
-        {{1, 22, 0, 6328}, "0001:0036B81E"}, {{1, 24, 1, 6374}, "0001:0036CE8E"}, {{1, 24, 4, 6387}, "0001:0036CF4E"},
-        {{1, 25, 1, 6397}, "0001:0036C1DE"}, {{1, 26, 0, 6401}, "0001:0036C40E"}, {{1, 27, 0, 52240}, "0001:0038BCE3"}}};
+// 物编里的错会让游戏崩在固定的几个地方。地址是用同一张图在各个版本的游戏里试出来的，1.27b 遇到前两种都不会崩。
+using KnownPlaces = std::array<std::pair<IO::FileVersion, std::string_view>, 6>;
+// 显示命令按钮的那段代码不看位置对不对，按钮不在 4×3 的格子里就崩在这里；1.27b 自己把按钮挪到空格子里。
+constexpr KnownPlaces kShowsCommandButton{{
+    {{1, 22, 0, 6328}, "0001:0036B81E"}, {{1, 24, 1, 6374}, "0001:0036CE8E"}, {{1, 24, 4, 6387}, "0001:0036CF4E"},
+    {{1, 25, 1, 6397}, "0001:0036C1DE"}, {{1, 26, 0, 6401}, "0001:0036C40E"}, {{1, 27, 0, 52240}, "0001:0038BCE3"}}};
+// 载入地图时照着原始物体准备技能和物品，表里没有那一行就崩在这里。
+constexpr KnownPlaces kReadsOriginalObject{{
+    {{1, 22, 0, 6328}, "0001:004B7AF0"}, {{1, 24, 1, 6374}, "0001:004C8210"}, {{1, 24, 4, 6387}, "0001:004C8290"},
+    {{1, 25, 1, 6397}, "0001:004C7560"}, {{1, 26, 0, 6401}, "0001:004C7790"}, {{1, 27, 0, 52240}, "0001:0017AFF0"}}};
+bool IsAt(const KnownPlaces& places, const IO::FileVersion& game, std::string_view place) {
     return std::ranges::any_of(places, [&](const auto& known) { return known.first == game && place.ends_with(known.second); });
 }
 } // namespace
@@ -141,7 +146,10 @@ std::string GameCrashReport::Summary() const {
 std::string GameCrashReport::Advice(const std::optional<IO::FileVersion>& game) const {
     const auto* place = Culprit(stack);
     const auto module = place ? Module(*place) : std::string();
-    if (module == "game.dll" && game && ShowsCommandButton(*game, *place))
+    if (module == "game.dll" && game && IsAt(kReadsOriginalObject, *game, *place))
+        return "多半是有自定义技能或物品的原始物体在这个版本的游戏里没有，常见的是从别的版本的地图里拿来的。"
+            "错误列表里的 OBJECT_BASE_MISSING_CRASH 写着是哪几个，删掉它们，或者照一个现有的重新做。";
+    if (module == "game.dll" && game && IsAt(kShowsCommandButton, *game, *place))
         return "多半是有技能、单位或物品的按钮位置不在 4×3 的格子里，选中单位、要显示这个按钮时就会这样。"
             "到物体编辑器里改：按钮位置 X 填 0 到 3，Y 填 0 到 2；要藏起来，X 填 0、Y 填 -11，两个一起填。";
     // YDWE 1.32.13 的 ydwar3.dll 在 1.22 和 1.23 里开局几秒就出错，1.24 以后的都正常。

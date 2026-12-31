@@ -114,6 +114,20 @@ void NamesTheButtonOutsideTheGrid() {
         && crash("0001:0038BCE3").Advice(std::nullopt).empty() && crash("0001:0038BCE3", "d3d9.dll").Advice(IO::FileVersion{1, 27, 0, 52240}).empty(), "nothing else");
 }
 
+// 技能或物品的原始物体在游戏里没有：说清楚是哪一类错，并指到错误列表里写着名字的那一条。
+void NamesTheMissingOriginal() {
+    const auto advice = [](const std::string& place, std::optional<IO::FileVersion> game) {
+        return Script::ParseGameCrashReport("encountered a critical error:\nException:\t0xC0000005 (ACCESS_VIOLATION) at 0023:6F17BFF0\n---\n"
+            "Address  Frame    Logical addr  Module\n6F17BFF0 0019F000 " + place + " C:\\Games\\Game.dll\n")->Advice(game);
+    };
+    for (const auto& [game, place] : {std::pair{IO::FileVersion{1, 22, 0, 6328}, "0001:004B7AF0"}, std::pair{IO::FileVersion{1, 24, 1, 6374}, "0001:004C8210"},
+             std::pair{IO::FileVersion{1, 24, 4, 6387}, "0001:004C8290"}, std::pair{IO::FileVersion{1, 25, 1, 6397}, "0001:004C7560"},
+             std::pair{IO::FileVersion{1, 26, 0, 6401}, "0001:004C7790"}, std::pair{IO::FileVersion{1, 27, 0, 52240}, "0001:0017AFF0"}})
+        Require(advice(place, game).find("OBJECT_BASE_MISSING_CRASH") != std::string::npos, "every version has its own place");
+    Require(advice("0001:0017AFF0", IO::FileVersion{1, 26, 0, 6401}).empty() && advice("0001:0017AFF1", IO::FileVersion{1, 27, 0, 52240}).empty()
+        && advice("0001:0017AFF0", std::nullopt).empty(), "nothing else");
+}
+
 // 游戏目录里装的插件出错，写明是哪一个；它调用 Storm.dll 出的错也算它的。
 void NamesThePluginOfThePlayer() {
     const IO::FileVersion game{1, 27, 0, 52240};
@@ -159,7 +173,7 @@ void FindsTheNewestOneOfThisRun() {
 }
 
 int main() {
-    try { KeepsTheUsefulLinesOnly(); OtherErrorsAndDamagedText(); SaysWhichGameTheRuntimeNeeds(); NamesTheDriverBehindSystemLibraries(); NamesTheButtonOutsideTheGrid(); NamesThePluginOfThePlayer(); FindsTheNewestOneOfThisRun();
+    try { KeepsTheUsefulLinesOnly(); OtherErrorsAndDamagedText(); SaysWhichGameTheRuntimeNeeds(); NamesTheDriverBehindSystemLibraries(); NamesTheButtonOutsideTheGrid(); NamesTheMissingOriginal(); NamesThePluginOfThePlayer(); FindsTheNewestOneOfThisRun();
         std::cout << "Game crash report tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }
