@@ -663,6 +663,13 @@ void CompiledJassByteRawcodesAndMalformedBoundaries() {
             "opaque literal byte compatibility never accepts high bytes in actual code names");
         fixture.Unchanged(invalidCode);
     }
+    // 别的编辑器存的图里有写在别的语句后面的 local：游戏自己也不收，提示要说清是哪个函数、会怎样。
+    const auto late = fixture.Artifact(Script("    call DebugMessage(\"first\")\n    local integer value = 1"));
+    const auto refused = Script::BuildIndependentMapTestLaunchPlan(late);
+    FailureCode(refused, "MAP_TEST_SCRIPT_MALFORMED", "a local after another statement cannot launch");
+    const auto& why = refused.diagnostics.front().message;
+    Require(why.find(":5 函数 main：local ") != std::string::npos && why.find("直接崩溃") != std::string::npos, "the message names the function and what the game would do");
+    fixture.Unchanged(late);
     for (const char control : {char{0}, char{0x1a}}) {
         for (const auto& body : {std::string("    // control ") + control + "\n",
                  std::string("    call DebugMessage(\"control ") + control + "\")\n"}) {

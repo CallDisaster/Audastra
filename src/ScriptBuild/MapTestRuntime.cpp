@@ -1,5 +1,6 @@
 #include "War3MapCore/Script/MapTestToolchain.h"
 
+#include "../Jass/JassCheckBudget.h"
 #include "../Jass/JassLexer.h"
 #include "../Jass/JassParser.h"
 #include "../Core/Mpq/MpqCrypt.h"
@@ -51,6 +52,12 @@ template<class T> Result<T> Failure(std::string code, std::string message) {
 }
 std::string_view View(const std::vector<std::byte>& bytes) {
     return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+}
+
+// 语法不对的脚本游戏自己也载不进去（1.27a 试过：退回主菜单，或者编译时就崩溃）；写明是哪个函数，作者才找得到是哪个触发器。
+std::string SyntaxMessage(std::string_view name, std::string_view function, const SyntaxError& error) {
+    return std::string(name) + ":" + std::to_string(error.line) + (function.empty() ? " " : " 函数 " + DiagnosticText(function, 96) + "：")
+        + std::string(Text::HeadUtf8(error.message, 180)) + "。游戏载入这样的脚本会退回主菜单或直接崩溃，所以没有启动。";
 }
 
 // 仅识别实际已编译的 JASS 结构；函数名来自声明/调用树，不按 JAPI 前缀猜测。
@@ -111,9 +118,7 @@ Result<ProgramFile> ParseScript(std::string_view text, std::string_view name) {
             return Failure<ProgramFile>("MAP_TEST_SCRIPT_BUDGET", std::string(name) + " 的语法嵌套超过 64 层。");
     }
     auto parsed = ParseProgram(std::move(tokens));
-    if (!parsed.errors.empty())
-        return Failure<ProgramFile>("MAP_TEST_SCRIPT_MALFORMED", std::string(name) + ":"
-            + std::to_string(parsed.errors.front().line) + " " + std::string(Text::HeadUtf8(parsed.errors.front().message, 180)));
+    if (!parsed.errors.empty()) return Failure<ProgramFile>("MAP_TEST_SCRIPT_MALFORMED", SyntaxMessage(name, {}, parsed.errors.front()));
     return Result<ProgramFile>::Success(std::move(parsed));
 }
 
@@ -138,8 +143,7 @@ Status CollectSymbols(const ProgramFile& file, std::string_view name, Symbols& s
         symbols.functions.emplace(function.name);
         const auto body = ParseFunctionBody(file.tokens, function);
         if (!body.errors.empty())
-            return Status::Failure("Map.Test.Runtime", "MAP_TEST_SCRIPT_MALFORMED", std::string(name) + ":"
-                + std::to_string(body.errors.front().line) + " " + std::string(Text::HeadUtf8(body.errors.front().message, 180)));
+            return Status::Failure("Map.Test.Runtime", "MAP_TEST_SCRIPT_MALFORMED", SyntaxMessage(name, function.name, body.errors.front()));
         addCalls(body.pool);
     }
     addCalls(file.globalPool);
