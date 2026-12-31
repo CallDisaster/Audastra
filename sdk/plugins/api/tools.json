@@ -13,7 +13,7 @@
     {"name": "map_settings_set", "tier": "map.edit", "summary": "改地图设置"},
     {"name": "objects_apply_text", "tier": "map.edit", "summary": "按 objects_text 的写法改物编字段"},
     {"name": "objects_create", "tier": "map.edit", "summary": "复制已有对象，新建自定义对象"},
-    {"name": "objects_delete", "tier": "map.edit", "summary": "删除自定义对象（有引用时拒绝）"},
+    {"name": "objects_delete", "tier": "map.edit", "summary": "检查自定义对象的引用；要删由作者在物体编辑器里确认"},
     {"name": "objects_field_options", "tier": "map.read", "summary": "查字段能填的值"},
     {"name": "objects_get", "tier": "map.read", "summary": "读一个对象的字段"},
     {"name": "objects_list", "tier": "map.read", "summary": "分页列出七类物编对象"},

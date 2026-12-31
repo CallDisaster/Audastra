@@ -287,6 +287,30 @@ void TextKeepsItsColourCodes() {
     Require(!write(QStringLiteral("|cff00ccff蓝剑|r")).contains("notes"), "a coloured text needs no reminder");
     Require(!write(QStringLiteral("|cff00ccff绿剑|r")).contains("notes"), "nor does another wording");
 }
+// 有些客户端把可选参数也当必填，没有值时填 null：里外几层都按没写处理；必填的照旧说出来。
+void EmptyOptionalsCountAsMissing() {
+    Fixture f;
+    auto request = f.Request(ObjectType::Unit); request.insert("id", "u001"); request.insert("page", QJsonObject{{"limit", 5}});
+    const auto plain = f.Invoke("objects_get", request);
+    Require(plain.value("ok").toBool() && plain.value("fields").toArray().size() == 5, "a plain request");
+    request.insert("page", QJsonObject{{"limit", 5}, {"offset", QJsonValue::Null}});
+    for (const auto* name : {"fields", "include_unset"}) request.insert(QString::fromLatin1(name), QJsonValue::Null);
+    Require(f.Invoke("objects_get", request) == plain, "empty optional arguments change nothing");
+    request.insert("page", QJsonValue::Null);
+    Require(f.Invoke("objects_get", request).value("ok").toBool(), "an empty object of optional arguments is left out as a whole");
+    request.insert("kind", QJsonValue::Null);
+    Require(f.Invoke("objects_get", request).value("rpc_error").toObject().value("message").toString()
+        == QStringLiteral("arguments.kind must be a string"), "a required one is still asked for");
+    request = f.Request(ObjectType::Unit, true); request.insert("id", "u001"); request.insert("allow_out_of_range", QJsonValue::Null);
+    const auto change = [](const QJsonValue& value) {
+        return QJsonArray{QJsonObject{{"field", "uhpm"}, {"level", QJsonValue::Null}, {"variation", QJsonValue::Null},
+            {"allow_out_of_range", QJsonValue::Null}, {"value", value}}};
+    };
+    request.insert("changes", change(QJsonValue::Null));
+    Require(!f.Invoke("objects_set_fields", request).value("ok").toBool() && f.commits == 0, "an empty value is not a value");
+    request.insert("changes", change(321));
+    Require(f.Invoke("objects_set_fields", request).value("ok").toBool() && f.commits == 1, "inside a list as well");
+}
 void PolicyAndDeletionCoverage() {
     Fixture f;
     auto request = f.Request(ObjectType::Unit, true); request.insert("base_id", "u001"); request.insert("new_id", "U001");
@@ -335,7 +359,7 @@ void QueriedScalarAddressesRemainWritable() {
 }
 }
 int main() {
-    try { SevenKindsAndSharedSchemas(); NamesAsTheEditorShowsThem(); SetOptionsRevisionAndAtomicity(); CompactTextTools(); FieldsWithoutAValue(); NumbersBeyondTheRange(); ButtonsAreHiddenByBothFields(); TextKeepsItsColourCodes(); PolicyAndDeletionCoverage(); QueriedScalarAddressesRemainWritable();
+    try { SevenKindsAndSharedSchemas(); NamesAsTheEditorShowsThem(); SetOptionsRevisionAndAtomicity(); CompactTextTools(); FieldsWithoutAValue(); NumbersBeyondTheRange(); ButtonsAreHiddenByBothFields(); TextKeepsItsColourCodes(); EmptyOptionalsCountAsMissing(); PolicyAndDeletionCoverage(); QueriedScalarAddressesRemainWritable();
         std::cout << "McpObjectTools tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "McpObjectTools test failure: " << error.what() << '\n'; return 1; }
 }

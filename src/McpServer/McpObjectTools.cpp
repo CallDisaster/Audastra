@@ -346,7 +346,8 @@ std::vector<ToolDefinition> ObjectToolDefinitions() {
     add("objects_create", "复制已有标准或自定义对象；new_id省略时分配不冲突的四字节id，name写进物体的名字（科技每一级各有一个名字，这里只写第1级，其余用objects_set_fields）。创建也必须绑定修订，进入原事务/撤销栈，不保存。",
         create, {"kind", "base_id", "project_identity", "expected_revision"}, ToolPermission::Edit);
     auto remove = properties; remove.remove("page"); remove.insert("id", Id());
-    add("objects_delete", "先用共用引用审计检查确定/可能引用和覆盖缺口；未证明完整无引用时拒绝删除并返回位置，不用静态零命中放行。",
+    add("objects_delete", "检查一个自定义对象还有没有被用到，返回确定的引用、可能的引用和查不全的地方。代码里的编号查不全，所以这里不会直接删；"
+        "要删就请作者在物体编辑器里选中它，看过引用后自己确认。",
         remove, {"kind", "id", "project_identity", "expected_revision"}, ToolPermission::Edit);
     auto text = properties; text.remove("page"); text.remove("expected_revision"); text.remove("project_identity");
     text.insert("id", Id()); text.insert("all", QJsonObject{{"type", "boolean"}, {"default", false}});

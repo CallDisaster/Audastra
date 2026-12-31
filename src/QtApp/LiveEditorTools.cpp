@@ -605,7 +605,7 @@ public:
         return body;
     }
 
-    void InvokeAsync(const QString& name, const QJsonObject& arguments, std::function<void(QJsonObject)> done) {
+    void InvokeAsync(const QString& name, const QJsonObject& given, std::function<void(QJsonObject)> done) {
         if (!done) return;
         if (QThread::currentThread() != owner_.thread()) {
             done(Mcp::Failure("LIVE_EDITOR_THREAD", "活动地图工具必须在编辑器线程执行。"));
@@ -613,9 +613,10 @@ public:
         }
         const auto* definition = server_.FindTool(name);
         if (!definition || !server_.IsToolEnabled(name) || !toolMeta_.contains(name)) {
-            done(Invoke(name, arguments));
+            done(Invoke(name, given));
             return;
         }
+        const auto arguments = Mcp::DropBlankArguments(given, definition->inputSchema);
         // 后台派发不经 tools/call：先按同一 schema 核对参数（如字符串 "true" 不能当作 dry_run 布尔值而变成正式编辑），
         // 失败结果与同步调用相同（同步调用的 schema 失败同样不产生活动行和运行日志）。
         if (const auto invalid = server_.ValidateToolArguments(name, arguments)) {

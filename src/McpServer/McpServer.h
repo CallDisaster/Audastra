@@ -70,6 +70,10 @@ struct ToolDefinition {
     QString source = QStringLiteral("core");
 };
 
+// 有些客户端把可选参数也当必填：没有值时填 null，续页用的 cursor 各项都填空文字。这些按没写处理；
+// 必填的、本来就可以是 null 的照原样留下，由参数核对去说。
+[[nodiscard]] QJsonObject DropBlankArguments(const QJsonObject& arguments, const QJsonObject& inputSchema);
+
 struct ResourceDefinition {
     QString uri;
     QString name;

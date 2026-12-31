@@ -373,7 +373,7 @@
 | `map_settings_set` | map.edit | 改地图设置 |
 | `objects_apply_text` | map.edit | 按 objects_text 的写法改物编字段 |
 | `objects_create` | map.edit | 复制已有对象，新建自定义对象 |
-| `objects_delete` | map.edit | 删除自定义对象（有引用时拒绝） |
+| `objects_delete` | map.edit | 检查自定义对象的引用；要删由作者在物体编辑器里确认 |
 | `objects_field_options` | map.read | 查字段能填的值 |
 | `objects_get` | map.read | 读一个对象的字段 |
 | `objects_list` | map.read | 分页列出七类物编对象 |
@@ -964,7 +964,7 @@
 
 #### `objects_delete`（map.edit）
 
-先用共用引用审计检查确定/可能引用和覆盖缺口；未证明完整无引用时拒绝删除并返回位置，不用静态零命中放行。
+检查一个自定义对象还有没有被用到，返回确定的引用、可能的引用和查不全的地方。代码里的编号查不全，所以这里不会直接删；要删就请作者在物体编辑器里选中它，看过引用后自己确认。
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|

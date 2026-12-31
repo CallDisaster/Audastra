@@ -417,6 +417,7 @@ private slots:
     void AsyncTriggerToolsRunOffMainThreadAndMatchSyncContract();
     void AsyncResultsKeepSnapshotBindingToken();
     void AsyncToolsValidateArgumentSchema();
+    void BlankOptionalArgumentsCountAsMissing();
     void AsyncPublishWithoutEditTrackingVerifiesWholeGraph();
     void SourceAlarmWhilePreparingIsCheckedOnTheSpot();
 };
@@ -4941,6 +4942,45 @@ void LiveEditorToolsTests::AsyncResultsKeepSnapshotBindingToken() {
     QCOMPARE(ErrorCode(commit->result), QStringLiteral("LIVE_EDITOR_REVISION_CONFLICT"));
     QVERIFY(RootEcaNames(f.project, f.trigger).isEmpty());
     QCOMPARE(f.project.triggerUndoStack_->count(), undoCount);
+}
+
+// 有些客户端把可选参数也当必填：没有值时填 null，续页用的 cursor 各项填空文字。两种调用都按没写处理。
+void LiveEditorToolsTests::BlankOptionalArgumentsCountAsMissing() {
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+    f.tools->SetProjectSearchQuery([] { return std::string("blank/1"); },
+        [&](std::string_view expected, std::string_view text, const Services::ProjectSearchOptions& options,
+            std::size_t limit, const Services::ProjectSearchCursor* cursor) {
+            Services::ProjectSearchContext context; context.revision = "blank/1";
+            context.triggers = f.project.triggerDocument_.get(); context.triggerState = Services::ProjectSearchState::Ready;
+            return Services::SearchProjectPage(context, expected, text, options, limit, cursor);
+        }, [](auto ready) { ready(Status::Ok()); }, [] { return true; });
+    const auto plain = f.tools->Invoke("project_search", {{"query", "原始"}});
+    QVERIFY2(plain.value("ok").toBool(), qPrintable(Explain(plain)));
+    QVERIFY(!plain.value("rows").toArray().isEmpty());
+    const QJsonObject emptyCursor{{"context_revision", ""}, {"query", ""}, {"window_sha256", ""}, {"next_index", ""}};
+    for (const auto& cursor : {QJsonValue(QJsonValue::Null), QJsonValue(emptyCursor)}) {
+        const QJsonObject filled{{"query", "原始"}, {"project_identity", QJsonValue::Null}, {"expected_context_revision", QJsonValue::Null},
+            {"page", QJsonObject{{"limit", QJsonValue::Null}, {"cursor", cursor}}}, {"budget", QJsonValue::Null}};
+        const auto waited = f.tools->Invoke("project_search", filled);
+        QVERIFY2(waited.value("ok").toBool(), qPrintable(Explain(waited)));
+        QCOMPARE(waited.value("rows"), plain.value("rows"));
+        const auto later = StartAsync(*f.tools, "project_search", filled);
+        QTRY_VERIFY_WITH_TIMEOUT(later->finished, 15000);
+        QVERIFY2(later->result.value("ok").toBool(), qPrintable(Explain(later->result)));
+        QCOMPARE(later->result.value("rows"), plain.value("rows"));
+    }
+    f.tools->SetProjectSearchQuery({}, {});
+    // 只填了一半的续页位置不是空的：照旧拒绝。
+    auto half = emptyCursor; half.insert("context_revision", "blank/1");
+    const auto refused = f.tools->Invoke("project_search", {{"page", QJsonObject{{"cursor", half}}}});
+    QCOMPARE(ErrorCode(refused), QStringLiteral("LIVE_EDITOR_RPC_ERROR"));
+    // dry_run 填 null 是没写：照常修改。
+    auto request = f.DescriptionRequest(QStringLiteral("留空的参数"));
+    request.insert("dry_run", QJsonValue::Null);
+    const auto edit = StartAsync(*f.tools, "editor_edit_trigger_graph", request);
+    QTRY_VERIFY_WITH_TIMEOUT(edit->finished, 15000);
+    QVERIFY2(edit->result.value("published").toBool(), qPrintable(Explain(edit->result)));
+    QCOMPARE(f.project.triggerUndoStack_->count(), 1);
 }
 
 // 后台派发与 tools/call 同样先按 schema 核对参数：字符串 "true" 不能当作 dry_run 而变成正式编辑；

@@ -882,7 +882,7 @@ Result<ProjectSearchPage> PageIn(const ProjectSearchContext& context, const Proj
         return fail("PROJECT_SEARCH_PAGE_BUDGET", "页长必须为1..128；未查询或修改文档。");
     if (cursor && (cursor->contextRevision != expectedContextRevision || cursor->queryUtf8 != queryUtf8
         || cursor->windowSha256.size() != 64 || !cursor->nextIndex || cursor->nextIndex % pageLimit))
-        return fail("PROJECT_SEARCH_CURSOR_STALE", "游标的查询、修订或分页范围不符；请重新搜索。");
+        return fail("PROJECT_SEARCH_CURSOR_STALE", "游标的查询、修订或分页范围不符；请不带游标重新搜索。");
     auto searched = SearchIn(context, prepared, expectedContextRevision, queryUtf8, options);
     if (!searched.Succeeded()) { Result<ProjectSearchPage> failure; failure.diagnostics = std::move(searched.diagnostics); return failure; }
     try {
@@ -919,7 +919,7 @@ Result<ProjectSearchPage> PageIn(const ProjectSearchContext& context, const Proj
         if (!digest.Succeeded()) { Result<ProjectSearchPage> failure; failure.diagnostics = digest.diagnostics; return failure; }
         const auto first = cursor ? cursor->nextIndex : 0;
         if (cursor && (cursor->windowSha256 != *digest.value || first >= window.rows.size()))
-            return fail("PROJECT_SEARCH_CURSOR_STALE", "搜索窗口、覆盖情况或预算已变化；旧游标不能继续。");
+            return fail("PROJECT_SEARCH_CURSOR_STALE", "搜索窗口、覆盖情况或预算已变化，旧游标不能继续；请不带游标重新搜索。");
         ProjectSearchPage page; page.contextRevision = window.contextRevision; page.queryUtf8 = queryUtf8;
         page.windowSha256 = *digest.value; page.coverage = window.coverage;
         page.totalWindowRows = window.rows.size(); page.complete = window.complete; page.windowHasMore = window.hasMore;

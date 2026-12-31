@@ -481,7 +481,11 @@ void DeletionRemainsFailClosed() {
     ObjectDeletionAssessment assessment; assessment.subject = {ObjectType::Unit, "U001"};
     for (const auto disposition : {ObjectDeletionDisposition::BlockedReferences, ObjectDeletionDisposition::BlockedUnknown, ObjectDeletionDisposition::Eligible}) {
         assessment.disposition = disposition;
-        Require(!PlanObjectDeletion(context, "U001", assessment).Succeeded(), "caller disposition cannot forge complete deletion proof");
+        const auto refused = PlanObjectDeletion(context, "U001", assessment);
+        Require(!refused.Succeeded(), "caller disposition cannot forge complete deletion proof");
+        const bool used = disposition == ObjectDeletionDisposition::BlockedReferences;
+        Require(refused.diagnostics.front().code == (used ? "OBJECT_DELETE_REFERENCED" : "OBJECT_DELETE_COVERAGE_INCOMPLETE")
+            && (refused.diagnostics.front().message.find("请作者在物体编辑器里") == std::string::npos) == used, "the refusal says who can delete it");
     }
     Require(context.document->FindObject(assessment.subject), "rejected deletion preserved exact object");
 }

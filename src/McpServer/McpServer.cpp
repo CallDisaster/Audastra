@@ -104,7 +104,40 @@ std::optional<QString> ValidateJsonValue(
     return std::nullopt;
 }
 
+bool BlankCursor(const QJsonObject& cursor) {
+    for (const auto part : cursor)
+        if (!part.isNull() && !(part.isString() && part.toString().isEmpty())) return false;
+    return true;
+}
+
+QJsonValue WithoutBlanks(const QJsonValue& value, const QJsonObject& schema) {
+    if (value.isArray() && schema.contains("items")) {
+        const auto items = schema.value("items").toObject();
+        QJsonArray rows;
+        for (const auto row : value.toArray()) rows.append(WithoutBlanks(row, items));
+        return rows;
+    }
+    if (!value.isObject() || !schema.contains("properties")) return value;
+    const auto given = value.toObject();
+    const auto properties = schema.value("properties").toObject();
+    const auto required = schema.value("required").toArray();
+    QJsonObject kept;
+    for (auto it = given.begin(); it != given.end(); ++it) {
+        const auto member = properties.value(it.key()).toObject();
+        const bool blank = it.value().isNull() ? member.value("type").isString()
+            : it.key() == QLatin1String("cursor") && it.value().isObject() && member.value("type").toString() == QLatin1String("object")
+                && BlankCursor(it.value().toObject());
+        if (blank && !required.contains(it.key())) continue;
+        kept.insert(it.key(), WithoutBlanks(it.value(), member));
+    }
+    return kept;
+}
+
 } // namespace
+
+QJsonObject DropBlankArguments(const QJsonObject& arguments, const QJsonObject& inputSchema) {
+    return WithoutBlanks(arguments, inputSchema).toObject();
+}
 
 bool ToolPolicy::Allows(ToolPermission permission) const noexcept {
     switch (permission) {
@@ -424,9 +457,6 @@ JsonRpcResponse McpServer::HandleToolsCall(const JsonRpcRequest& req) {
             "tools/call params must contain string name and optional object arguments and _meta");
     }
     const QString toolName = req.params.value("name").toString();
-    const QJsonObject arguments = req.params.contains("arguments")
-        ? req.params.value("arguments").toObject()
-        : QJsonObject{};
 
     if (const auto unavailable = ToolAvailabilityError(toolName)) {
         JsonRpcResponse response;
@@ -444,6 +474,7 @@ JsonRpcResponse McpServer::HandleToolsCall(const JsonRpcRequest& req) {
                 QJsonObject{{"code", "MCP_TOOL_REQUEST_ID_BUDGET"}, {"tool", toolName}});
     }
 
+    const auto arguments = DropBlankArguments(req.params.value("arguments").toObject(), it->second.inputSchema);
     const auto schemaError = ValidateJsonValue(
         arguments, it->second.inputSchema, QStringLiteral("arguments"));
     if (schemaError.has_value()) {

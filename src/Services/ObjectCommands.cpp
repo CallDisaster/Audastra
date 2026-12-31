@@ -760,9 +760,11 @@ Result<ObjectCommandPlan> PlanObjectDeletion(const ObjectCommandContext& context
     if (!context.document || !context.document->FindObject(key))
         return Fail<ObjectCommandPlan>("OBJECT_NOT_IN_MAP", "标准游戏对象不能删除；当前地图中没有该自定义对象或覆盖。");
     if (assessment.subject != key) return Fail<ObjectCommandPlan>("OBJECT_DELETE_AUDIT_MISMATCH", "引用审计不属于当前对象。");
-    return Fail<ObjectCommandPlan>(assessment.disposition == ObjectDeletionDisposition::BlockedReferences ?
-        "OBJECT_DELETE_REFERENCED" : "OBJECT_DELETE_COVERAGE_INCOMPLETE",
-        "删除未执行：引用审计尚未证明脚本和动态引用全覆盖；请查看返回的引用位置与覆盖范围。");
+    if (assessment.disposition == ObjectDeletionDisposition::BlockedReferences)
+        return Fail<ObjectCommandPlan>("OBJECT_DELETE_REFERENCED", "没有删除 " + id + "：它还在被使用，先改掉这些引用。");
+    return Fail<ObjectCommandPlan>("OBJECT_DELETE_COVERAGE_INCOMPLETE",
+        "没有删除 " + id + "：没找到确定的引用，但代码里的、运行时才算出的编号查不全，要由作者决定。"
+        "把列出的位置告诉作者；要删就请作者在物体编辑器里选中它删除，看过引用后自己确认。");
 }
 
 namespace {
