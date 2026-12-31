@@ -233,7 +233,8 @@ void RecoveryBackupCleanupTests::EarlierPointsGoWithTheOneThatContinuesThem() {
     QVERIFY(Write(third, "x")); NoteContinuedPoint(third, second);
     RemoveRecoveryPoint(third, true);
     QCOMPARE(left(), (QStringList{project, running})); // 写它的窗口还开着的、作者的工程都不动
-    QCOMPARE(RecoveryPointToOffer(RecoveryFolder(), third, {project}), QString());
+    // 这个文件夹别的测试也在用，可能正放着它们的恢复点；要看的是上面这几份一份都不提。
+    QVERIFY(!QFileInfo(RecoveryPointToOffer(RecoveryFolder(), third, {project})).fileName().startsWith(QStringLiteral("chain.")));
 }
 
 void RecoveryBackupCleanupTests::OldTemporaryFoldersAreCleared() {
