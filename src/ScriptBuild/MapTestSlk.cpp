@@ -4,10 +4,11 @@
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/MapData/GameDataFolder.h"
 #include "War3MapCore/MapData/MapAuxiliary.h"
+#include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
 #include "War3MapCore/ObjectData/SlkOptimizer.h"
 #include "War3MapCore/Services/MapTestWorkspace.h"
-#include "War3MapCore/VerifiedFile.h"
+#include "War3MapCore/Text/TextUtil.h"
 
 #include <algorithm>
 #include <array>
@@ -113,9 +114,8 @@ Status OptimizeMapTestSlk(const Services::MapTestSlkRequest& request) {
     auto source = MapArchiveSession::Open(request.inputMap);
     if (!source.Succeeded()) return Diagnostics(source);
     game.value->UseDataFolder(MapData::GameDataFolder(*source.value));
-    auto verified = ReadVerifiedFile(request.inputMap, request.expectedInputSha256, 1024ull * 1024 * 1024);
-    if (!verified.Succeeded()) return Diagnostics(verified);
-    verified.value.reset();
+    if (source.value->SourceSha256() != War3Map::Text::LowerAscii(request.expectedInputSha256))
+        return Failure("MAP_TEST_SLK_INPUT", "准备好的测试副本已经变了，没有做 SLK 优化。");
     auto members = CaptureMembers(*source.value);
     if (!members.Succeeded()) return Diagnostics(members);
 
@@ -141,16 +141,15 @@ Status OptimizeMapTestSlk(const Services::MapTestSlkRequest& request) {
         1024ull * 1024 * 1024, "Map.Test.Slk", "MAP_TEST_SLK");
     if (!saved.Succeeded()) return Diagnostics(saved);
 
-    auto output = MapArchiveSession::Open(request.outputMap);
+    // 没换的文件在写出时已经逐个比过原始块，这里只再读一遍换掉的，不必把整张图又解开一次。
+    const auto output = Mpq::MpqArchive::OpenReadOnly(request.outputMap);
     if (!output.Succeeded()) return Diagnostics(output);
     for (const auto& replacement : replacements) {
-        auto written = output.value->ReadMember(replacement.name);
+        const auto written = output.value->ReadFile(replacement.name);
         if (!written.Succeeded()) return Diagnostics(written);
         if (*written.value != replacement.data)
             return Failure("MAP_TEST_SLK_READBACK", "SLK 测试副本回读与写入内容不一致：" + replacement.name);
     }
-    auto unchanged = source.value->VerifySourceUnchanged();
-    if (!unchanged.Succeeded()) return unchanged;
 
     const auto& summary = *optimized.value;
     Status status = Info(Status::Ok(), "MAP_TEST_SLK_SUMMARY",

@@ -8,6 +8,7 @@
 #include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/MapData/GameDataFolder.h"
+#include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/Services/MapTestWorkspace.h"
 #include "War3MapCore/VerifiedFile.h"
 #include <Windows.h>
@@ -26,6 +27,11 @@ Status ReplaceTestCopyMembers(MapTestArtifact& artifact, const MapArchiveSession
     artifact.testMapSha256 = saved.value->sha256;
     return Status::Ok();
 }
+// 只看文件清单：一个 Lua 文件都没有的图，不必为了找它们把整张图解开。
+bool HasLuaFiles(const std::filesystem::path& map) {
+    const auto archive = Mpq::MpqArchive::OpenReadOnly(map);
+    return !archive.Succeeded() || std::ranges::any_of(archive.value->ListFiles(), [](const auto& name) { return IsAuthorLuaMember(name); });
+}
 }
 
 Result<MapTestArtifact> PrepareLuaAwareMapTest(const MapTestRequest& request,
@@ -34,7 +40,7 @@ Result<MapTestArtifact> PrepareLuaAwareMapTest(const MapTestRequest& request,
     if (!prepared.Succeeded()) return prepared;
     // 手写 Lua：YDWE 的 Lua 引擎运行时不认 |xxxx| 四字码（2026-11-12 真实 YDWE 实测）。
     // 测试副本里按语法检查的同一规则换成整数，行号不变；地图原文不变。自带环境加载整数写法结果相同。
-    if (!request.useOwnedLuaRuntime) {
+    if (!request.useOwnedLuaRuntime && HasLuaFiles(prepared.value->testMap)) {
         auto source = MapArchiveSession::Open(prepared.value->testMap);
         if (!source.Succeeded()) return {std::nullopt, std::move(source.diagnostics)};
         auto luaFiles = CaptureMapLuaFiles(*source.value);

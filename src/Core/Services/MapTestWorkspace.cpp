@@ -253,11 +253,14 @@ Result<ArchiveSaveResult> SaveMapTestCopyOutside(const MapArchiveSession& source
         + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(++sequence));
     if (ec || !std::filesystem::create_directory(staging, ec) || ec)
         return fail("_WORKSPACE", "无法在测试目录外创建独占候选目录。");
-    auto saved = source.SaveCandidate(staging / "candidate.w3x", members);
-    if (!saved.Succeeded()) { std::filesystem::remove(staging, ec); return saved; }
-    auto lease = FreezeMapTestWorkspace(staging);
-    if (!lease.Succeeded()) return {std::nullopt, std::move(lease.diagnostics)};
-    struct Cleanup { std::shared_ptr<MapTestWorkspaceLease> lease; ~Cleanup() { (void)lease->Cleanup(true); } } cleanup{*lease.value};
+    // 目录是刚建的、只有这一份候选，删掉就好；删不掉的留给下次启动清理。
+    const auto candidate = staging / "candidate.w3x";
+    struct Cleanup {
+        const std::filesystem::path &file, &folder;
+        ~Cleanup() { std::error_code ignored; std::filesystem::remove(file, ignored); std::filesystem::remove(folder, ignored); }
+    } cleanup{candidate, staging};
+    auto saved = source.SaveCandidate(candidate, members);
+    if (!saved.Succeeded()) return saved;
     if (!CopyFileW(saved.value->path.c_str(), target.c_str(), TRUE))
         return fail("_COPY_FAILED", "冻结测试副本复制进测试目录失败（Windows 错误 " + std::to_string(GetLastError()) + "）。");
     auto copied = ReadVerifiedFile(target, saved.value->sha256, maxMapBytes);
