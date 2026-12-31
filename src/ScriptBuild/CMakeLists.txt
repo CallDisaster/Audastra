@@ -131,6 +131,9 @@ add_custom_command(
     VERBATIM)
 target_link_libraries(War3MapScriptBuild PUBLIC War3MapEditor::Core War3MapEditor::ObjectData War3MapEditor::Jass War3MapEditor::Lua War3MapTrigger War3MapEditor::Plugins)
 target_link_libraries(War3MapScriptBuild PRIVATE audastra-json audastra-lua53-sandbox War3MapEditor::LuaSandbox)
+if(WIN32)
+    target_link_libraries(War3MapScriptBuild PRIVATE wevtapi) # GameCrashReport.cpp：读应用程序日志
+endif()
 target_include_directories(War3MapScriptBuild PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(War3MapScriptBuild PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 if(MSVC)

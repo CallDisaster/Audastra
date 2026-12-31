@@ -6,6 +6,9 @@
 #include <iostream>
 #include <stdexcept>
 
+#include <windows.h>
+#include <intrin.h>
+
 namespace {
 using namespace War3Map;
 void Require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
@@ -170,10 +173,79 @@ void FindsTheNewestOneOfThisRun() {
     Require(other && other->file.filename() == "2026-01-02 03.04.00 Crash.txt" && other->map.empty(), "the report of another map is somebody else's");
     std::error_code ignored; std::filesystem::remove_all(root, ignored);
 }
+
+// Windows 自己记下的那一条：新旧两种写法都认，别的进程的不认，名字和路径不带出来。
+void ReadsWhatWindowsWroteDown() {
+    const auto event = [](const std::string& module, const std::string& place, const std::string& process = "2c10", const std::string& created = "01dd96f8b83c9fd6", bool named = false) {
+        std::string text = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Application Error'/><Computer>SOMEPC</Computer></System><EventData>";
+        int index = 0;
+        for (const auto& value : {std::string("War3.exe"), std::string("1.27.0.52240"), std::string("56b3f5a3"), module, std::string("1.27.0.52240"), std::string("56bd0a8c"),
+                 std::string("c0000005"), place, process, created, std::string("C:\\Some Folder\\War3.exe"), "C:\\Some Folder\\" + module, std::string()})
+            text += (named ? "<Data Name='Field" + std::to_string(index++) + "'>" : std::string("<Data>")) + value + "</Data>";
+        return text + "</EventData></Event>";
+    };
+    constexpr std::uint64_t created = 0x01DD96F8B83C9FD6;
+    const auto game = Script::ParseWindowsCrashEvent(event("Game.dll", "0017bff0"), 0x2C10, created);
+    Require(game && game->file.empty() && game->Summary() == "0xC0000005 (ACCESS_VIOLATION)，Game.dll 0001:0017AFF0", "the same place as in the game's own report");
+    Require(game->Advice(IO::FileVersion{1, 27, 0, 52240}).find("OBJECT_BASE_MISSING_CRASH") != std::string::npos, "known places are recognised");
+    Require(game->Lines().find("\nModule version: 1.27.0.52240\n") != std::string::npos, "which version of the module it was");
+    Require(game->Lines().starts_with("Windows 事件记录") && game->Lines().find("Some Folder") == std::string::npos && game->Lines().find("SOMEPC") == std::string::npos, "names and paths stay out of the log");
+    const auto plugin = Script::ParseWindowsCrashEvent(event("Some_Mod.asi", "0x0000000000001234", "0x2c10", "0x1dd96f8b83c9fd6", true), 0x2C10, created);
+    Require(plugin && plugin->Summary() == "0xC0000005 (ACCESS_VIOLATION)，Some_Mod.asi +0x1234" && plugin->Advice(std::nullopt).find("Some_Mod.asi，先把它移出") != std::string::npos,
+        "the way newer systems write it");
+    Require(!Script::ParseWindowsCrashEvent(event("Game.dll", "0017bff0"), 0x2C11, created) && !Script::ParseWindowsCrashEvent(event("Game.dll", "0017bff0"), 0x2C10, created + 1),
+        "another process, or an earlier one with the same number");
+    for (const auto* damaged : {"", "<EventData>", "<EventData><Data>War3.exe</Data></EventData>", "<EventData><Data"})
+        Require(!Script::ParseWindowsCrashEvent(damaged, 0x2C10, created), "damaged text");
+    Require(!Script::ParseWindowsCrashEvent(event("Game.dll", "nowhere"), 0x2C10, created) && !Script::ParseWindowsCrashEvent(event("", "0017bff0"), 0x2C10, created), "without a place there is nothing to say");
 }
 
-int main() {
-    try { KeepsTheUsefulLinesOnly(); OtherErrorsAndDamagedText(); SaysWhichGameTheRuntimeNeeds(); NamesTheDriverBehindSystemLibraries(); NamesTheButtonOutsideTheGrid(); NamesTheMissingOriginal(); NamesThePluginOfThePlayer(); FindsTheNewestOneOfThisRun();
+// 随后的另一条里写着为什么快速退出；编号不一样的是别的程序。
+void ReadsWhyItFailedFast() {
+    const std::string report = "5870ce87-19e2-4e9e-801e-e04fcf215b46";
+    const auto event = [&](const std::string& code, const std::string& why, const std::string& id) {
+        std::string text = "<Event><System><Provider Name='Windows Error Reporting'/></System><EventData>";
+        for (const auto& value : {std::string(), std::string("0"), std::string("BEX"), std::string("???"), std::string("0"), std::string("War3.exe"), std::string("1.27.0.52240"),
+                 std::string("56b3f5a3"), std::string("ucrtbase.dll"), std::string("10.0.19041.3636"), std::string("81cf5d89"), std::string("0009d132"), code, why, std::string(),
+                 std::string("C:\\Some Folder\\WER.mdmp"), std::string("C:\\Some Folder"), std::string(), std::string("0"), id, std::string("100")})
+            text += "<Data>" + value + "</Data>";
+        return text + "</EventData></Event>";
+    };
+    Require(Script::ParseWindowsFastFail(event("c0000409", "00000005", report), report) == "Fast fail code: 5 (INVALID_ARG)", "the reason");
+    Require(Script::ParseWindowsFastFail(event("c0000409", "0000000000000029", report), report) == "Fast fail code: 41", "a reason without a name");
+    Require(!Script::ParseWindowsFastFail(event("c0000409", "00000005", "8c1ef1d4-e9d4-4678-b42b-674a8f75deb0"), report), "another program");
+    Require(!Script::ParseWindowsFastFail(event("c0000005", "00000005", report), report) && !Script::ParseWindowsFastFail(event("c0000409", "", report), report), "not a fast fail, or no reason");
+    Require(!Script::ParseWindowsFastFail(event("c0000409", "00000005", ""), "") && !Script::ParseWindowsFastFail("<EventData><Data>0</Data>", report), "without a number nothing fits");
+}
+
+// 真的让一个程序自己快速退出，看找不找得到 Windows 写的那两条。这台电脑关掉了错误报告时没有。
+void FindsARealOne() {
+    std::wstring self(32768, L'\0');
+    self.resize(GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size())));
+    auto command = L"\"" + self + L"\" --fail-fast";
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION child{};
+    Require(CreateProcessW(self.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &child) != FALSE, "start the program that fails");
+    DWORD code = 0;
+    FILETIME created{}, ended{}, kernel{}, user{};
+    const bool over = WaitForSingleObject(child.hProcess, 60'000) == WAIT_OBJECT_0 && GetExitCodeProcess(child.hProcess, &code)
+        && GetProcessTimes(child.hProcess, &created, &ended, &kernel, &user);
+    CloseHandle(child.hThread); CloseHandle(child.hProcess);
+    Require(over && code == 0xC0000409, "it failed the way it should");
+    const auto started = (std::uint64_t{created.dwHighDateTime} << 32) | created.dwLowDateTime;
+    const auto found = Script::FindWindowsCrashEvent(child.dwProcessId, started, std::chrono::seconds(10));
+    if (!found) { std::cout << "SKIP: Windows wrote nothing down about the failed program\n"; return; }
+    Require(found->Summary().starts_with("0xC0000409 (FAIL_FAST)，") && found->Summary().find(" +0x") != std::string::npos, "what failed and where");
+    std::cout << found->Lines() << '\n';
+    if (found->Lines().find("Fast fail code") == std::string::npos) std::cout << "SKIP: Windows did not write down why it failed\n";
+    else Require(found->Lines().find("\nFast fail code: 7 (FATAL_APP_EXIT)\n") != std::string::npos, "why it failed");
+    Require(!Script::FindWindowsCrashEvent(child.dwProcessId, started + 10'000'000, std::chrono::milliseconds(0)), "not the one of another process");
+}
+}
+
+int main(int argc, char**) {
+    if (argc > 1) __fastfail(FAST_FAIL_FATAL_APP_EXIT);
+    try { KeepsTheUsefulLinesOnly(); OtherErrorsAndDamagedText(); SaysWhichGameTheRuntimeNeeds(); NamesTheDriverBehindSystemLibraries(); NamesTheButtonOutsideTheGrid(); NamesTheMissingOriginal(); NamesThePluginOfThePlayer(); FindsTheNewestOneOfThisRun(); ReadsWhatWindowsWroteDown(); ReadsWhyItFailedFast(); FindsARealOne();
         std::cout << "Game crash report tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

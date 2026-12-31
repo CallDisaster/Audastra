@@ -25,6 +25,7 @@
 #include "War3MapCore/Script/MapTestToolchain.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/IO/FileVersion.h"
 #include "War3MapCore/Plugins/CoreEvents.h"
 #include "War3MapCore/PluginEntries.h"
 #include "ErrorReportEnvironment.h"
@@ -472,8 +473,12 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
         statusLiveLink_->hide();
     }
     slot.run = QString::fromStdString(folder.run); slot.captures = 0; slot.gameShotRetryAt = 0;
+    std::string modules; // 游戏出错时，先要知道是哪个版本的魔兽、换没换过 d3d9.dll
+    for (const auto* module : {"Game.dll", "d3d9.dll"})
+        if (const auto version = War3Map::IO::ReadFileVersion(artifact.value->gameRoot / module))
+            modules += std::string("，") + module + " " + War3Map::IO::VersionText(*version);
     War3Map::RunLog::Info("测试", "已启动：启动器进程 " + std::to_string(launched.value->launcherProcessId)
-        + "，测试地图 " + War3Map::IO::PathUtf8(artifact.value->testMap));
+        + "，测试地图 " + War3Map::IO::PathUtf8(artifact.value->testMap) + modules);
     if (scenarioPlan) slot.scenario = MapTestSlot::Scenario{std::move(*scenarioPlan), scenarioResult};
     if (launched.value->luaMailbox) {
         luaRuntimeMailbox_ = launched.value->luaMailbox;
@@ -537,7 +542,8 @@ void MainWindow::WatchMapTest(MapTestSlot& slot, const War3Map::QtApp::MapTestFo
         // 清理绑定创建时的目录/文件身份，新增或变化的内容保留，不按路径递归删除。
         // 大地图的身份/SHA 核验不能在 GUI 线程执行；关闭窗口时工作线程仍只持有自己的租约。
         const auto result = std::make_shared<War3Map::Status>();
-        auto* worker = QThread::create([folder, lease, result] {
+        const auto lasted = running.elapsed() / 1000;
+        auto* worker = QThread::create([folder, lease, result, lasted] {
             try {
                 // 运行日志：各进程退出码与启动器回执（装了哪些模块、失败在哪一步）。
                 if (lease) {
@@ -545,8 +551,8 @@ void MainWindow::WatchMapTest(MapTestSlot& slot, const War3Map::QtApp::MapTestFo
                     for (const auto& process : lease->ProcessExits())
                         exits += "\n进程 " + std::to_string(process.processId) + (process.game ? " 游戏 " : process.launcher ? " 启动器 " : " ") + process.program
                             + (process.known ? "，退出码 " + std::to_string(process.exitCode) : std::string("，退出码未知"));
-                    War3Map::RunLog::Info("测试", "游戏已结束" + (exits.empty() ? std::string("（没有进程退出记录）") : exits));
-                    if (const auto crash = lease->CrashReport()) War3Map::RunLog::Warning("测试", "游戏自己的出错报告：" + crash->Lines());
+                    War3Map::RunLog::Info("测试", "游戏已结束，开了约 " + std::to_string(lasted) + " 秒" + (exits.empty() ? std::string("（没有进程退出记录）") : exits));
+                    if (const auto crash = lease->CrashReport()) War3Map::RunLog::Warning("测试", "游戏的出错报告：" + crash->Lines());
                     if (const auto state = lease->InspectRetainedState(); state.Succeeded())
                         for (const auto& file : state.value->launcherReceipts)
                             if (const auto receipt = War3Map::IO::ReadFileBytes(file, 256 * 1024); receipt.Succeeded())

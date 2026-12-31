@@ -5,13 +5,18 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <cstdio>
 #include <functional>
+#include <memory>
 #include <sstream>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 #ifdef _WIN32
 #include <windows.h>
+#include <winevt.h>
 #endif
 
 namespace War3Map::Script {
@@ -68,9 +73,59 @@ constexpr KnownPlaces kShowsCommandButton{{
 constexpr KnownPlaces kReadsOriginalObject{{
     {{1, 22, 0, 6328}, "0001:004B7AF0"}, {{1, 24, 1, 6374}, "0001:004C8210"}, {{1, 24, 4, 6387}, "0001:004C8290"},
     {{1, 25, 1, 6397}, "0001:004C7560"}, {{1, 26, 0, 6401}, "0001:004C7790"}, {{1, 27, 0, 52240}, "0001:0017AFF0"}}};
+// 事件里的数字都是十六进制，新的 Windows 在前面加 0x。
+std::optional<std::uint64_t> Hex(std::string_view text) {
+    if (text.starts_with("0x") || text.starts_with("0X")) text.remove_prefix(2);
+    std::uint64_t value = 0;
+    const auto end = text.data() + text.size();
+    const auto read = std::from_chars(text.data(), end, value, 16);
+    return !text.empty() && read.ec == std::errc{} && read.ptr == end ? std::optional(value) : std::nullopt;
+}
 bool IsAt(const KnownPlaces& places, const IO::FileVersion& game, std::string_view place) {
     return std::ranges::any_of(places, [&](const auto& known) { return known.first == game && place.ends_with(known.second); });
 }
+// Windows 事件里按顺序写着的各项。
+std::vector<std::string> EventFields(std::string_view xml) {
+    std::vector<std::string> fields;
+    for (auto at = xml.find("<Data", std::min(xml.find("<EventData"), xml.size())); at != std::string_view::npos && fields.size() < 32;
+        at = xml.find("<Data", at + 1)) {
+        const auto open = xml.find('>', at);
+        if (open == std::string_view::npos) break;
+        const auto end = xml[open - 1] == '/' ? open + 1 : xml.find('<', open);
+        fields.push_back(Visible(xml.substr(open + 1, end == std::string_view::npos ? 0 : end - open - 1)));
+    }
+    return fields;
+}
+constexpr std::string_view kFailFast = "FAIL_FAST";
+#ifdef _WIN32
+// 应用程序日志里 age 毫秒以内符合 which 的记录，从新到旧逐条交给 take，它要的那条到了就停；
+// 还没写时每隔一会儿再看，最多等 patience 这么久。
+void ReadApplicationEvents(const std::wstring& which, std::uint64_t age, std::chrono::milliseconds patience,
+    const std::function<bool(std::string_view)>& take) {
+    struct Close { void operator()(void* handle) const { EvtClose(handle); } };
+    using Handle = std::unique_ptr<void, Close>;
+    const auto until = std::chrono::steady_clock::now() + patience;
+    const auto query = L"*[System[" + which + L" and TimeCreated[timediff(@SystemTime) <= " + std::to_wstring(age) + L"]]]";
+    for (;;) {
+        const Handle results(EvtQuery(nullptr, L"Application", query.c_str(), EvtQueryChannelPath | EvtQueryReverseDirection));
+        if (!results) return;
+        for (int looked = 0; looked < 64; ++looked) {
+            EVT_HANDLE next = nullptr;
+            DWORD count = 0, bytes = 0, properties = 0;
+            if (!EvtNext(results.get(), 1, &next, 2000, 0, &count) || count == 0) break;
+            const Handle event(next);
+            EvtRender(nullptr, event.get(), EvtRenderEventXml, 0, nullptr, &bytes, &properties);
+            std::wstring wide(bytes / sizeof(wchar_t), L'\0');
+            if (wide.empty() || !EvtRender(nullptr, event.get(), EvtRenderEventXml, static_cast<DWORD>(wide.size() * sizeof(wchar_t)), wide.data(), &bytes, &properties)) continue;
+            std::string xml(wide.size(), '?'); // 用得着的几项都是英文和数字
+            std::ranges::transform(wide, xml.begin(), [](wchar_t c) { return c < 0x80 ? static_cast<char>(c) : '?'; });
+            if (take(xml)) return;
+        }
+        if (std::chrono::steady_clock::now() >= until) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+}
+#endif
 } // namespace
 
 std::optional<GameCrashReport> ParseGameCrashReport(std::string_view text) {
@@ -133,6 +188,68 @@ std::optional<GameCrashReport> FindGameCrashReport(const std::filesystem::path& 
     return std::nullopt;
 }
 
+std::optional<GameCrashReport> ParseWindowsCrashEvent(std::string_view xml, std::uint32_t process, std::uint64_t created) {
+    // 前十项依次是：程序名、版本、时间戳，模块名、版本、时间戳，错误代码、模块里的位置，进程号、进程启动的时刻。
+    const auto fields = EventFields(xml);
+    if (fields.size() < 10 || Hex(fields[8]) != process || Hex(fields[9]) != created) return std::nullopt;
+    const auto code = Hex(fields[6]), place = Hex(fields[7]);
+    if (!code || !place || fields[3].empty()) return std::nullopt;
+    static constexpr std::array<std::pair<std::uint64_t, std::string_view>, 5> names{{{0xC0000005, "ACCESS_VIOLATION"}, {0xC00000FD, "STACK_OVERFLOW"},
+        {0xC0000374, "HEAP_CORRUPTION"}, {0xC0000409, kFailFast}, {0xC000001D, "ILLEGAL_INSTRUCTION"}}};
+    const auto name = std::ranges::find(names, *code, &std::pair<std::uint64_t, std::string_view>::first);
+    const auto number = [](const char* format, std::uint64_t value) {
+        std::array<char, 32> text{};
+        std::snprintf(text.data(), text.size(), format, static_cast<unsigned long long>(value));
+        return std::string(text.data());
+    };
+    GameCrashReport report;
+    report.reasons.push_back("Exception: " + number("0x%08llX", *code) + (name == names.end() ? "" : " (" + std::string(name->second) + ")"));
+    if (!fields[4].empty()) report.reasons.push_back("Module version: " + fields[4]); // 插件和渲染器各版本的位置不一样
+    // 游戏的代码从模块开头往后 0x1000 开始，写成和游戏自己的报告一样的地址，已经知道的几处才认得出来。
+    const bool game = Text::LowerAscii(fields[3]) == "game.dll" && *place >= 0x1000;
+    report.stack.push_back(fields[3] + (game ? number(" 0001:%08llX", *place - 0x1000) : number(" +0x%llX", *place)));
+    return report;
+}
+
+std::optional<std::string> ParseWindowsFastFail(std::string_view xml, std::string_view report) {
+    // 第 6 到 15 项和上一条差不多：程序、模块、位置、错误代码，再加子代码；后面有一项是编号。
+    const auto fields = EventFields(xml);
+    if (report.empty() || fields.size() < 16 || std::ranges::find(fields.begin() + 15, fields.end(), report) == fields.end()) return std::nullopt;
+    const auto code = Hex(fields[13]);
+    if (Hex(fields[12]) != 0xC0000409 || !code) return std::nullopt;
+    static constexpr std::array<std::pair<std::uint64_t, std::string_view>, 5> names{{{2, "STACK_COOKIE_CHECK_FAILURE"}, {3, "CORRUPT_LIST_ENTRY"},
+        {5, "INVALID_ARG"}, {7, "FATAL_APP_EXIT"}, {8, "RANGE_CHECK_FAILURE"}}};
+    const auto name = std::ranges::find(names, *code, &std::pair<std::uint64_t, std::string_view>::first);
+    return "Fast fail code: " + std::to_string(*code) + (name == names.end() ? "" : " (" + std::string(name->second) + ")");
+}
+
+std::optional<GameCrashReport> FindWindowsCrashEvent(std::uint32_t process, std::uint64_t created, std::chrono::milliseconds patience) {
+    std::optional<GameCrashReport> found;
+#ifdef _WIN32
+    FILETIME now{};
+    GetSystemTimeAsFileTime(&now);
+    // 从这个进程启动时算起，两头各放宽一分钟。
+    const auto age = (((std::uint64_t{now.dwHighDateTime} << 32) | now.dwLowDateTime) - created) / 10'000 + 120'000;
+    std::string report; // 第 13 项是这次出错的编号，下面那条里也写着
+    ReadApplicationEvents(L"Provider[@Name='Application Error'] and EventID=1000", age, patience, [&](std::string_view xml) {
+        found = ParseWindowsCrashEvent(xml, process, created);
+        if (!found) return false;
+        if (const auto fields = EventFields(xml); fields.size() > 12) report = fields[12];
+        return true;
+    });
+    if (found && !report.empty() && found->reasons.front().find(kFailFast) != std::string::npos)
+        ReadApplicationEvents(L"Provider[@Name='Windows Error Reporting'] and EventID=1001", age, patience, [&](std::string_view xml) {
+            auto why = ParseWindowsFastFail(xml, report);
+            if (!why) return false;
+            found->reasons.push_back(std::move(*why));
+            return true;
+        });
+#else
+    (void)process; (void)created; (void)patience;
+#endif
+    return found;
+}
+
 std::string GameCrashReport::Summary() const {
     std::string text = reasons.empty() ? std::string() : reasons.front();
     if (constexpr std::string_view prefix = "Exception:"; text.starts_with(prefix)) {
@@ -168,7 +285,7 @@ std::string GameCrashReport::Advice(const std::optional<IO::FileVersion>& game) 
 }
 
 std::string GameCrashReport::Lines() const {
-    std::string text = IO::PathUtf8(file.filename());
+    std::string text = file.empty() ? std::string("Windows 事件记录（应用程序日志）") : IO::PathUtf8(file.filename());
     for (const auto* list : {&reasons, &stack}) for (const auto& line : *list) text += '\n' + line;
     return text;
 }

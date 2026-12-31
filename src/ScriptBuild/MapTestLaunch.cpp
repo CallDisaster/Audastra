@@ -103,11 +103,25 @@ struct MapTestLaunchLease::Impl {
             : "已经有一个魔兽开着，但是没有窗口，多半是上次没有退干净。请在任务管理器里结束它（War3.exe）再测试。";
     }
     // 本次启动以后写下的才算；文件时间和 FILETIME 用同一个起点和刻度。
+    // 只在游戏都退出以后问。游戏自己没留下报告、退出码又是出错的那种时，看 Windows 有没有记下来；要等一会儿，一局只找一次。
     std::optional<GameCrashReport> Crash() const {
+        const std::lock_guard lock(crashMutex);
+        if (crash) return *crash;
         const auto started = static_cast<std::int64_t>((static_cast<std::uint64_t>(launcherCreated.dwHighDateTime) << 32) | launcherCreated.dwLowDateTime);
         const auto folder = gameImage.parent_path();
-        return FindGameCrashReport(folder, std::filesystem::file_time_type(std::filesystem::file_time_type::duration(started)), gameMapCopy.lexically_relative(folder));
+        auto found = FindGameCrashReport(folder, std::filesystem::file_time_type(std::filesystem::file_time_type::duration(started)), gameMapCopy.lexically_relative(folder));
+        const auto look = [&](DWORD id, DWORD code, const FILETIME& created) {
+            // 0xCFFFFFFF 是没有响应时被关掉的，不是出错。
+            if (!found && code >> 28 == 0xC && code != 0xCFFFFFFFu)
+                found = FindWindowsCrashEvent(id, (std::uint64_t{created.dwHighDateTime} << 32) | created.dwLowDateTime, std::chrono::seconds(2));
+        };
+        if (launcherGameIdentity) look(launcherId.load(), exitCode, launcherCreated);
+        for (const auto& child : children) if (child.gameIdentity && child.exitKnown) look(child.id, child.exitCode, child.created);
+        crash = found;
+        return found;
     }
+    mutable std::mutex crashMutex;
+    mutable std::optional<std::optional<GameCrashReport>> crash;
     static bool ImageMatches(HANDLE handle, const std::filesystem::path& expected) noexcept {
         std::array<wchar_t, 32768> text{}; DWORD length = static_cast<DWORD>(text.size());
         return !expected.empty() && QueryFullProcessImageNameW(handle, 0, text.data(), &length)
@@ -679,7 +693,8 @@ Status MapTestLaunchLease::Cleanup() {
         if (ended) detail = "游戏被中途结束了（代码=" + std::to_string(static_cast<std::int32_t>(impl_->exitCode))
             + "）。在任务管理器里结束游戏就会这样；不是你结束的话，多半是别的程序结束了它。游戏自己没有留下出错报告。";
         if (crash) detail = "游戏出错退出了：" + crash->Summary() + "（代码=" + std::to_string(impl_->exitCode) + "）。"
-            + crash->Advice(IO::ReadFileVersion(impl_->gameImage.parent_path() / L"Game.dll")) + "游戏自己的出错报告：" + IO::GenericPathUtf8(crash->file);
+            + crash->Advice(IO::ReadFileVersion(impl_->gameImage.parent_path() / L"Game.dll"))
+            + (crash->file.empty() ? std::string("游戏自己没有留下出错报告，这个位置是 Windows 的事件记录里写的。") : "游戏自己的出错报告：" + IO::GenericPathUtf8(crash->file));
         if (!messages.empty()) detail += "游戏弹出过提示，看不见的测试里没有显示，已经替它按掉：\n" + messages + "\n";
         bool failed = failure && !ended;
         for (std::size_t index = 0; failure && index < news.size(); ++index) {
