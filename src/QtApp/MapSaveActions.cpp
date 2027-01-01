@@ -439,7 +439,11 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
     War3Map::QtCommon::DiagnosticTimingScope commitTiming("save-commit");
     War3Map::QtProject::StagePreparedProjectObjectCatalog(*project_, std::move(preparedCatalog));
     const auto saved = project_->CommitMapSave(*job);
-    if (saved && !saved->inPlace) RefreshAgentMapContext(true);
+    if (saved && !saved->inPlace) { // 另存为：接着编辑的是新文件，顶栏上的名字和路径跟着换
+        const auto& now = project_->sourceArchivePath_;
+        SetProjectTitle(QString::fromStdWString(now.filename().wstring()), QString::fromStdWString(now.wstring()));
+        RefreshAgentMapContext(true);
+    }
     UpdateEditDirtyFlags();
     if (!saved) {
         if (job->minimapRiskAvailable && job->written.empty()) {

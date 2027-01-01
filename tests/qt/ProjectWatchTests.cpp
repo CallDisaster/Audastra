@@ -143,6 +143,7 @@ private slots:
     void SavingAfterDrawingIgnoresTheCampaignPage();
     void OutsideSaveIsReloadedByItself();
     void OutsideSaveKeepsUnsavedEdits();
+    void SaveAsRenamesTheTopBar();
     void SavingDoesNotStopTheAssistant();
     void OutsideSaveDoesNotStopTheAssistant();
     void MapWhoseFileWentAwayIsWrittenAgain();
@@ -387,6 +388,19 @@ War3Map::Agent::AgentHub* ProjectWatchTests::StartAssistant(MainWindow& window, 
     hub->SetSettings(settings);
     hub->StartPrompt(QStringLiteral("接着干"), settings.providers.front().id, settings.providers.front().models.front().id);
     return hub->IsForegroundBusy() ? hub : nullptr;
+}
+
+// 另存为以后接着编辑的是新文件：窗口标题和顶栏上的名字都换成它，鼠标停在上面看到的也是新路径。
+void ProjectWatchTests::SaveAsRenamesTheTopBar() {
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    const auto map = NativePath(fixture.filePath("open.w3x")), copy = NativePath(fixture.filePath("copy.w3x"));
+    QVERIFY(WriteMap(map, 420));
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    QVERIFY(window.OpenMapArchivePath(map));
+    const auto* name = window.findChild<QLabel*>(QStringLiteral("projectIdentity")); QVERIFY(name);
+    QVERIFY(name->toolTip().endsWith("open.w3x") && window.windowTitle().startsWith("open.w3x"));
+    QVERIFY(window.RunMapSave(copy, false, false));
+    QVERIFY2(name->toolTip().endsWith("copy.w3x") && window.windowTitle().startsWith("copy.w3x"), qPrintable(name->toolTip()));
 }
 
 // 助手干着活的时候存图、另存：还是这份地图，这一轮不停，会话也不换。真换了一张才停，并写明为什么。
