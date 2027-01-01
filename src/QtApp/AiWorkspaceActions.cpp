@@ -102,6 +102,8 @@ public:
     bool framePinned = false;
     // 只有正常启动读写用户设置（显示位置、独立窗口位置大小和钉没钉住）；测试与探针不碰。
     bool persist = false;
+    // 叫出助手之前光标在主窗口的哪里。
+    QPointer<QWidget> focusBefore;
     QPointer<Agent::AgentDetachedFrame> frame;
     // 上次保存的独立窗口位置大小（正常启动时从用户设置读入）。
     QByteArray frameGeometry;
@@ -743,13 +745,23 @@ void MainWindow::ToggleAgentWorkspace() {
         if (frame->isMinimized()) frame->showNormal();
         frame->raise();
         frame->activateWindow();
+        aiWorkspace_->window->FocusPrompt();
         SyncAssistantAction();
         return;
     }
     if (AgentWorkspaceVisible()) { HideAgentWorkspace(); return; }
     SetupAgentWorkspace();
-    PresentAgentWorkspace(aiWorkspace_ ? aiWorkspace_->preferred
+    CallAgentWorkspace(aiWorkspace_ ? aiWorkspace_->preferred
         : static_cast<int>(War3Map::Agent::AgentWindow::PresentationMode::Page));
+}
+
+void MainWindow::CallAgentWorkspace(int mode) {
+    const bool wasVisible = AgentWorkspaceVisible();
+    const QPointer<QWidget> before = focusWidget();
+    PresentAgentWorkspace(mode);
+    if (!aiWorkspace_ || !aiWorkspace_->window || aiWorkspace_->shown == War3Map::QtApp::AiWorkspace::Shown::Hidden) return;
+    if (!wasVisible) aiWorkspace_->focusBefore = before;
+    aiWorkspace_->window->FocusPrompt(); // 宿主下一拍才显示的，显示出来时光标就在里面
 }
 
 void MainWindow::ChooseAgentPresentation(int mode) {
@@ -762,7 +774,7 @@ void MainWindow::ChooseAgentPresentation(int mode) {
                 ? QStringLiteral("sidebar") : mode == static_cast<int>(Mode::Detached) ? QStringLiteral("window") : QStringLiteral("page"));
         }
     }
-    PresentAgentWorkspace(mode);
+    CallAgentWorkspace(mode);
 }
 
 void MainWindow::ShowAssistantMenu(QPoint globalPos) {
@@ -1021,6 +1033,8 @@ void MainWindow::HideAgentWorkspace() {
     if (!aiWorkspace_) return;
     if (aiWorkspace_->presenting) return;
     aiWorkspace_->presenting = true;
+    const QPointer<QWidget> before = std::exchange(aiWorkspace_->focusBefore, nullptr);
+    const bool cursorInside = aiWorkspace_->window && aiWorkspace_->window->isAncestorOf(focusWidget());
     ReleaseAgentHosts(*aiWorkspace_, *this, [this] {
         if (workspacePages_) ShowBaseWorkspace();
         else {
@@ -1028,6 +1042,7 @@ void MainWindow::HideAgentWorkspace() {
             Dock()->show();
         }
     });
+    if (cursorInside && before && before->isVisible()) before->setFocus(); // 中途点过别处的，光标已经在作者要的地方
     if (const auto current = CurrentModule()) UndoStackChanged(*current);
     aiWorkspace_->presenting = false;
     SyncAssistantAction();

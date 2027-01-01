@@ -3148,6 +3148,7 @@ QString AgentWindow::PresentationIcon(PresentationMode mode) {
         : mode == PresentationMode::Sidebar ? QStringLiteral("lucide/panel-right") : QStringLiteral("lucide/app-window");
 }
 AgentWindow::PresentationMode AgentWindow::Mode() const noexcept { return d_->mode; }
+void AgentWindow::FocusPrompt() { d_->prompt->setFocus(); }
 void AgentWindow::SetBusy(bool busy) {
     if (d_->busy == busy) return;
     d_->busy = busy;

@@ -9298,13 +9298,28 @@ void NativeWorkbenchTests::WorkspaceActionsToggleAndStatusBarsFollowPresentation
     window.changesDock_->close();
     QCoreApplication::processEvents();
     QVERIFY(!changes->isChecked());
+    // 叫出来以后光标就在输入框里。离屏跑的时候没有激活的窗口，看助手所在窗口自己记着的焦点。
+    const auto cursorInPrompt = [&window] {
+        auto* agent = window.findChild<War3Map::Agent::AgentWindow*>();
+        const auto* prompt = agent ? agent->findChild<QPlainTextEdit*>(QStringLiteral("agentPrompt")) : nullptr;
+        return prompt && agent->window()->focusWidget() == prompt;
+    };
+    window.Dock()->setFocus();
     for (int click = 0; click < 4; ++click) {
         assistant->trigger();
         QCoreApplication::processEvents();
         const bool shown = click % 2 == 0;
         QCOMPARE(window.AgentWorkspaceVisible(), shown);
         QCOMPARE(assistant->isChecked(), shown);
+        QCOMPARE(cursorInPrompt(), shown);
+        if (!shown) QCOMPARE(window.focusWidget(), static_cast<QWidget*>(window.Dock())); // 收起以后回到原来的地方
     }
+    for (const auto mode : {Mode::Sidebar, Mode::Detached, Mode::Page}) {
+        window.ChooseAgentPresentation(static_cast<int>(mode));
+        QCoreApplication::processEvents();
+        QVERIFY2(cursorInPrompt(), qPrintable(War3Map::Agent::AgentWindow::PresentationName(mode)));
+    }
+    window.HideAgentWorkspace();
     const auto visibleStatusBars = [&]() {
         int count = 0;
         for (const auto* bar : window.findChildren<QStatusBar*>()) if (bar->isVisible()) ++count;

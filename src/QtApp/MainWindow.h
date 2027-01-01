@@ -257,6 +257,8 @@ private:
     void SyncAssistantAction();
     // 三种呈现复用同一会话；mode 对应 AgentWindow::PresentationMode。
     void PresentAgentWorkspace(int mode);
+    // 作者自己把助手叫出来：光标放进输入框，接着就能打字；收起以后回到原来的地方。
+    void CallAgentWorkspace(int mode);
     // 作者选了显示位置：记下来，顶栏“助手”下次按它打开。
     void ChooseAgentPresentation(int mode);
     // 顶栏“助手”的右键菜单：和别的模块一样选放在哪里。

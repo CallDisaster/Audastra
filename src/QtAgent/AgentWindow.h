@@ -44,6 +44,8 @@ public:
     void ClearConversation();
     void SetPresentationMode(PresentationMode mode);
     [[nodiscard]] PresentationMode Mode() const noexcept;
+    // 光标放进输入框：作者自己把助手叫出来以后，接着就能打字。
+    void FocusPrompt();
     // 独立窗口标题栏上的图钉现在的样子；点它只发 PinRequested，由宿主改窗口、记住，再调这里。
     void SetPinned(bool pinned);
     // 显示位置的次序、叫法和图标：窗口里的菜单和顶栏“助手”的右键菜单共用。
