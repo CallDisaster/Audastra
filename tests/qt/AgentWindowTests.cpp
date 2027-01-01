@@ -130,6 +130,7 @@ private slots:
     void runActivityLineShowsStatusElapsedAndTokens();
     void toolLifecycleDetailsAndNavigation();
     void followChangesJumpsToLastLocatableItem();
+    void changedObjectsCanBeReached();
     void streamedTextIsBatchedAndDoesNotStealScrolling();
     void stoppingIsExplicitAndRunEndIsNotInventedSuccess();
     void presentationSizesShrinkAndKeepComposer();
@@ -944,6 +945,34 @@ void AgentWindowTests::followChangesJumpsToLastLocatableItem() {
     QCOMPARE(navigated.count(), 0);
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("changes")}, {QStringLiteral("files"), 1},
         {QStringLiteral("items"), QJsonArray{item("import", "")}}});
+    QCOMPARE(followed.count(), 1);
+}
+
+// 改了物编：改动行上的“转到”和“跟随改动”都说清是哪一类的哪个物体；已经删掉的没有地方可去，不给按钮。
+void AgentWindowTests::changedObjectsCanBeReached() {
+    AgentWindow window;
+    auto settings = TestSettings();
+    settings.followChanges = true;
+    window.SetSettings(settings);
+    QSignalSpy followed(&window, &AgentWindow::FollowRequested);
+    QSignalSpy navigated(&window, &AgentWindow::NavigateRequested);
+    const auto changed = [&](const QString& id) {
+        window.AppendEvent({{QStringLiteral("type"), QStringLiteral("changes")}, {QStringLiteral("objects"), 1},
+            {QStringLiteral("items"), QJsonArray{QJsonObject{{QStringLiteral("kind"), QStringLiteral("object")},
+                {QStringLiteral("object_id"), id}, {QStringLiteral("object_kind"), QStringLiteral("unit")},
+                {QStringLiteral("title"), QStringLiteral("试做的步兵")}}}}});
+        return window.findChildren<QPushButton*>(QStringLiteral("agentInlineNavigate")).back();
+    };
+    auto* jump = changed(QStringLiteral("h001"));
+    QCOMPARE(followed.count(), 1);
+    QCOMPARE(followed.front().at(0).toString(), QStringLiteral("object"));
+    QCOMPARE(followed.front().at(1).toString(), QStringLiteral("unit:h001"));
+    QVERIFY(!jump->isHidden());
+    jump->click();
+    QCOMPARE(navigated.count(), 1);
+    QCOMPARE(navigated.front().at(0).toString(), QStringLiteral("object"));
+    QCOMPARE(navigated.front().at(1).toString(), QStringLiteral("unit:h001"));
+    QVERIFY(changed(QString())->isHidden());
     QCOMPARE(followed.count(), 1);
 }
 

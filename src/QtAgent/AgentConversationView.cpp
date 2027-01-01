@@ -579,7 +579,7 @@ public:
         UpdateBadge();
         duration_->setText(duration);
         kind_ = event.value(QStringLiteral("kind")).toString();
-        objectId_ = event.value(QStringLiteral("object_id")).toString();
+        objectId_ = ChangeTargetId(event);
         jump_->setVisible(!kind_.isEmpty() && !objectId_.isEmpty());
         // 收起时只记下需要刷新，展开时再按变化的分组更新。
         detailsStale_ = true;
@@ -1204,6 +1204,13 @@ QString ToolStateKindName(ToolStateKind kind) {
     case ToolStateKind::Done: break;
     }
     return QStringLiteral("done");
+}
+
+QString ChangeTargetId(const QJsonObject& item) {
+    const QString id = item.value(QStringLiteral("object_id")).toString();
+    if (id.isEmpty() || item.value(QStringLiteral("kind")).toString() != QLatin1String("object")) return id;
+    const QString type = item.value(QStringLiteral("object_kind")).toString();
+    return type.isEmpty() ? QString() : type + QLatin1Char(':') + id;
 }
 
 QString ShortToolLabel(const QJsonObject& event) {

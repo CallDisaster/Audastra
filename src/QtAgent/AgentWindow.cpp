@@ -2903,7 +2903,7 @@ void AgentWindow::Private::UpdateChanges(const QJsonObject& event) {
     for (qsizetype i = items.size() - 1; i >= 0; --i) {
         const QJsonObject item = items.at(i).toObject();
         const QString kind = item.value(QStringLiteral("kind")).toString();
-        const QString objectId = item.value(QStringLiteral("object_id")).toString();
+        const QString objectId = ChangeTargetId(item);
         if (kind.isEmpty() || objectId.isEmpty()) continue;
         emit q->FollowRequested(kind, objectId);
         return;

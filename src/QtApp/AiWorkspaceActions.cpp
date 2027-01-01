@@ -194,8 +194,9 @@ bool AgentSidebarFits(const QWidget& host, const QWidget& editor) {
     return host.width() >= 1280 && host.contentsRect().width() >= editorMinimum + AgentSidebarTargetWidth + separator;
 }
 
-// 助手改动列表里的对象：变量去变量表，其余（触发器、类别、注释）去触发器编辑器。
+// 助手改动列表里的对象：物体去物体编辑器，变量去变量表，其余（触发器、类别、注释）去触发器编辑器。
 War3Map::Shell::NavigationTarget AgentChangeTarget(const QString& kind, const QString& id) {
+    if (kind == QStringLiteral("object")) return {"objects", kind, id, {}};
     const auto module = kind == QStringLiteral("variable") ? QStringLiteral("variables") : QStringLiteral("triggers");
     return {module.toStdString(), kind, id, {{"stableIdentity", true}}};
 }

@@ -21,6 +21,8 @@ inline constexpr int kToolStateKindCount = 6;
 [[nodiscard]] QString ShortToolLabel(const QJsonObject& event);
 // 运行计时只到秒：不足 1 秒按 1 秒，“12 秒”“1 分 5 秒”“2 小时 3 分”。活动胶囊、过程段与工具行共用。
 [[nodiscard]] QString FormatElapsedSeconds(qint64 milliseconds);
+// 改动列表里的一项能转到哪里；转不过去的为空。四字码在两类物体里可以相同，物体写成“类别:四字码”。
+[[nodiscard]] QString ChangeTargetId(const QJsonObject& item);
 // 执行命令类工具（终端、脚本命令）在过程段汇总里记作“命令”，其余记作“工具”。
 [[nodiscard]] bool IsCommandTool(const QString& toolName);
 // 上下文压缩来源：运行中自动压缩、作者手动压缩，或恢复的历史记录（来源未保存）。
