@@ -359,7 +359,7 @@ Result<UpdateBackupCleanupReceipt> Detail::CleanupUpdateBackupsWithHooks(const s
         if (!normalized.Succeeded()) return {std::nullopt, std::move(normalized.diagnostics)};
         auto mutex = Detail::AcquireInstallMutex(*normalized.value);
         if (!mutex.Succeeded()) return {std::nullopt, std::move(mutex.diagnostics)};
-        const auto parent = Detail::LockSafeDirectory(normalized.value->parent_path());
+        const auto parent = Detail::LockSurroundingDirectory(normalized.value->parent_path());
         if (!parent.Succeeded()) return {std::nullopt, parent.diagnostics};
         // 一个文件都没动过的只算留着没删；删到一半停下的写明是哪个文件夹，也不再接着删别的。返回能不能接着清理。
         const auto settle = [&receipt](std::filesystem::path root, const Detail::TreeDeletionReceipt& deleted) {

@@ -1,5 +1,6 @@
 #include "UpdatePath.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/IO/PathText.h"
 
 #include <algorithm>
 #include <array>
@@ -37,7 +38,9 @@ Result<bool> EnumerateOriginStream(const std::filesystem::path& path) {
     } while (FindNextStreamW(stream, &data));
     const DWORD error = GetLastError();
     FindClose(stream);
-    if (extra) return Failure<bool>(path, "UPDATE_ADS_REJECTED", "更新路径包含未知数据流(ADS)，拒绝继续。");
+    if (extra) return Failure<bool>(path, "UPDATE_ADS_REJECTED", "“" + IO::PathUtf8(path)
+        + "”上有别的软件加的标记（未知数据流），更新没法把它原样带过去，所以什么都没有动。"
+          "把它挪出安装文件夹再更新；挪不了就下载完整包，解压到新的文件夹。");
     if (invalid) return Failure<bool>(path, "UPDATE_ORIGIN_METADATA_INVALID", "下载来源元数据重复、为空或超过有界容量。");
     if (error != ERROR_HANDLE_EOF) return Failure<bool>(path, "UPDATE_STREAM_INSPECTION_FAILED", "更新路径的数据流未能完整枚举。");
     return R::Success(zone);
@@ -279,7 +282,7 @@ Result<std::filesystem::path> NormalizeLocalPath(const std::filesystem::path& in
     }
 }
 
-Result<DirectoryReadLease> LockSafeDirectory(const std::filesystem::path& input) {
+Result<DirectoryReadLease> LockSurroundingDirectory(const std::filesystem::path& input) {
     auto normalized = NormalizeLocalPath(input, true);
     if (!normalized.Succeeded()) return {std::nullopt, std::move(normalized.diagnostics)};
     DirectoryReadLease lease;
@@ -299,12 +302,18 @@ Result<DirectoryReadLease> LockSafeDirectory(const std::filesystem::path& input)
             "UPDATE_REPARSE_OR_PATH_REJECTED", "更新目录是reparse/设备、实际路径不符或无法确认普通磁盘身份。");
         lease.anchors.push_back(std::move(handle));
     }
+    return Result<DirectoryReadLease>::Success(std::move(lease));
+}
+
+Result<DirectoryReadLease> LockSafeDirectory(const std::filesystem::path& input) {
+    auto locked = LockSurroundingDirectory(input);
+    if (!locked.Succeeded()) return locked;
     // 祖先仍逐级锁定并验证普通磁盘/reparse/实际路径身份，但不会被复制的
     // 祖先数据流不属于更新内容。只检查本次目标；inventory会逐目录调用本函数。
-    auto streams = LockUpdateOriginStreams(lease.path, lease.anchors.back().Get());
+    auto streams = LockUpdateOriginStreams(locked.value->path, locked.value->anchors.back().Get());
     if (!streams.Succeeded()) return {std::nullopt, streams.diagnostics};
-    lease.origin = std::move(*streams.value);
-    return Result<DirectoryReadLease>::Success(std::move(lease));
+    locked.value->origin = std::move(*streams.value);
+    return locked;
 }
 
 Result<SharedDirectoryReadLease> LockSharedSafeDirectory(const std::filesystem::path& input) {

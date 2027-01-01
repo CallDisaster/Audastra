@@ -854,6 +854,55 @@ void RenameAndRecoveryTests() {
     }
 }
 
+// 直接装在盘符下面时，上一层就是盘符根目录，别的软件常在那上面写自己的标记。它不参与更新，不能挡住安装、退回和清理。
+void MarkedParentTests() {
+    const auto mark = [](const Fixture& fixture) {
+        auto path = std::filesystem::path(fixture.temp.path.native() + L":fixture-other-program");
+        Write(path, "0123456789abcdef");
+        return path;
+    };
+    const auto untouched = [](const std::filesystem::path& path) {
+        Check(Read(path) == Data("0123456789abcdef"), "the other program's mark above the install folder stays as it was");
+        Check(DeleteFileW(path.c_str()) != FALSE, "only the fixture's own mark removed");
+    };
+    {
+        Fixture fixture;
+        const auto path = mark(fixture);
+        const auto first = InstallUpdate(fixture.request, fixture.signer.key);
+        Diagnostics(first, "marked parent, first update");
+        const bool updated = first.Succeeded() && first.value->outcome == UpdateInstallOutcome::Committed;
+        Check(updated, "a mark on the folder above does not refuse the update");
+        if (updated) {
+            WaitNatural(first.value->childProcess);
+            Check(fixture.FileIs(L"program.txt", "new program 0.2.0"), "the new version is in place below a marked folder");
+            fixture.Preserved("an update below a marked folder keeps the author's own files");
+            fixture.Next("0.2.0", "0.3.0");
+            const auto second = InstallUpdate(fixture.request, fixture.signer.key);
+            Check(second.Succeeded() && second.value->outcome == UpdateInstallOutcome::Committed, "the next update below a marked folder commits");
+            if (second.Succeeded()) WaitNatural(second.value->childProcess);
+            const auto cleanup = CleanupUpdateBackups(fixture.request.installDirectory, fixture.signer.key);
+            Diagnostics(cleanup, "marked parent, cleanup");
+            Check(cleanup.Succeeded() && cleanup.value->removedBackups == 1 && !std::filesystem::exists(first.value->backupDirectory),
+                "old backups below a marked folder are cleaned up at the next start");
+        }
+        untouched(path);
+    }
+    {
+        Fixture fixture;
+        const auto path = mark(fixture);
+        Detail::InstallerTestHooks hooks;
+        hooks.checkpoint = [](std::string_view phase) {
+            return phase == "after-activation" ? Status::Failure("UpdateTest", "UPDATE_TEST_STOPPED", "原创夹具在换好以后停下。") : Status::Ok();
+        };
+        const auto result = Detail::InstallUpdateWithHooks(fixture.request, fixture.signer.key, hooks);
+        const bool back = result.Succeeded() && result.value->outcome == UpdateInstallOutcome::RolledBack;
+        if (!back) ReceiptDiagnostics(result, "marked parent, rollback");
+        Check(back && fixture.FileIs(L"program.txt", "old program"), "a stopped update below a marked folder goes back to the old version");
+        fixture.Preserved("going back below a marked folder keeps the author's own files");
+        untouched(path);
+    }
+}
+
 // 作者的 Map 文件夹整个跟着安装目录走：更新、中途断电、回滚都不复制它，也不动里面的内容。
 void MapFolderTests() {
     const auto prepare = [](Fixture& fixture) {
@@ -1663,7 +1712,7 @@ int wmain(int argc, wchar_t** argv) {
         suite("baseline", BaselineTests); suite("guards", GuardTests); suite("commit-cleanup", CommitAndCleanupTests);
         suite("cleanup-root-replacement", CleanupRootReplacementTests); suite("cleanup-busy-last", CleanupBusyLastFileTests);
         suite("cleanup-mutation", CleanupMutationTests);
-        suite("rename-recovery", RenameAndRecoveryTests); suite("map-folder", MapFolderTests);
+        suite("rename-recovery", RenameAndRecoveryTests); suite("marked-parent", MarkedParentTests); suite("map-folder", MapFolderTests);
         suite("rollback-terminal", RollbackTerminalBoundaryTests); suite("between-rollback-renames", BetweenRollbackRenamesTests);
         suite("old-restart-guards", OldRestartGuardsTests); suite("inventory-change", InventoryChangeTests);
         suite("held-folder", HeldFolderTests);

@@ -109,7 +109,7 @@ Result<UpdateInstallReceipt> InstallUpdateWithHooks(const UpdateInstallRequest& 
             const auto waited = WaitForParent(*request.parentProcess, request.parentExitTimeoutMs);
             if (!waited.Succeeded()) return {std::nullopt, waited.diagnostics};
         }
-        const auto parent = LockSafeDirectory(install.parent_path());
+        const auto parent = LockSurroundingDirectory(install.parent_path());
         if (!parent.Succeeded()) return {std::nullopt, parent.diagnostics};
         const auto pending = RejectPendingTransactions(install);
         if (!pending.Succeeded()) return {std::nullopt, pending.diagnostics};

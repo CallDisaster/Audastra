@@ -85,6 +85,8 @@ struct FileReadLease {
 [[nodiscard]] Result<std::filesystem::path> NormalizeLocalPath(
     const std::filesystem::path& input, bool requireAbsolute);
 [[nodiscard]] Result<DirectoryReadLease> LockSafeDirectory(const std::filesystem::path& path);
+// 安装文件夹的上一层，常常就是盘符根目录：只锁住位置。它本身不复制、不改名、不删除，别的软件写在它上面的数据流不归更新管。
+[[nodiscard]] Result<DirectoryReadLease> LockSurroundingDirectory(const std::filesystem::path& path);
 [[nodiscard]] Result<SharedDirectoryReadLease> LockSharedSafeDirectory(const std::filesystem::path& path);
 [[nodiscard]] Result<FileReadLease> OpenSafeReadFile(const std::filesystem::path& path, std::uint64_t maxBytes);
 [[nodiscard]] Result<FileReadLease> OpenSafeReadFile(const std::filesystem::path& path, std::uint64_t maxBytes,

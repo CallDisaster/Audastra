@@ -4,6 +4,7 @@
 #include "War3MapCore/Update/UpdatePlan.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/IO/PathText.h"
 #include "Core/Serialization/StrictJson.h"
 #include "Core/Update/UpdatePath.h"
 
@@ -907,7 +908,10 @@ void PlanTests(const Signer& signer) {
     const auto wrongPublisher = other.Verify(Manifest("0.1.0", {File("bin/app.exe", "old")}).dump());
     Check(Code(BuildUpdateInstallPlan(*target.value, &*wrongPublisher.value, install, "0.1.0"), "UPDATE_BASELINE_IDENTITY_MISMATCH"), "baseline publisher mismatch refused");
     Write(install / L"docs/custom.txt:secret", "hidden stream");
-    Check(Code(BuildUpdateInstallPlan(*target.value, &*baseline.value, install, "0.1.0"), "UPDATE_ADS_REJECTED"), "actual user ADS refused without loss");
+    const auto marked = BuildUpdateInstallPlan(*target.value, &*baseline.value, install, "0.1.0");
+    Check(Code(marked, "UPDATE_ADS_REJECTED"), "actual user ADS refused without loss");
+    Check(!marked.diagnostics.empty() && marked.diagnostics.front().message.find(IO::PathUtf8(install / L"docs" / L"custom.txt")) != std::string::npos,
+        "the refusal names the file that carries the unknown stream");
     Check(Code(BuildUpdateInstallPlan(*target.value, &*baseline.value, L"\\\\server\\share\\install", "0.1.0"), "UPDATE_LOCAL_PATH_INVALID"), "UNC install refused before network");
     const auto empty = temp.Path() / L"empty-install";
     std::filesystem::create_directory(empty);

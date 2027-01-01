@@ -394,7 +394,7 @@ Status RenameOwnedRoot(const std::filesystem::path& from, const std::filesystem:
     if (!destination.Succeeded()) return {std::move(destination.diagnostics)};
     if (source.value->parent_path() != destination.value->parent_path())
         return Failure("UPDATE_RENAME_SCOPE_INVALID", "更新只允许同一已锁定父目录中的同卷目录改名。");
-    auto parent = LockSafeDirectory(source.value->parent_path());
+    auto parent = LockSurroundingDirectory(source.value->parent_path());
     if (!parent.Succeeded()) return {std::move(parent.diagnostics)};
     if (GetFileAttributesW(destination.value->c_str()) != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND)
         return Failure("UPDATE_RENAME_DESTINATION_EXISTS", "更新目录切换目标已存在或身份未知，拒绝覆盖。");
