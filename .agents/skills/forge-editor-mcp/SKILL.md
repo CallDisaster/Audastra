@@ -35,7 +35,7 @@ description: 通过 Audastra/War3MapEditor64 的 MCP 查询、编辑并保存 Wa
 | `objects_field_options` | 查询字段的真实枚举或存在的引用对象；适用对象受限时提供 `id`，有序列表选项仅表示单个条目 |
 | `objects_set_fields` | 将 `changes[{field,level?,variation?,value}]` 作为一批发布到共享事务/撤销栈；布尔用 true/false，列表用有序字符串数组，不能传逗号文字；原生重复字段等级从 1 开始，适用类别由元数据决定 |
 | `objects_create` | 复制 `base_id` 的已有标准或自定义对象；`new_id` 可省略并由命令层分配；`name` 写进原版编辑器用的名称字段，科技只写第 1 级，其余各级用 `objects_set_fields`；不自动保存 |
-| `objects_delete` | 返回确定/可能引用、位置及覆盖状态。当前共享删除审计尚不能证明脚本/动态引用完整性，因此安全拒绝删除；零静态命中和客户端传来的 Eligible 都不能放行。要删请作者在物体编辑器里选中它，看过引用后自己确认 |
+| `objects_delete` | 删除自定义对象，几个同类的一次写进 `ids`，作者只用点一次。确定还在用的不删，返回位置，先改掉那些引用。没有确定引用时，编辑器里的助手会让窗口弹出来，把可能在用的地方列给作者，作者点了“删除”才删，返回 `deleted`；`OBJECT_DELETE_DECLINED` 是作者没有同意，到此为止，不要再试。外部 MCP 客户端、插件和独立服务不弹窗，返回 `OBJECT_DELETE_NEEDS_AUTHOR` 和查到的：把位置告诉作者，要删就请作者在物体编辑器里选中它，看过引用后自己确认。零静态命中和客户端传来的 Eligible 都不能放行 |
 
 典型顺序：`objects_list(kind=unit,query=名称)` → `objects_get(kind=unit,id=…,fields=[…])` → `objects_field_options(kind=unit,id=…,field=…)` → `objects_set_fields` → 原入口的预览/保存 → 重新打开并读回。每次修改都从最新查询返回复制 `project_identity` 和 `revision`，把后者作为 `expected_revision`。这些值在 GUI 与独立工作区格式不同，只能在原宿主使用，不能互换。
 

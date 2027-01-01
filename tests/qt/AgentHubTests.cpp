@@ -250,6 +250,8 @@ private slots:
     void editorToolCallsFromTwoAgentsAreSerialized();
     void stopWhileQueuedBehindAnotherAgentReturnsPromptly();
     void mapSwitchCancelsQueuedCallsButAwaitsRunningCall();
+    void toolWaitingForTheAuthorLetsOthersWork();
+    void answeredToolGoesOnAndTheLineStaysInOrder();
     void queueRejectionAfterRunEndsLeavesNoLateNote();
     void droppedSteerIsRedeliveredAsNewRun();
     void droppedSteerOfStoppedRunIsReportedToSender();
@@ -753,7 +755,9 @@ void AgentHubTests::mapSwitchCancelsQueuedCallsButAwaitsRunningCall() {
     StartQueuedEdit(hub, server, directory.path(), calls, first, second);
     if (QTest::currentTestFailed()) return;
 
+    QSignalSpy abandoned(&hub, &AgentHub::ToolAbandoned);
     hub.SetActiveMap(QStringLiteral("另一张独立测试地图"), QStringLiteral("map-B"));
+    QCOMPARE(abandoned.count(), 0); // 正在做的那条没在问作者，不用收什么
     QCOMPARE(hub.QueuedToolCount(), qsizetype(0)); // 旧地图的排队调用立即答复
     QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 1, 10000); // 乙已停止
     // 甲的调用已交给编辑器：不丢下进行中的地图事务，甲一直等到它完成。
@@ -765,6 +769,62 @@ void AgentHubTests::mapSwitchCancelsQueuedCallsButAwaitsRunningCall() {
     // 换图后回收的甲在空闲后析构（辅助进程脱离后自行结束，不阻塞）。
     QTRY_COMPARE_WITH_TIMEOUT(hub.ControllerCount(), 1, 10000);
     QCOMPARE(calls.size(), std::size_t(1));
+}
+
+// 甲的工具在等作者答：乙排着的不用等它。甲那一轮停下来，宿主马上知道，答掉以后才结束。
+void AgentHubTests::toolWaitingForTheAuthorLetsOthersWork() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    std::vector<EditCall> calls;
+    AgentHub hub;
+    QString first, second;
+    StartQueuedEdit(hub, server, directory.path(), calls, first, second);
+    if (QTest::currentTestFailed()) return;
+    int abandoned = 0;
+    connect(&hub, &AgentHub::ToolAbandoned, &hub, [&] {
+        ++abandoned;
+        calls[0].done(QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("code"), QStringLiteral("OBJECT_DELETE_WITHDRAWN")}});
+    });
+    hub.ToolWaitsForAuthor();
+    QTRY_COMPARE_WITH_TIMEOUT(calls.size(), std::size_t(2), 15000);
+    QCOMPARE(calls[1].session, second);
+    calls[1].done(QJsonObject{{QStringLiteral("ok"), true}});
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsSessionRunning(second), 15000);
+    QVERIFY(hub.IsSessionRunning(first));
+    QCOMPARE(abandoned, 0);
+    hub.ToolWaitsForAuthor(); // 没有正在做的：不算数
+    hub.ControllerForSession(first)->Stop();
+    QCOMPARE(abandoned, 1);
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 10000);
+    QCOMPARE(abandoned, 1);
+    QCOMPARE(hub.QueuedToolCount(), qsizetype(0));
+}
+
+// 作者答了：甲拿到结果接着做完，后来的工具照常一条一条来。
+void AgentHubTests::answeredToolGoesOnAndTheLineStaysInOrder() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    std::vector<EditCall> calls;
+    AgentHub hub;
+    QString first, second;
+    StartQueuedEdit(hub, server, directory.path(), calls, first, second);
+    if (QTest::currentTestFailed()) return;
+    QSignalSpy abandoned(&hub, &AgentHub::ToolAbandoned);
+    hub.ToolWaitsForAuthor();
+    QTRY_COMPARE_WITH_TIMEOUT(calls.size(), std::size_t(2), 15000);
+    calls[0].done(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("revision"), QStringLiteral("deleted-a")}}); // 乙的还在做，甲先有了答复
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsSessionRunning(first), 15000);
+    QVERIFY(server.Received(QStringLiteral("deleted-a")));
+    QVERIFY(hub.IsSessionRunning(second));
+    hub.NewConversation();
+    hub.StartPrompt(QStringLiteral("任务丙：排在乙后面"), kFixtureProvider, kFixtureModel);
+    QTRY_COMPARE_WITH_TIMEOUT(hub.QueuedToolCount(), qsizetype(1), 15000); // 乙没做完，丙等着
+    QCOMPARE(calls.size(), std::size_t(2));
+    calls[1].done(QJsonObject{{QStringLiteral("ok"), true}});
+    QTRY_COMPARE_WITH_TIMEOUT(calls.size(), std::size_t(3), 15000);
+    calls[2].done(QJsonObject{{QStringLiteral("ok"), true}});
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 15000);
+    QCOMPARE(abandoned.count(), 0);
 }
 
 void AgentHubTests::queueRejectionAfterRunEndsLeavesNoLateNote() {

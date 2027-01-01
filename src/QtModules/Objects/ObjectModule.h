@@ -17,6 +17,9 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <optional>
+#include <utility>
 #include <vector>
 
 class QCheckBox;
@@ -42,6 +45,7 @@ class ObjectListModel;
 namespace War3Map::QtProject { class EditorProject; }
 namespace War3Map::QtApp { class ObjectTreeBrowser; }
 namespace War3Map::ObjectData { class LniObjectDocument; }
+namespace War3Map::Services { struct ObjectCommandPlan; struct ObjectDeletionAssessment; }
 
 namespace War3Map::Modules {
 
@@ -96,6 +100,13 @@ public:
     // 删除确认框可替换（测试与自动化）：question 为 true 时返回作者是否确认；false 时只告知被拒绝的原因。
     using ConfirmHandler = std::function<bool(const QString& title, const QString& body, bool question)>;
     void SetConfirmHandler(ConfirmHandler handler) { confirm_ = std::move(handler); }
+    // 助手想删自定义物体：把查到的列出来问作者，点了“删除”才删。answer 只叫一次，没有删时带着原因。窗口挂在 window 上，
+    // 不挡着编辑，作者可以先去看看再答；等的时候地图改过就重新查一遍。同一时间只问一个，换了地图时自己收起。
+    // 返回 true：问上了，answer 以后再叫；否则已经答过了。
+    bool AskToDelete(QWidget* window, std::vector<Services::ObjectDeletionAssessment> assessments,
+        const QStringList& unreadScripts, std::function<void(const Status&)> answer);
+    // 收起正在问的那个窗口；why 为空就是作者不同意。没有在问时什么也不做。
+    void WithdrawDeletion(const QString& why);
     [[nodiscard]] bool HasLoadedContent() const;
     [[nodiscard]] int CurrentObjectType() const noexcept { return currentObjectType_; }
     [[nodiscard]] bool EditingMapObjects() const;
@@ -124,6 +135,19 @@ private:
     void RegisterContextMenus();
     void ShowObjectListContextMenu(const QPoint& pos);
     void DeleteSelectedObject();
+    // 删除自定义物体（ObjectDeletion.cpp）：自己删和助手来问，查的、说的、删的都是同一套。
+    struct Deletion;
+    struct DeletionQuestion;
+    [[nodiscard]] std::optional<std::pair<std::uint64_t, std::uint64_t>> EditStamp() const;
+    [[nodiscard]] Deletion ReviewDeletion(ObjectData::ObjectType type, const QStringList& targets) const;
+    [[nodiscard]] Deletion ReviewDeletion(std::vector<Services::ObjectDeletionAssessment> assessments, const QStringList& unreadScripts) const;
+    [[nodiscard]] QString DeletionSubject(const Deletion& deletion) const;
+    [[nodiscard]] QString DeletionRequestText(const Deletion& deletion) const;
+    [[nodiscard]] Status DeletionBlocked(const Deletion& deletion) const;
+    [[nodiscard]] Result<Services::ObjectCommandPlan> PlanDeletion(const Deletion& deletion) const;
+    void AgreeToDeletion();
+    void AnswerDeletion(const Status& status);
+    void MapReplaced();
     // 字段展示（ObjectFieldsView.cpp）
     void ShowStandardObject(const QtApp::ObjectViewEntry& entry);
     void ShowPreviewIcon(const QString& texture, const std::string& category);
@@ -187,7 +211,8 @@ private:
     void ShowObjectTreeMenu(const QPoint& globalPos);
     [[nodiscard]] QtPlugins::SlotContext ObjectTreeContext() const;
     // 创建与复制（ObjectCreation.cpp）
-    bool EnsureObjectDocument(int typeIndex);
+    // 给了 reason 时只把原因写进去，不在状态栏和错误列表里说。
+    bool EnsureObjectDocument(int typeIndex, QString* reason = nullptr);
     void SelectMapObject(int typeIndex, const QString& rawcode);
     void RefreshObjectDocument(int typeIndex, const QString& preferredRawcode);
     void CommitObjectCreation(int typeIndex, ObjectData::LniObjectDocument next,
@@ -219,6 +244,7 @@ private:
     // 字段沿用旧主窗口命名，便于既有回归按原语义检查。
     QtProject::EditorProject* project_ = nullptr;
     ConfirmHandler confirm_;
+    std::shared_ptr<DeletionQuestion> deletionQuestion_; // 正等作者答的那一个
     Shell::ModuleHost* host_ = nullptr;
     Shell::SelectionReporter selectionReporter_;
     QtPlugins::SlotMenusHandle slotMenus_;

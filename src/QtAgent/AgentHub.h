@@ -58,6 +58,8 @@ public:
     [[nodiscard]] int RunningCount() const;
     [[nodiscard]] int ControllerCount() const;
     [[nodiscard]] qsizetype QueuedToolCount() const;
+    // 刚交给编辑器的那条工具在等作者答：位子让出来，别的会话的工具接着做。宿主问上作者时叫一次，答了照常给结果。
+    void ToolWaitsForAuthor();
     // 仅在把一次编辑器工具调用交给宿主派发器的同步段内非空：发起这次调用的会话。
     [[nodiscard]] QString DispatchingSessionId() const;
     [[nodiscard]] QString CurrentFeedbackConversationSnippet(qsizetype maxUtf8Bytes = 16384) const;
@@ -101,6 +103,8 @@ signals:
     void ReadyChanged(bool ready);
     // 一个会话的一轮结束了，前台后台都报。answer 是它最后说的话。
     void RunFinished(const QString& sessionId, bool success, const QString& answer);
+    // 在等作者答的那条工具没有人等了：发起它的那一轮被停下、换了地图或者已经结束。宿主把问题收起来，按没有同意答。
+    void ToolAbandoned();
     // 前台换成另一个控制器，随后重放该会话；busy 为新前台是否正在运行。
     void ForegroundChanged(bool busy);
 

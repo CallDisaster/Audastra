@@ -57,6 +57,7 @@
 #include "../support/OwnGameFolder.h"
 #include "../support/PlacedArchive.h"
 #include "War3MapCore/Plugins/UiContributions.h"
+#include "AgentHub.h"
 #include "AgentWindow.h"
 #include "AgentConversationView.h"
 #include "Commands/TriggerCommands.h"
@@ -704,6 +705,7 @@ private slots:
     void TroublemakerLeavesWarVKPrepareAlone();
     void PluginButtonsPickInTheWorld();
     void PluginFailureRollsBackEveryEditTool();
+    void AssistantDeletesOnlyAfterTheAuthorAgrees();
     void ApplicationIdentityUsesAudastraWithoutMigration();
     void WindowTitleTracksMapSaveUndoAndClose();
     void AboutSurfaceShowsVersionAndBuildOutsideWindowTitle();
@@ -1987,6 +1989,123 @@ return {
     QCOMPARE(document->variables.size(), std::size_t{2});
 }
 
+// 助手要删自定义物体，从工具到窗口整条线走一遍：窗口里点了“删除”才删，能撤销；改动行上的“转到”到得了物编页；
+// 助手那一轮停下来、换了地图，窗口自己收起，都不删。
+void NativeWorkbenchTests::AssistantDeletesOnlyAfterTheAuthorAgrees() {
+    QTemporaryDir fixture;
+    QVERIFY(fixture.isValid());
+    const auto uiRoot = fixture.filePath(QStringLiteral("original-ui"));
+    QVERIFY(WriteText(uiRoot + "/ui/config", "base\n"));
+    QVERIFY(WriteText(uiRoot + "/ui/base/define.txt", "[TriggerTypes]\ninteger=0,1,1,Integer,integer\n[TriggerParams]\n"));
+    QVERIFY(WriteText(uiRoot + "/ui/base/action.txt", "[DoNothing]\n"));
+    auto catalog = War3Map::Trigger::UiCatalog::Load(NativePath(uiRoot));
+    QVERIFY(catalog.Succeeded());
+    auto initial = War3Map::Trigger::WtgWctCodec{}.CreateEmpty(*catalog.value);
+    QVERIFY(initial.Succeeded());
+    const auto encoded = War3Map::Trigger::WtgWctCodec{}.Serialize(*initial.value, *catalog.value);
+    QVERIFY(encoded.Succeeded());
+    const auto source = NativePath(fixture.filePath(QStringLiteral("deletion.w3x")));
+    QVERIFY(War3Map::WriteVerifiedArchive(source, std::vector<War3Map::MapArchiveMember>{
+        {"war3map.wtg", encoded.value->wtg}, {"war3map.wct", encoded.value->wct}, {"war3map.w3u", MinimalUnitData(420)},
+        {"war3map.w3i", MapDataFixtures::FullMapSettingsV25().bytes}}).Succeeded());
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    QVERIFY(window.UseUiDataRoot(NativePath(uiRoot)));
+    QVERIFY(window.OpenMapArchivePath(source));
+    QVERIFY(InstallSyntheticEditorContext(window));
+    War3Map::QtApp::LiveEditorTools* tools = nullptr;
+    QString error;
+    QVERIFY2(window.StartAgentHttpProbe(QUuid::createUuid().toByteArray(QUuid::Id128) + QUuid::createUuid().toByteArray(QUuid::Id128), tools, error) != 0
+        && tools, qPrintable(error));
+    const auto explain = [](const QJsonObject& value) { return QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact)).left(900); };
+    const auto request = [&](QJsonObject arguments) {
+        arguments.insert("kind", "unit");
+        arguments.insert("binding_token", tools->Invoke(QStringLiteral("editor_state"), {}).value("binding_token"));
+        return arguments;
+    };
+    for (const char* id : {"h00A", "h00B"}) {
+        const auto made = tools->Invoke(QStringLiteral("objects_create"), request({{"base_id", "hfoo"}, {"new_id", id}, {"name", "试做的单位"}}));
+        QVERIFY2(made.value("ok").toBool(), qPrintable(explain(made)));
+    }
+    const auto& document = *window.project_->objectDocuments_[0];
+    const auto made = document.DocumentFingerprint();
+    QJsonObject result;
+    int finished = 0;
+    const auto remove = [&] {
+        tools->InvokeAsync(QStringLiteral("objects_delete"), request({{"ids", QJsonArray{"h00A", "h00B"}}}),
+            [&](QJsonObject value) { result = std::move(value); ++finished; });
+    };
+    const auto code = [&] { return result.value("diagnostics").toArray().first().toObject().value("code").toString(); };
+    const auto box = [&]() -> QMessageBox* { // 答过的那个要到下一拍才删掉，这里只认正显示着的
+        for (auto* shown : window.findChildren<QMessageBox*>(QStringLiteral("objectDeletionQuestion"))) if (shown->isVisible()) return shown;
+        return nullptr;
+    };
+    // 外部程序走的同步调用：不弹窗，只说查到的。
+    const auto outside = tools->Invoke(QStringLiteral("objects_delete"), request({{"id", "h00A"}}));
+    QCOMPARE(outside.value("diagnostics").toArray().first().toObject().value("code").toString(), QStringLiteral("OBJECT_DELETE_NEEDS_AUTHOR"));
+    QVERIFY(!box());
+
+    remove();
+    QVERIFY2(box() && finished == 0, qPrintable(explain(result)));
+    QVERIFY(box()->text().contains(QStringLiteral("h00A")) && box()->text().contains(QStringLiteral("h00B")));
+    box()->findChild<QPushButton*>(QStringLiteral("deletionDecline"))->click();
+    QCOMPARE(finished, 1);
+    QCOMPARE(code(), QStringLiteral("OBJECT_DELETE_DECLINED"));
+    QCOMPARE(document.DocumentFingerprint(), made);
+
+    remove();
+    box()->findChild<QPushButton*>(QStringLiteral("deletionAgree"))->click();
+    QCOMPARE(finished, 2);
+    QVERIFY2(result.value("ok").toBool() && !box(), qPrintable(explain(result)));
+    QVERIFY(!document.FindObject({ObjectType::Unit, "h00A"}) && !document.FindObject({ObjectType::Unit, "h00B"}));
+    const auto token = [&] { return tools->Invoke(QStringLiteral("editor_state"), {}).value("binding_token"); };
+    QCOMPARE(result.value("binding_token"), token()); // 中间只多了删除这一步
+    window.project_->objectUndoStacks_[0]->undo(); // 两个一起回来
+    QCOMPARE(document.DocumentFingerprint(), made);
+
+    // 开着窗口时作者自己又建了一个：照样删得了，助手拿到的是问的时候的令牌，再写之前得重新读。
+    const auto seen = token();
+    remove();
+    QVERIFY(tools->Invoke(QStringLiteral("objects_create"), request({{"base_id", "hfoo"}, {"new_id", "h00C"}, {"name", "作者建的"}})).value("ok").toBool());
+    QVERIFY(box());
+    box()->findChild<QPushButton*>(QStringLiteral("deletionAgree"))->click();
+    QCOMPARE(finished, 3);
+    QVERIFY2(result.value("ok").toBool() && !document.FindObject({ObjectType::Unit, "h00A"}), qPrintable(explain(result)));
+    QVERIFY(result.value("binding_token") == seen && seen != token());
+    window.project_->objectUndoStacks_[0]->undo();
+    window.project_->objectUndoStacks_[0]->undo();
+    QCOMPARE(document.DocumentFingerprint(), made);
+
+    remove();
+    QVERIFY(box());
+    emit window.findChild<War3Map::Agent::AgentHub*>()->ToolAbandoned(); // 这一轮被停下
+    QCOMPARE(finished, 4);
+    QCOMPARE(code(), QStringLiteral("OBJECT_DELETE_WITHDRAWN"));
+    QVERIFY(!box());
+
+    // 改动行上的“转到”：打开物编页，停在那个物体上。
+    window.ShowAgentWindow();
+    auto* agent = window.findChild<War3Map::Agent::AgentWindow*>();
+    QVERIFY(agent);
+    emit agent->NavigateRequested(QStringLiteral("object"), QStringLiteral("unit:h00B"));
+    QCOMPARE(window.objectsModule_->CurrentObjectRawcode(), QStringLiteral("h00B"));
+    QCOMPARE(window.project_->objectUndoStacks_[0]->index(), 2);
+
+    remove();
+    QVERIFY(box());
+    QTimer discard; // 换图前照常问存不存：放弃修改
+    connect(&discard, &QTimer::timeout, &window, [] {
+        auto* prompt = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (!prompt) return;
+        for (auto* button : prompt->buttons()) if (prompt->buttonRole(button) == QMessageBox::DestructiveRole) { button->click(); return; }
+    });
+    discard.start(5);
+    QVERIFY(window.OpenMapArchivePath(source));
+    discard.stop();
+    QCOMPARE(finished, 5);
+    QCOMPARE(code(), QStringLiteral("OBJECT_DELETE_WITHDRAWN"));
+    QVERIFY(!box());
+}
+
 // 插件操作里调一次改地图的工具再出错：12 个 map.edit 工具逐个验证这次修改整次撤回，
 // 地图各成员逐字节回到原样，修订快照、脏标记和撤销栈（包括重做）也回到调用前。
 void NativeWorkbenchTests::PluginFailureRollsBackEveryEditTool() {
@@ -2235,7 +2354,7 @@ return {
         const auto last = invoke("contract_last", {});
         const auto label = QString::fromLatin1(name);
         QVERIFY2(last.value("called").toBool(), qPrintable(QStringLiteral("%1: %2").arg(label, explain(last))));
-        // 删除对象：引用检查不能证明没有引用时拒绝，什么都不改；其余工具在操作里确实改成功了。
+        // 删除对象：插件调用时没有人来点头，什么都不改；其余工具在操作里确实改成功了。
         const bool expectApplied = QByteArray(name) != "objects_delete";
         QVERIFY2(last.value("applied").toBool() == expectApplied, qPrintable(QStringLiteral("%1: %2").arg(label, explain(last))));
         const auto after = snapshot();

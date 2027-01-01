@@ -18,6 +18,7 @@
 namespace War3Map::QtProject { class EditorProject; }
 
 namespace War3Map::QtApp {
+struct ObjectDeletionRequest;
 
 // 带 project_identity / expected_revision 的工具 schema 增加 binding_token，并把身份字段（及 expected）移出必填；
 // 移出的字段写入 tokenFields，由调用入口在未给令牌时检查。
@@ -40,6 +41,9 @@ public:
     void SetSaveHandler(std::function<bool(const std::filesystem::path&, bool, bool, bool)> handler);
     void SetValidationSaveHandler(std::function<bool(const std::filesystem::path&)> handler);
     void SetBeforeWrite(std::function<bool()> handler);
+    // 编辑器自己的助手要删自定义物体：引用查过，由 ask 去问作者，作者答了（或问不成）叫一次 answer，成功就是已经删掉。
+    // 只有 InvokeAsync 会问；Invoke（外部程序、插件）没有人等着答，照旧只返回查到的。
+    void SetDeletionQuestion(std::function<void(ObjectDeletionRequest request, std::function<void(const Status&)> answer)> ask);
     void SetLuaTestHandler(std::function<QJsonObject(bool submit)> handler);
     // map_test_start / map_test_stop / map_test_eval：参数已校验，返回工具结果。
     void SetMapTestHandler(std::function<QJsonObject(const QString&, const QJsonObject&)> handler);

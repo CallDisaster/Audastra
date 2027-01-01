@@ -26,6 +26,9 @@ struct Fixture {
     std::uint64_t revision = 0;
     int commits = 0;
     bool rejectCommit = false;
+    std::set<std::string> unclear; // 这些没有确定的引用，只是代码里查不清
+    std::vector<ObjectDeletionAssessment> asked; // 宿主要去问作者的
+    int asks = 0;
     ObjectToolHost host;
     Fixture() {
         host.identity = [&] { return QJsonObject{{"project_identity", "synthetic-map"}, {"revision", QString::number(revision)}}; };
@@ -37,8 +40,16 @@ struct Fixture {
                 return Status::Failure("Test", "STALE_PLAN", "not current");
             *document = plan.after; ++revision; ++commits; return Status::Ok();
         };
-        host.audit = [](const ObjectKey& key) {
-            ObjectDeletionAssessment audit; audit.subject = key; audit.disposition = ObjectDeletionDisposition::BlockedReferences;
+        host.needsAuthor = [&](std::vector<ObjectDeletionAssessment> found) { asked = std::move(found); ++asks; };
+        host.audit = [&](const ObjectKey& key) {
+            ObjectDeletionAssessment audit; audit.subject = key;
+            if (unclear.contains(key.rawcode)) {
+                audit.reasons.push_back({"possible-script-reference", "war3map.j", "代码里有同样的编号"});
+                for (std::size_t line = 1; line <= 200; ++line) audit.scriptHints.push_back({"war3map.j", line * 20, line});
+                audit.scriptHintCount = audit.scriptHints.size();
+                return audit;
+            }
+            audit.disposition = ObjectDeletionDisposition::BlockedReferences;
             IndexedObjectReference reference; reference.rawcode = key.rawcode; reference.targetTypes = {key.type}; reference.exactType = true;
             reference.memberName = "unit.ini"; reference.location = "[U002]/uabi"; reference.fieldId = "uabi";
             audit.objectReferences.definite.push_back(reference);
@@ -324,6 +335,42 @@ void PolicyAndDeletionCoverage() {
     const auto audit = removed.value("reference_audit").toObject();
     Require(audit.value("definite_references").toArray().size() == 1 && audit.value("coverage").toArray()[0].toObject().value("state") == "partial" && !audit.value("complete").toBool(), "deletion returns exact location and partial coverage");
     Require(f.objects.documents[0]->FindObject({ObjectType::Unit, "U001"}) != nullptr && f.commits == 1, "deletion does not change state");
+    Require(f.asks == 0, "an object in use is not offered to the author");
+}
+// 没有确定的引用：工具自己从不删，把查到的交给宿主去问作者。一次可以给几个，有一个不能删就整批不问。
+void DeletionIsLeftToTheAuthor() {
+    Fixture f;
+    for (const char* id : {"U001", "U002", "U003"}) {
+        auto request = f.Request(ObjectType::Unit, true); request.insert("base_id", "u001"); request.insert("new_id", id);
+        Require(f.Invoke("objects_create", request).value("ok").toBool(), "objects to delete");
+    }
+    f.unclear = {"U001", "U002"};
+    const auto remove = [&](const QJsonObject& which) {
+        auto request = f.Request(ObjectType::Unit, true);
+        for (auto it = which.begin(); it != which.end(); ++it) request.insert(it.key(), it.value());
+        return f.Invoke("objects_delete", request);
+    };
+    const auto one = remove({{"id", "U001"}});
+    Require(Code(one) == kObjectDeletionNeedsAuthor && f.asks == 1 && f.asked.size() == 1 && f.asked[0].subject.rawcode == "U001", "one object is offered");
+    const auto audit = one.value("reference_audit").toObject();
+    Require(audit.value("possible_references").toArray().size() == 128 && audit.value("possible_count") == "200" && audit.value("truncated").toBool(), "what was found is listed");
+    const auto both = remove({{"ids", QJsonArray{"U001", "U002", "U001"}}});
+    const auto audits = both.value("reference_audits").toArray();
+    Require(Code(both) == kObjectDeletionNeedsAuthor && f.asks == 2 && f.asked.size() == 2 && audits.size() == 2, "several are offered together, each one once");
+    Require(audits[1].toObject().value("id") == "U002" && audits[1].toObject().value("possible_references").toArray().size() == 64
+        && audits[1].toObject().value("truncated").toBool() && !both.contains("reference_audit"), "each with its own list");
+    const auto mixed = remove({{"ids", QJsonArray{"U001", "U003", "U009"}}});
+    Require(!mixed.value("ok").toBool() && f.asks == 2 && mixed.value("reference_audits").toArray().size() == 3, "one of them in use: nothing is offered");
+    const auto reasons = mixed.value("diagnostics").toArray();
+    Require(reasons.size() == 2 && reasons[0].toObject().value("code") == "OBJECT_DELETE_REFERENCED"
+        && reasons[1].toObject().value("code") == "OBJECT_NOT_IN_MAP", "only the ones in the way are named");
+    Require(Code(remove({})) == "OBJECT_ARGUMENT_REQUIRED" && Code(remove({{"id", "U001"}, {"ids", QJsonArray{"U002"}}})) == "OBJECT_ARGUMENT_REQUIRED", "one of the two ways");
+    Require(Code(remove({{"id", "U001"}, {"ids", QJsonArray{}}})) == kObjectDeletionNeedsAuthor && f.asks == 3, "an empty list counts as left out");
+    QJsonArray many; for (int i = 0; i < 33; ++i) many.append(QStringLiteral("U0%1").arg(i + 10));
+    Require(Code(remove({{"ids", many}})) == "OBJECT_DELETE_TOO_MANY" && f.asks == 3, "a bounded list");
+    f.host.needsAuthor = {};
+    Require(Code(remove({{"id", "U001"}})) == kObjectDeletionNeedsAuthor, "without anyone to ask the answer is the same");
+    Require(f.commits == 3 && f.objects.documents[0]->FindObject({ObjectType::Unit, "U001"}), "nothing was deleted");
 }
 // 填的值本身有要留意的：读的时候写着，改成它的时候再说一次。
 void ValuesThatNeedCareSaySo() {
@@ -375,7 +422,7 @@ void QueriedScalarAddressesRemainWritable() {
 }
 }
 int main() {
-    try { SevenKindsAndSharedSchemas(); NamesAsTheEditorShowsThem(); SetOptionsRevisionAndAtomicity(); CompactTextTools(); FieldsWithoutAValue(); NumbersBeyondTheRange(); ButtonsAreHiddenByBothFields(); TextKeepsItsColourCodes(); EmptyOptionalsCountAsMissing(); PolicyAndDeletionCoverage(); ValuesThatNeedCareSaySo(); QueriedScalarAddressesRemainWritable();
+    try { SevenKindsAndSharedSchemas(); NamesAsTheEditorShowsThem(); SetOptionsRevisionAndAtomicity(); CompactTextTools(); FieldsWithoutAValue(); NumbersBeyondTheRange(); ButtonsAreHiddenByBothFields(); TextKeepsItsColourCodes(); EmptyOptionalsCountAsMissing(); PolicyAndDeletionCoverage(); DeletionIsLeftToTheAuthor(); ValuesThatNeedCareSaySo(); QueriedScalarAddressesRemainWritable();
         std::cout << "McpObjectTools tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "McpObjectTools test failure: " << error.what() << '\n'; return 1; }
 }

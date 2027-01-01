@@ -165,6 +165,7 @@ void ObjectModule::DetachDocuments() {
 }
 
 void ObjectModule::ResetView() {
+    MapReplaced();
     referencesBuilt_ = false;
     if (newObjectPicker_) newObjectPicker_->hide();
     DetachDocuments();

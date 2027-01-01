@@ -3,6 +3,8 @@
 #include "TriggerLuaScripts.h"
 #include "CampaignModule.h"
 #include "LiveEditorTools.h"
+#include "LiveObjectTools.h"
+#include "ObjectModule.h"
 #include "PluginRuntime.h"
 #include "RoomController.h"
 #include "AgentController.h"
@@ -479,7 +481,7 @@ void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
         state->frameGeometry = stored.value(QString::fromLatin1(kAssistantWindowGeometryKey)).toByteArray();
         state->framePinned = stored.value(QString::fromLatin1(kAssistantWindowPinnedKey)).toBool();
     }
-    state->tools = std::make_unique<War3Map::QtApp::LiveEditorTools>(*project_);
+    state->tools = std::make_unique<War3Map::QtApp::LiveEditorTools>(*project_, state);
     state->tools->Server().SetCampaign(campaignModule_->Session());
     state->tools->Server().SetCampaignBackupOptionsProvider([] {
         return War3Map::QtProject::ReadMapInPlaceSaveOptions();
@@ -562,6 +564,15 @@ void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
     state->tools->SetBeforeWrite([this]() {
         if (project_->savingMap_) return false;
         return triggersModule_->CommitPendingEdits();
+    });
+    // 问在作者看得见助手的那个窗口上：助手单独开着就是它，收着或停在主窗口里就是主窗口。
+    state->tools->SetDeletionQuestion([this, state](War3Map::QtApp::ObjectDeletionRequest request, auto answer) {
+        if (objectsModule_->AskToDelete(state->window && state->window->isVisible() ? state->window->window() : this,
+                std::move(request.assessments), request.unreadScripts, std::move(answer)))
+            state->hub->ToolWaitsForAuthor();
+    });
+    connect(state->hub.get(), &War3Map::Agent::AgentHub::ToolAbandoned, objectsModule_, [this] {
+        objectsModule_->WithdrawDeletion(tr("这一轮停下来了，没有删除。"));
     });
     state->tools->SetSaveHandler([this](const std::filesystem::path& path, bool inPlace, bool keepOriginalMinimap, bool rebuildShadow) {
         return RunMapSave(path, inPlace, true, false, false, War3Map::Services::TerrainMinimapSaveChoice::Automatic, rebuildShadow,
@@ -1197,6 +1208,7 @@ QString MainWindow::FeedbackConversationSnippet() const {
 
 void MainWindow::StopAgentWorkspace() {
     if (!aiWorkspace_) return;
+    objectsModule_->WithdrawDeletion(tr("编辑器正在关闭，没有删除。"));
     HideAgentWorkspace();
     aiWorkspace_->presenting = true;
     const QPointer<QStackedWidget> stack = aiWorkspace_->stack;

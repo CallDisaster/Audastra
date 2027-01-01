@@ -1,5 +1,7 @@
 #include "LiveEditorTools.h"
 #include "LiveEditorWarVKTools.h"
+#include "LiveObjectTools.h"
+#include "ObjectPlanCommit.h"
 #include "EditorProject.h"
 #include "Icons/IconProvider.h"
 #include "War3MapCore/MapData/WarVKMapSettings.h"
@@ -361,6 +363,7 @@ private slots:
     void ChildChangesNavigateActualOwningTrigger();
     void ObjectToolsShareSchemasAndUndo();
     void MissingObjectsCreateUndoAndPolicy();
+    void DeletionWaitsForTheAuthor();
     void VariableToolsShareSchemasAndOriginalUndo();
     void VariableFailuresPreserveRevisionAndUndo();
     void EntityFieldsUseOriginalSessionAndAtomicUndo();
@@ -1568,6 +1571,90 @@ void LiveEditorToolsTests::MissingObjectsCreateUndoAndPolicy() {
     const auto deleted = f.tools->Invoke("objects_delete", request);
     QVERIFY(!deleted.value("ok").toBool()); QVERIFY(deleted.contains("reference_audit"));
     QCOMPARE(document->DocumentFingerprint(), before);
+}
+
+// 助手要删自定义物体：查过没有确定的引用就等作者答，等的时候别的照常，答了这次调用才完。外部程序和插件的同步调用不问。
+void LiveEditorToolsTests::DeletionWaitsForTheAuthor() {
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error)); QVERIFY2(f.InstallAuxiliary() && f.InstallObjects(true), qPrintable(f.error));
+    for (const char* id : {"U001", "U002"}) {
+        auto request = f.Context(); request.insert("kind", "unit"); request.insert("base_id", "u001"); request.insert("new_id", id); request.insert("name", QStringLiteral("试做的") + id);
+        const auto created = f.tools->Invoke("objects_create", request); QVERIFY2(created.value("ok").toBool(), qPrintable(Explain(created)));
+    }
+    const auto& document = *f.project.objectDocuments_[0];
+    const auto untouched = document.DocumentFingerprint();
+    const auto arguments = [&] {
+        auto request = f.Context(); request.insert("kind", "unit"); request.insert("ids", QJsonArray{"U001", "U002"}); return request;
+    };
+    const auto needsAuthor = QString::fromLatin1(Services::kObjectDeletionNeedsAuthor);
+    std::optional<QtApp::ObjectDeletionRequest> asked;
+    std::function<void(const Status&)> reply;
+    QJsonObject result;
+    int finished = 0;
+    const auto remove = [&](const QJsonArray& ids = {"U001", "U002"}) {
+        auto request = arguments(); request.insert("ids", ids); asked.reset();
+        f.tools->InvokeAsync("objects_delete", request, [&](QJsonObject value) { result = std::move(value); ++finished; });
+    };
+    const auto token = [&] { return f.tools->Invoke("editor_state", {}).value("binding_token").toString(); };
+    const auto agree = [&] { // 和物编里一样，整批是一步
+        Services::ObjectCommandPlan whole{asked->assessments.front().subject, document, document, {}, "删除"};
+        for (const auto& assessment : asked->assessments) {
+            Services::ObjectCommandContext context; context.type = ObjectData::ObjectType::Unit; context.document = &whole.after;
+            context.standard = f.project.standardCatalog_.get(); context.schema = f.project.objectFieldSchema_.get();
+            auto plan = Services::PlanConfirmedObjectDeletion(context, assessment.subject.rawcode, assessment, true);
+            if (!plan.Succeeded()) return false;
+            whole.after = std::move(plan.value->after);
+        }
+        return QtProject::CommitObjectCommandPlan(f.project, whole).Succeeded();
+    };
+    remove(); // 没有接上问作者的地方：只说查到的
+    QCOMPARE(finished, 1); QVERIFY2(ErrorCode(result) == needsAuthor, qPrintable(Explain(result)));
+    f.tools->SetDeletionQuestion([&](QtApp::ObjectDeletionRequest request, std::function<void(const Status&)> answer) {
+        asked = std::move(request); reply = std::move(answer);
+    });
+    QCOMPARE(ErrorCode(f.tools->Invoke("objects_delete", arguments())), needsAuthor); QVERIFY(!asked);
+
+    QSignalSpy activity(f.tools.get(), &LiveEditorTools::Activity);
+    remove();
+    QVERIFY(asked && asked->assessments.size() == 2 && finished == 1 && !f.tools->Writing());
+    QCOMPARE(activity.back().front().toJsonObject().value("type").toString(), QStringLiteral("tool_start")); // 还在做，没有结束的那一条
+    QCOMPARE(activity.back().front().toJsonObject().value("tool_name").toString(), QStringLiteral("objects_delete"));
+    QVERIFY(f.tools->Invoke("objects_list", QJsonObject{{"kind", "unit"}}).value("ok").toBool());
+    reply(Status::Failure("Object", "OBJECT_DELETE_DECLINED", "作者没有同意删除，都还在。"));
+    QCOMPARE(finished, 2); QCOMPARE(ErrorCode(result), QStringLiteral("OBJECT_DELETE_DECLINED"));
+    QCOMPARE(result.value("reference_audits").toArray().size(), 2); QCOMPARE(document.DocumentFingerprint(), untouched);
+
+    remove(); QVERIFY(asked); activity.clear();
+    QVERIFY(agree()); reply(Status::Ok());
+    QCOMPARE(activity.back().front().toJsonObject().value("type").toString(), QStringLiteral("changes"));
+    QCOMPARE(finished, 3); QVERIFY2(result.value("ok").toBool(), qPrintable(Explain(result)));
+    QCOMPARE(result.value("deleted").toArray(), (QJsonArray{"U001", "U002"}));
+    QCOMPARE(result.value("revision").toString(), QString::number(f.project.editRevision_.Revision()));
+    QCOMPARE(result.value("binding_token").toString(), token()); QVERIFY(!result.value("saved").toBool(true));
+    const auto item = result.value("changes").toObject().value("items").toArray().first().toObject();
+    QCOMPARE(item.value("title").toString(), QStringLiteral("试做的U001")); QVERIFY(item.value("object_id").toString().isEmpty());
+    QCOMPARE(item.value("before").toObject().value("parent_id").toString(), QStringLiteral("u001")); QVERIFY(item.value("after").isNull());
+    QCOMPARE(Mcp::ObjectToolDefinitions().size(), std::size_t{8});
+
+    remove(); // 已经没有了：不用问，直接说
+    QVERIFY(!asked); QCOMPARE(finished, 4); QCOMPARE(ErrorCode(result), QStringLiteral("OBJECT_NOT_IN_MAP"));
+    f.project.objectUndoStacks_[0]->undo(); QCOMPARE(document.DocumentFingerprint(), untouched);
+    remove({"U001", "U009"}); QVERIFY(!asked); QCOMPARE(finished, 5); // 有一个没有：整批不问
+
+    // 等的时候作者自己也改了：照样删，但助手没看过那些改动，拿到的令牌写不进去，得重新读。
+    const auto seen = f.tools->Invoke("editor_state", {});
+    remove(); QVERIFY(asked);
+    const auto add = [&](const char* id, const QString& with) { return f.tools->Invoke("objects_create",
+        {{"kind", "unit"}, {"base_id", "u001"}, {"new_id", id}, {"name", "作者建的"}, {"binding_token", with}}); };
+    QVERIFY(add("U003", token()).value("ok").toBool());
+    QVERIFY(agree()); reply(Status::Ok());
+    QCOMPARE(finished, 6); QVERIFY2(result.value("ok").toBool(), qPrintable(Explain(result)));
+    QCOMPARE(result.value("binding_token"), seen.value("binding_token")); QCOMPARE(result.value("revision"), seen.value("revision"));
+    QCOMPARE(ErrorCode(add("U004", result.value("binding_token").toString())), QStringLiteral("LIVE_EDITOR_REVISION_CONFLICT"));
+    QVERIFY(add("U004", token()).value("ok").toBool());
+
+    f.project.objectUndoStacks_[0]->undo(); f.project.objectUndoStacks_[0]->undo(); remove(); QVERIFY(asked);
+    f.tools.reset(); reply(Status::Ok()); // 编辑器关了才答：不再叫谁
+    QCOMPARE(finished, 6);
 }
 
 void LiveEditorToolsTests::VariableToolsShareSchemasAndOriginalUndo() {

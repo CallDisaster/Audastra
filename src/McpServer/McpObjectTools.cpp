@@ -176,16 +176,16 @@ std::vector<ObjectFieldRow> SelectFields(const ObjectCommandContext& context, co
     if (includeUnset || !filter.isEmpty()) take(UnsetObjectFields(context, id, fields));
     return selected;
 }
-QJsonObject AuditJson(const ObjectDeletionAssessment& assessment) {
+QJsonObject AuditJson(const ObjectDeletionAssessment& assessment, qsizetype limit = 128) { // 每一类最多列 limit 条
     QJsonArray reasons, definite, possible, coverage;
     for (const auto& row : assessment.reasons) {
-        if (reasons.size() >= 128) break;
+        if (reasons.size() >= limit) break;
         reasons.append(QJsonObject{{"code", QString::fromStdString(row.code)},
         {"source", QString::fromStdString(row.source)}, {"message", QString::fromStdString(row.message)}});
     }
-    const auto appendReferences = [](QJsonArray& output, const std::vector<IndexedObjectReference>& input, bool uncertain) {
+    const auto appendReferences = [&](QJsonArray& output, const std::vector<IndexedObjectReference>& input, bool uncertain) {
         for (const auto& row : input) {
-            if (output.size() >= 128) break;
+            if (output.size() >= limit) break;
             output.append(QJsonObject{{"source", QString::fromStdString(row.memberName)},
                 {"location", QString::fromStdString(row.location)}, {"field", QString::fromStdString(row.fieldId)},
                 {"possible", uncertain}});
@@ -194,19 +194,19 @@ QJsonObject AuditJson(const ObjectDeletionAssessment& assessment) {
     appendReferences(definite, assessment.objectReferences.definite, false);
     appendReferences(possible, assessment.objectReferences.possible, true);
     for (const auto& row : assessment.untypedGuiReferences) {
-        if (possible.size() >= 128) break;
+        if (possible.size() >= limit) break;
         possible.append(QJsonObject{
         {"owner", QString::fromStdString(row.owner)}, {"owner_id", QString::fromStdString(row.ownerId)},
         {"detail", QString::fromStdString(row.detail)}, {"possible", true}});
     }
     for (const auto& row : assessment.scriptHints) {
-        if (possible.size() >= 128) break;
+        if (possible.size() >= limit) break;
         possible.append(QJsonObject{{"source", QString::fromStdString(row.source)},
         {"line", static_cast<qint64>(row.line)}, {"byte_offset", QString::number(row.byteOffset)}, {"possible", true}});
     }
     // 全部审计诊断保留；引用细节和覆盖由同一服务取得，不能由协议声称已全覆盖。
     for (const auto& row : assessment.coverage) {
-        if (coverage.size() >= 128) break;
+        if (coverage.size() >= limit) break;
         QString state;
         switch (row.state) {
         case ReferenceInputState::Missing: state = "missing"; break;
@@ -221,15 +221,52 @@ QJsonObject AuditJson(const ObjectDeletionAssessment& assessment) {
     }
     // 运行时才算出编号的地方：要作者或助手自己看一眼。
     QJsonArray computed;
-    for (const auto& place : assessment.computedIds) computed.append(place.function.empty()
-        ? QJsonObject{{"source", QString::fromStdString(place.source)}, {"line", static_cast<qint64>(place.line)}}
-        : QJsonObject{{"trigger_id", QString::number(place.triggerId)}, {"function", QString::fromStdString(place.function)}});
+    for (const auto& place : assessment.computedIds) {
+        if (computed.size() >= limit) break;
+        computed.append(place.function.empty()
+            ? QJsonObject{{"source", QString::fromStdString(place.source)}, {"line", static_cast<qint64>(place.line)}}
+            : QJsonObject{{"trigger_id", QString::number(place.triggerId)}, {"function", QString::fromStdString(place.function)}});
+    }
+    const auto more = [&](std::size_t count) { return count > static_cast<std::size_t>(limit); };
     const auto possibleCount = assessment.objectReferences.possible.size() + assessment.untypedGuiReferences.size() + assessment.scriptHintCount;
     return {{"reasons", reasons}, {"definite_references", definite}, {"possible_references", possible}, {"coverage", coverage},
         {"definite_count", QString::number(assessment.objectReferences.definite.size())},
         {"possible_count", QString::number(possibleCount)}, {"coverage_count", QString::number(assessment.coverage.size())},
-        {"truncated", assessment.objectReferences.definite.size() > 128 || possibleCount > 128 || assessment.coverage.size() > 128},
+        {"truncated", more(assessment.objectReferences.definite.size()) || more(possibleCount) || more(assessment.coverage.size())
+            || more(assessment.computedIdCount)},
         {"dynamic_value_count", QString::number(assessment.computedIdCount)}, {"computed_ids", computed}, {"complete", false}};
+}
+// 删一个或一批：逐个查引用。有一个不能删就整批不删，说出是哪几个、为什么；都没有问题时只差作者点头。这里从不真的删。
+constexpr int kDeletionsAtOnce = 32;
+QJsonObject DeletionRefusal(const QJsonObject& arguments, ObjectType type, const ObjectCommandContext& context, const ObjectToolHost& host) {
+    if (!host.audit) return Failure("OBJECT_DELETE_AUDIT_UNAVAILABLE", "未接通工程引用审计，删除被拒绝。");
+    const auto many = arguments.value("ids").toArray();
+    if (arguments.contains("id") != many.isEmpty())
+        return Failure("OBJECT_ARGUMENT_REQUIRED", "id 和 ids 写一个：删一个写 id，一次删几个写 ids。");
+    if (many.size() > kDeletionsAtOnce)
+        return Failure("OBJECT_DELETE_TOO_MANY", "一次最多删 " + std::to_string(kDeletionsAtOnce) + " 个，作者才看得过来；分几次来。");
+    std::vector<std::string> ids;
+    for (const auto& id : many.isEmpty() ? QJsonArray{arguments.value("id")} : many)
+        if (const auto text = id.toString().toStdString(); std::ranges::find(ids, text) == ids.end()) ids.push_back(text);
+    std::vector<ObjectDeletionAssessment> audited;
+    Status blocked, undecided;
+    QJsonArray reports;
+    for (const auto& id : ids) {
+        auto assessment = host.audit({type, id});
+        const auto plan = PlanObjectDeletion(context, id, assessment);
+        const bool asks = !plan.diagnostics.empty() && plan.diagnostics.front().code == kObjectDeletionNeedsAuthor;
+        auto& list = asks ? undecided : blocked;
+        list.diagnostics.insert(list.diagnostics.end(), plan.diagnostics.begin(), plan.diagnostics.end());
+        auto report = AuditJson(assessment, std::max<qsizetype>(8, 128 / static_cast<qsizetype>(ids.size())));
+        report.insert("id", QString::fromStdString(id));
+        reports.append(report);
+        audited.push_back(std::move(assessment));
+    }
+    auto failed = Failure(blocked.diagnostics.empty() ? undecided : blocked);
+    if (many.isEmpty()) failed.insert("reference_audit", reports.first());
+    else failed.insert("reference_audits", reports);
+    if (blocked.diagnostics.empty() && host.needsAuthor) host.needsAuthor(std::move(audited));
+    return failed;
 }
 QJsonObject ChangesJson(const ObjectCommandPlan& plan, const ObjectCommandContext& context) {
     QJsonArray items;
@@ -350,9 +387,11 @@ std::vector<ToolDefinition> ObjectToolDefinitions() {
     add("objects_create", "复制已有标准或自定义对象；new_id省略时分配不冲突的四字节id，name写进物体的名字（科技每一级各有一个名字，这里只写第1级，其余用objects_set_fields）。创建也必须绑定修订，进入原事务/撤销栈，不保存。",
         create, {"kind", "base_id", "project_identity", "expected_revision"}, ToolPermission::Edit);
     auto remove = properties; remove.remove("page"); remove.insert("id", Id());
-    add("objects_delete", "检查一个自定义对象还有没有被用到，返回确定的引用、可能的引用和查不全的地方。代码里的编号查不全，所以这里不会直接删；"
-        "要删就请作者在物体编辑器里选中它，看过引用后自己确认。",
-        remove, {"kind", "id", "project_identity", "expected_revision"}, ToolPermission::Edit);
+    remove.insert("ids", QJsonObject{{"type", "array"}, {"maxItems", kDeletionsAtOnce}, {"items", Id()}, {"description", "一次删几个同类的对象，和 id 写一个"}});
+    add("objects_delete", "删除自定义对象。先查还有没有地方在用：确定在用的不删，返回都在哪里，先改掉那些地方。没有确定的引用时，"
+        "编辑器弹出窗口，把可能在用的地方列给作者，作者点了“删除”才删，返回 deleted；作者没同意就到此为止，不要再试。"
+        "要删几个就一次写进 ids，作者只用点一次。插件和外部程序调用时不弹窗，只返回查到的，要删就请作者在物体编辑器里选中它，看过引用后自己确认。",
+        remove, {"kind", "project_identity", "expected_revision"}, ToolPermission::Edit);
     auto text = properties; text.remove("page"); text.remove("expected_revision"); text.remove("project_identity");
     text.insert("id", Id()); text.insert("all", QJsonObject{{"type", "boolean"}, {"default", false}});
     text.insert("fields", QJsonObject{{"type", "array"}, {"maxItems", 128}, {"items", String()}});
@@ -550,7 +589,6 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
     }
     if (!write || !host.commit) return Failure("OBJECT_OPERATION_UNSUPPORTED", "当前宿主没有此物编编辑操作。");
     Result<ObjectCommandPlan> plan;
-    QJsonObject audit;
     const bool beyondLimits = arguments.value("allow_out_of_range").toBool(false);
     if (name == "objects_set_fields") {
         const auto requested = arguments.value("changes").toArray();
@@ -620,15 +658,8 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
         plan = PlanObjectCreation(*context.value, arguments.value("base_id").toString().toStdString(),
             arguments.contains("new_id") ? std::optional{arguments.value("new_id").toString().toStdString()} : std::nullopt,
             arguments.contains("name") ? std::optional{arguments.value("name").toString().toStdString()} : std::nullopt);
-    } else {
-        if (!host.audit) return Failure("OBJECT_DELETE_AUDIT_UNAVAILABLE", "未接通工程引用审计，删除被拒绝。");
-        const auto assessment = host.audit({*type, arguments.value("id").toString().toStdString()});
-        audit = AuditJson(assessment);
-        plan = PlanObjectDeletion(*context.value, arguments.value("id").toString().toStdString(), assessment);
-    }
-    if (!plan.Succeeded()) {
-        auto failed = Failure(plan); if (!audit.isEmpty()) failed.insert("reference_audit", audit); return failed;
-    }
+    } else return DeletionRefusal(arguments, *type, *context.value, host);
+    if (!plan.Succeeded()) return Failure(plan);
     const auto changes = ChangesJson(*plan.value, *context.value);
     const auto latest = host.identity();
     if (latest.value("project_identity") != identity.value("project_identity") || latest.value("revision") != identity.value("revision"))

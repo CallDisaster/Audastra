@@ -766,13 +766,11 @@ Result<ObjectCreationBatchPlan> PlanObjectCreationBatch(const ObjectCommandConte
 
 Result<ObjectCommandPlan> PlanObjectDeletion(const ObjectCommandContext& context, const std::string& id,
     const ObjectDeletionAssessment& assessment) {
-    const ObjectKey key{context.type, id};
-    if (!context.document || !context.document->FindObject(key))
-        return Fail<ObjectCommandPlan>("OBJECT_NOT_IN_MAP", "标准游戏对象不能删除；当前地图中没有该自定义对象或覆盖。");
-    if (assessment.subject != key) return Fail<ObjectCommandPlan>("OBJECT_DELETE_AUDIT_MISMATCH", "引用审计不属于当前对象。");
+    auto plan = PlanConfirmedObjectDeletion(context, id, assessment, false);
+    if (std::ranges::any_of(plan.diagnostics, [](const Diagnostic& item) { return item.code != "object-delete-approval-required"; })) return plan;
     if (assessment.disposition == ObjectDeletionDisposition::BlockedReferences)
         return Fail<ObjectCommandPlan>("OBJECT_DELETE_REFERENCED", "没有删除 " + id + "：它还在被使用，先改掉这些引用。");
-    return Fail<ObjectCommandPlan>("OBJECT_DELETE_COVERAGE_INCOMPLETE",
+    return Fail<ObjectCommandPlan>(kObjectDeletionNeedsAuthor,
         "没有删除 " + id + "：没找到确定的引用，但代码里的、运行时才算出的编号查不全，要由作者决定。"
         "把列出的位置告诉作者；要删就请作者在物体编辑器里选中它删除，看过引用后自己确认。");
 }

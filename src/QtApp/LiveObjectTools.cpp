@@ -23,8 +23,9 @@ using QtProject::EditorProject;
 
 class LiveObjectHost {
 public:
-    LiveObjectHost(EditorProject& project, QJsonObject identity) : project_(project), identity_(std::move(identity)),
-        context_(QtProject::MakeObjectContextProvider(project)) {}
+    LiveObjectHost(EditorProject& project, QJsonObject identity, std::optional<ObjectDeletionRequest>* needsAuthor)
+        : project_(project), identity_(std::move(identity)), context_(QtProject::MakeObjectContextProvider(project)),
+          needsAuthor_(needsAuthor) {}
     Mcp::ObjectToolHost Host() {
         return {
             [this] {
@@ -34,8 +35,11 @@ public:
             [this](ObjectType type) { return Context(type); },
             [this](const Services::ObjectCommandPlan& plan) { return Commit(plan); },
             [this](const ObjectKey& key) {
-                const auto scripts = project_.CaptureDeletionScripts();
-                return project_.AssessDeletion(key, &scripts);
+                if (!scripts_) scripts_ = project_.CaptureDeletionScripts(); // 一次删几个时只读一遍
+                return project_.AssessDeletion(key, &*scripts_);
+            },
+            [this](std::vector<Services::ObjectDeletionAssessment> found) {
+                if (needsAuthor_) *needsAuthor_ = ObjectDeletionRequest{std::move(found), scripts_ ? scripts_->unread : QStringList{}};
             },
             [this](const ObjectKey& key) { return project_.ObjectTip(key.type, key.rawcode); }
         };
@@ -60,6 +64,8 @@ private:
     EditorProject& project_;
     QJsonObject identity_;
     QtProject::ObjectContextProvider context_;
+    std::optional<EditorProject::DeletionScripts> scripts_;
+    std::optional<ObjectDeletionRequest>* needsAuthor_;
 };
 } // namespace
 
@@ -69,8 +75,8 @@ LiveObjectContextProvider MakeLiveObjectContextProvider(EditorProject& project, 
 }
 
 QJsonObject InvokeLiveObjectTool(EditorProject& project, const QString& name, const QJsonObject& arguments,
-    const QJsonObject& currentIdentity) {
-    LiveObjectHost host(project, currentIdentity);
+    const QJsonObject& currentIdentity, std::optional<ObjectDeletionRequest>* needsAuthor) {
+    LiveObjectHost host(project, currentIdentity, needsAuthor);
     return Mcp::InvokeObjectTool(name, arguments, host.Host());
 }
 

@@ -160,6 +160,12 @@ public:
         ToolResultCallback done;
     };
 
+    struct WaitingTool {
+        std::uint64_t token;
+        QPointer<AgentController> caller;
+        bool abandoned = false;
+    };
+
     struct AsyncTarget {
         std::mutex mutex;
         AgentHub* hub = nullptr;
@@ -569,10 +575,10 @@ public:
         PumpTools();
     }
 
-    // 排队期间发起方已停止、运行结束、换图或被回收：这条调用不会再执行。
-    bool QueuedCallStale(const QueuedTool& call) const {
-        const Entry* owner = EntryFor(call.owner.data());
-        return !owner || owner->retired || !call.owner->AcceptsToolDispatch();
+    // 发起方已停止、运行结束、换图或被回收：还在排队的调用不会再执行，在等作者答的也不用再问。
+    bool CallerGone(const AgentController* caller) const {
+        const Entry* owner = EntryFor(caller);
+        return !owner || owner->retired || !caller->AcceptsToolDispatch();
     }
 
     // 立即答复所有不会再执行的排队调用（工具未执行，按停止返回）；已交给编辑器、正在执行的那条
@@ -580,25 +586,30 @@ public:
     void PruneQueue() {
         std::vector<ToolResultCallback> rejected;
         for (auto it = toolQueue.begin(); it != toolQueue.end();) {
-            if (!QueuedCallStale(*it)) { ++it; continue; }
+            if (!CallerGone(it->owner.data())) { ++it; continue; }
             rejected.push_back(std::move(it->done));
             it = toolQueue.erase(it);
         }
         // 先移出再回调：回调会回到控制器，可能再次触发本函数。
         for (auto& done : rejected) if (done) done(QueueRejection());
         if (!rejected.empty()) ScheduleSweep();
+        bool abandoned = false; // 先都记下再说：宿主会马上答掉，又回到这里
+        for (auto& tool : waitingTools)
+            if (!tool.abandoned && CallerGone(tool.caller.data())) tool.abandoned = abandoned = true;
+        if (abandoned) emit q->ToolAbandoned();
     }
 
     void PumpTools() {
         while (!toolRunning && !toolQueue.empty()) {
             QueuedTool call = std::move(toolQueue.front());
             toolQueue.pop_front();
-            if (QueuedCallStale(call)) {
+            if (CallerGone(call.owner.data())) {
                 if (call.done) call.done(QueueRejection());
                 ScheduleSweep();
                 continue;
             }
             toolRunning = true;
+            toolCaller = call.owner;
             const std::uint64_t token = ++toolToken;
             auto settled = std::make_shared<std::atomic_bool>(false);
             const auto target = asyncTarget;
@@ -618,11 +629,20 @@ public:
     }
 
     void ReleaseTool(std::uint64_t token) {
-        if (!toolRunning || token != toolToken) return;
-        toolRunning = false;
+        if (std::erase_if(waitingTools, [token](const WaitingTool& tool) { return tool.token == token; }) == 0) {
+            if (!toolRunning || token != toolToken) return;
+            toolRunning = false;
+        }
         PumpTools();
         SchedulePrompts();
         ScheduleSweep();
+    }
+
+    void ToolWaitsForAuthor() {
+        if (!toolRunning) return;
+        waitingTools.push_back({toolToken, toolCaller});
+        toolRunning = false;
+        QMetaObject::invokeMethod(q, [this] { PruneQueue(); PumpTools(); }, Qt::QueuedConnection);
     }
 
     // ---- 协作工具 ----
@@ -1205,11 +1225,13 @@ public:
     QString mapTitle, mapIdentity, sessionMap;
     bool mapConfigured = false;
 
-    // 编辑器工具 FIFO：同一时刻只有一条交给宿主派发器。
+    // 编辑器工具 FIFO：同一时刻只有一条交给宿主派发器；在等作者答的不算，记在 waitingTools 里。
     std::deque<QueuedTool> toolQueue;
     bool toolRunning = false;
     std::uint64_t toolToken = 0;
     QString dispatchingSession;
+    QPointer<AgentController> toolCaller; // 正在执行的那条是谁发起的
+    std::vector<WaitingTool> waitingTools;
 
     QHash<QString, PromptQueue> prompts; // 按会话
     bool promptsShown = false;           // 窗口上现在有没有等着的消息
@@ -1315,6 +1337,7 @@ bool AgentHub::IsForegroundBusy() const { return impl_->foreground && impl_->for
 bool AgentHub::IsSessionRunning(const QString& sessionId) const { return impl_->IsSessionRunning(sessionId); }
 int AgentHub::RunningCount() const { return impl_->RunningCount(); }
 int AgentHub::ControllerCount() const { return static_cast<int>(impl_->entries.size()); }
+void AgentHub::ToolWaitsForAuthor() { impl_->ToolWaitsForAuthor(); }
 qsizetype AgentHub::QueuedToolCount() const { return static_cast<qsizetype>(impl_->toolQueue.size()); }
 QString AgentHub::DispatchingSessionId() const { return impl_->dispatchingSession; }
 

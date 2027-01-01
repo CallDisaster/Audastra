@@ -21,6 +21,7 @@
 #include "War3MapCore/ObjectData/ObjectImport.h"
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
+#include "War3MapCore/Services/ObjectCommands.h"
 #include "War3MapCore/MapDocument.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/Game/GameDataSource.h"
@@ -42,6 +43,7 @@
 #include <QComboBox>
 #include <QCheckBox>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSortFilterProxyModel>
@@ -174,6 +176,55 @@ void SavePicture(QWidget& page, const QString& name) {
     QCoreApplication::processEvents();
     QVERIFY(page.grab().save(QDir(directory).filePath(name)));
 }
+// 地图里三个自定义单位：h003 以 h001 为父物体，触发器和全局代码里出现 h002。
+bool InstallDeletionMap(War3Map::QtProject::EditorProject& project, const QTemporaryDir& root) {
+    if (!InstallSyntheticDefinitions(project)) return false;
+    auto parsed = LniObjectCodec(ObjectType::Unit).Parse(Bytes(
+        "[h001]\n_parent=\"hfoo\"\n[h002]\n_parent=\"hrif\"\n[h003]\n_parent=\"h001\"\n"));
+    if (!parsed.Succeeded()) return false;
+    project.objectDocuments_[0].reset(dynamic_cast<LniObjectDocument*>(parsed.document.release()));
+    if (!project.objectDocuments_[0]) return false;
+    project.objectUndoStacks_[0] = new QUndoStack(&project);
+    project.mapDocument_ = std::make_unique<War3Map::MapDocument>(War3Map::MapDocument::FromMembers({}));
+    const std::filesystem::path ui = root.path().toStdWString();
+    std::filesystem::create_directories(ui / "ui" / "base");
+    std::ofstream(ui / "ui" / "config", std::ios::binary) << "base\n";
+    std::ofstream(ui / "ui" / "base" / "action.txt", std::ios::binary)
+        << "[CreateUnit]\ntitle=\"Create\"\ndescription=\"Create ${unit}\"\n[[.args]]\ntype=unitcode\n";
+    std::ofstream(ui / "ui" / "base" / "define.txt", std::ios::binary)
+        << "[TriggerTypes]\ninteger=0,1,1,Integer,integer\nunitcode=0,1,1,UnitCode,integer\n";
+    std::ofstream(ui / "ui" / "base" / "call.txt", std::ios::binary)
+        << "[RandomUnitType]\ntitle=\"Any creep\"\nreturns=unitcode\n";
+    auto catalog = War3Map::Trigger::UiCatalog::Load(ui);
+    if (!catalog.Succeeded()) return false;
+    project.uiCatalog_ = std::make_unique<War3Map::Trigger::UiCatalog>(std::move(*catalog.value));
+    auto triggers = std::make_unique<War3Map::Trigger::TriggerDocument>();
+    War3Map::Trigger::TriggerRecord spawn;
+    spawn.id = 1; spawn.name.text = "Spawn"; spawn.categoryId = 1; spawn.ecas = {0};
+    triggers->triggers.push_back(spawn);
+    War3Map::Trigger::EcaNode create;
+    create.id = 1; create.sourceTriggerId = 1; create.type = 2; create.name.text = "CreateUnit"; create.arguments = {0};
+    triggers->ecaNodes.push_back(create);
+    War3Map::Trigger::ArgumentNode code;
+    code.id = 1; code.type = 3; code.value.text = "h002";
+    triggers->argumentNodes.push_back(code);
+    War3Map::Trigger::TriggerRecord random;
+    random.id = 2; random.name.text = "Wave"; random.categoryId = 1; random.ecas = {1};
+    triggers->triggers.push_back(random);
+    War3Map::Trigger::EcaNode wave;
+    wave.id = 2; wave.sourceTriggerId = 2; wave.type = 2; wave.name.text = "CreateUnit"; wave.arguments = {1};
+    triggers->ecaNodes.push_back(wave);
+    War3Map::Trigger::EcaNode pick;
+    pick.id = 3; pick.sourceTriggerId = 2; pick.type = 3; pick.name.text = "RandomUnitType";
+    triggers->ecaNodes.push_back(pick);
+    War3Map::Trigger::ArgumentNode picked;
+    picked.id = 2; picked.type = 2; picked.value.text = "RandomUnitType"; picked.insertCall = 1; picked.callEca = 2;
+    triggers->argumentNodes.push_back(picked);
+    triggers->wct.customCode.text = "// spawn h002\n";
+    project.triggerDocument_ = std::move(triggers);
+    return root.isValid();
+}
+
 } // namespace
 
 class ObjectDirectEditTests final : public QObject {
@@ -194,6 +245,7 @@ private slots:
     void RealAudastraBatchNamesReadOnlyProjection();
     void TreeMultiSelectClonesAsOneUndoAndPrefillsBatch();
     void DeleteCustomObjectsAfterConfirmation();
+    void AssistantAsksBeforeDeleting();
     void FarDoodadToggleFollowsPluginSwitch();
 };
 
@@ -1243,53 +1295,9 @@ void ObjectDirectEditTests::TreeMultiSelectClonesAsOneUndoAndPrefillsBatch() {
 // 删除自定义物体：确定的引用（h003 以 h001 为父物体）作者确认也不删；只有“可能引用”
 // （触发器参数、全局代码里出现同一编号）列给作者确认，确认后一条撤销。
 void ObjectDirectEditTests::DeleteCustomObjectsAfterConfirmation() {
-    War3Map::QtProject::EditorProject project;
-    QVERIFY(InstallSyntheticDefinitions(project));
-    auto parsed = LniObjectCodec(ObjectType::Unit).Parse(Bytes(
-        "[h001]\n_parent=\"hfoo\"\n[h002]\n_parent=\"hrif\"\n[h003]\n_parent=\"h001\"\n"));
-    QVERIFY(parsed.Succeeded());
-    project.objectDocuments_[0].reset(dynamic_cast<LniObjectDocument*>(parsed.document.release()));
-    QVERIFY(project.objectDocuments_[0]);
-    project.objectUndoStacks_[0] = new QUndoStack(&project);
-    project.mapDocument_ = std::make_unique<War3Map::MapDocument>(War3Map::MapDocument::FromMembers({}));
     QTemporaryDir root;
-    QVERIFY(root.isValid());
-    const std::filesystem::path ui = root.path().toStdWString();
-    std::filesystem::create_directories(ui / "ui" / "base");
-    std::ofstream(ui / "ui" / "config", std::ios::binary) << "base\n";
-    std::ofstream(ui / "ui" / "base" / "action.txt", std::ios::binary)
-        << "[CreateUnit]\ntitle=\"Create\"\ndescription=\"Create ${unit}\"\n[[.args]]\ntype=unitcode\n";
-    std::ofstream(ui / "ui" / "base" / "define.txt", std::ios::binary)
-        << "[TriggerTypes]\ninteger=0,1,1,Integer,integer\nunitcode=0,1,1,UnitCode,integer\n";
-    std::ofstream(ui / "ui" / "base" / "call.txt", std::ios::binary)
-        << "[RandomUnitType]\ntitle=\"Any creep\"\nreturns=unitcode\n";
-    auto catalog = War3Map::Trigger::UiCatalog::Load(ui);
-    QVERIFY(catalog.Succeeded());
-    project.uiCatalog_ = std::make_unique<War3Map::Trigger::UiCatalog>(std::move(*catalog.value));
-    auto triggers = std::make_unique<War3Map::Trigger::TriggerDocument>();
-    War3Map::Trigger::TriggerRecord spawn;
-    spawn.id = 1; spawn.name.text = "Spawn"; spawn.categoryId = 1; spawn.ecas = {0};
-    triggers->triggers.push_back(spawn);
-    War3Map::Trigger::EcaNode create;
-    create.id = 1; create.sourceTriggerId = 1; create.type = 2; create.name.text = "CreateUnit"; create.arguments = {0};
-    triggers->ecaNodes.push_back(create);
-    War3Map::Trigger::ArgumentNode code;
-    code.id = 1; code.type = 3; code.value.text = "h002";
-    triggers->argumentNodes.push_back(code);
-    War3Map::Trigger::TriggerRecord random;
-    random.id = 2; random.name.text = "Wave"; random.categoryId = 1; random.ecas = {1};
-    triggers->triggers.push_back(random);
-    War3Map::Trigger::EcaNode wave;
-    wave.id = 2; wave.sourceTriggerId = 2; wave.type = 2; wave.name.text = "CreateUnit"; wave.arguments = {1};
-    triggers->ecaNodes.push_back(wave);
-    War3Map::Trigger::EcaNode pick;
-    pick.id = 3; pick.sourceTriggerId = 2; pick.type = 3; pick.name.text = "RandomUnitType";
-    triggers->ecaNodes.push_back(pick);
-    War3Map::Trigger::ArgumentNode picked;
-    picked.id = 2; picked.type = 2; picked.value.text = "RandomUnitType"; picked.insertCall = 1; picked.callEca = 2;
-    triggers->argumentNodes.push_back(picked);
-    triggers->wct.customCode.text = "// spawn h002\n";
-    project.triggerDocument_ = std::move(triggers);
+    War3Map::QtProject::EditorProject project;
+    QVERIFY(InstallDeletionMap(project, root));
 
     War3Map::Modules::ObjectModule module(project);
     (void)module.Widget();
@@ -1336,6 +1344,93 @@ void ObjectDirectEditTests::DeleteCustomObjectsAfterConfirmation() {
     project.objectUndoStacks_[0]->undo();
     QVERIFY(project.objectDocuments_[0]->FindObject({ObjectType::Unit, "h002"}));
     QCOMPARE(project.objectDocuments_[0]->DocumentFingerprint(), fingerprint);
+}
+
+// 助手要删：弹出来的窗口列着查到的，不挡着编辑；作者点了“删除”才删，答一次算一次。
+void ObjectDirectEditTests::AssistantAsksBeforeDeleting() {
+    QTemporaryDir root;
+    War3Map::QtProject::EditorProject project;
+    QVERIFY(InstallDeletionMap(project, root));
+    auto host = std::make_unique<QWidget>();
+    War3Map::Modules::ObjectModule module(project); // 物编页没有打开过也能问
+    const auto& document = *project.objectDocuments_[0];
+    const auto untouched = document.DocumentFingerprint();
+    QStringList said; // 每答一次记一条
+    const auto ask = [&](const QStringList& ids) {
+        const auto scripts = project.CaptureDeletionScripts();
+        std::vector<War3Map::Services::ObjectDeletionAssessment> found;
+        for (const auto& id : ids) found.push_back(project.AssessDeletion({ObjectType::Unit, id.toStdString()}, &scripts));
+        module.AskToDelete(host.get(), std::move(found), scripts.unread, [&](const War3Map::Status& status) {
+            said << (status.Succeeded() ? QStringLiteral("deleted") : QString::fromStdString(status.diagnostics.front().code));
+        });
+    };
+    const auto box = [&]() -> QMessageBox* { // 答过的那个要到下一拍才删掉，这里只认正显示着的
+        for (auto* shown : host->findChildren<QMessageBox*>(QStringLiteral("objectDeletionQuestion"))) if (shown->isVisible()) return shown;
+        return nullptr;
+    };
+    const auto press = [&](const char* name) { box()->findChild<QPushButton*>(QLatin1String(name))->click(); };
+    const auto settled = [&](const char* answer, int count) { return said.size() == count && said.back() == QLatin1String(answer) && !box(); };
+
+    ask({QStringLiteral("h001")}); // 还在用：不问，直接说原因
+    QVERIFY(settled("OBJECT_DELETE_REFERENCED", 1));
+
+    ask({QStringLiteral("h002")});
+    QVERIFY(box() && said.size() == 1);
+    QVERIFY(!box()->isModal() && box()->defaultButton()->objectName() == QLatin1String("deletionDecline"));
+    QVERIFY2(box()->text().contains(QStringLiteral("h002")) && box()->text().contains(QStringLiteral("Spawn"))
+        && box()->text().contains(QStringLiteral("全局自定义代码")), qPrintable(box()->text()));
+    ask({QStringLiteral("h003")}); // 前一个还没答
+    QCOMPARE(said.back(), QStringLiteral("OBJECT_DELETE_ASKING"));
+    QVERIFY(box() && box()->text().contains(QStringLiteral("h002")));
+    press("deletionDecline");
+    QVERIFY(settled("OBJECT_DELETE_DECLINED", 3));
+    ask({QStringLiteral("h002")});
+    box()->close(); // 点叉、按 Esc 一样
+    QVERIFY(settled("OBJECT_DELETE_DECLINED", 4));
+    ask({QStringLiteral("h002")});
+    module.WithdrawDeletion(QStringLiteral("这一轮停下来了"));
+    QVERIFY(settled("OBJECT_DELETE_WITHDRAWN", 5));
+    module.WithdrawDeletion(QStringLiteral("没有在问"));
+    QCOMPARE(said.size(), 5);
+    ask({QStringLiteral("h002")});
+    host = std::make_unique<QWidget>(); // 窗口连同它挂着的那个一起没了
+    QTRY_COMPARE(said.size(), 6);
+    QCOMPARE(said.back(), QStringLiteral("OBJECT_DELETE_DECLINED"));
+    QCOMPARE(document.DocumentFingerprint(), untouched);
+
+    // 等的时候地图改过：换成现在查到的，再点一次才删。
+    ask({QStringLiteral("h002"), QStringLiteral("h003")});
+    QVERIFY(box() && box()->text().contains(QStringLiteral("2 个")) && box()->text().contains(QStringLiteral("h003")));
+    const auto inCode = [&] { return box()->text().count(QStringLiteral("全局自定义代码")); };
+    QCOMPARE(inCode(), 1);
+    project.triggerDocument_->wct.customCode.text += "// and h003\n";
+    project.savingMap_ = true;
+    press("deletionAgree");
+    QVERIFY(box() && inCode() == 1); // 正在存图，还没轮到它
+    project.savingMap_ = false;
+    press("deletionAgree");
+    QVERIFY2(box() && inCode() == 2, qPrintable(box() ? box()->text() : QStringLiteral("窗口没了")));
+    QCOMPARE(said.size(), 6);
+    press("deletionAgree");
+    QVERIFY(settled("deleted", 7));
+    QVERIFY(!document.FindObject({ObjectType::Unit, "h002"}) && !document.FindObject({ObjectType::Unit, "h003"}));
+    QCOMPARE(project.objectUndoStacks_[0]->count(), 1);
+    project.objectUndoStacks_[0]->undo();
+    QCOMPARE(document.DocumentFingerprint(), untouched);
+
+    // 等的时候有了确定的引用：点了“删除”也不删，说出在哪里。
+    ask({QStringLiteral("h003")});
+    auto more = LniObjectCodec(ObjectType::Unit).Parse(Bytes(
+        "[h001]\n_parent=\"hfoo\"\n[h002]\n_parent=\"hrif\"\n[h003]\n_parent=\"h001\"\n[h004]\n_parent=\"h003\"\n"));
+    project.objectDocuments_[0].reset(dynamic_cast<LniObjectDocument*>(more.document.release()));
+    press("deletionAgree");
+    QVERIFY(settled("OBJECT_DELETE_REFERENCED", 8));
+    QVERIFY(project.objectDocuments_[0]->FindObject({ObjectType::Unit, "h003"}));
+
+    // 换了地图：不问了。没答就关掉编辑器：不会再叫谁。
+    ask({QStringLiteral("h002")});
+    module.ResetView();
+    QVERIFY(settled("OBJECT_DELETE_WITHDRAWN", 9));
 }
 
 QTEST_MAIN(ObjectDirectEditTests)

@@ -565,6 +565,7 @@ public:
         gameUi_ = std::move(handler);
     }
     void SetBeforeWrite(std::function<bool()> handler) { beforeWrite_ = std::move(handler); }
+    void SetDeletionQuestion(std::function<void(ObjectDeletionRequest, std::function<void(const Status&)>)> ask) { askDeletion_ = std::move(ask); }
     void SetProjectSearchQuery(ProjectSearchRevisionQuery revision, ProjectSearchPageQuery query,
         ProjectSearchPrepare prepare, std::function<bool()> current) {
         // 每次重绑定切换不可复用的 token；执行中的 callback 有自己的拥有副本。
@@ -647,6 +648,9 @@ public:
             }
         } else if (name == QStringLiteral("project_search") && projectSearchPrepare_) {
             InvokeSearchAsync(name, arguments, std::move(done));
+            return;
+        } else if (name == QStringLiteral("objects_delete") && askDeletion_) {
+            InvokeDeleteAsync(name, arguments, std::move(done));
             return;
         }
         done(Invoke(name, arguments));
@@ -2110,6 +2114,75 @@ private:
         if (!*prepared) return Mcp::Failure("PROJECT_SEARCH_PREPARING", "搜索内容 60 秒还没有整理好；稍后重新搜索。");
         if (!(*prepared)->Succeeded()) return Mcp::Failure(**prepared);
         return ProjectSearchResult(name, arguments, sourceChecked);
+    }
+
+    QJsonObject ObjectTool(const QString& name, const QJsonObject& arguments, bool write,
+        std::optional<ObjectDeletionRequest>* needsAuthor = nullptr) {
+        const auto invoke = [&] { return InvokeLiveObjectTool(project_, name, arguments, State(), needsAuthor); };
+        if (write) return Write(arguments, false, invoke, false, true);
+        if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "当前地图正在执行写任务。");
+        SyncIdentity();
+        if (!project_.editTrackingReady_ || project_.editTrackingFailed_ ||
+            (!project_.archiveSession_ && !project_.directorySnapshot_))
+            return Mcp::Failure("LIVE_EDITOR_NOT_READY", "活动地图缺少可信来源快照或编辑修订。");
+        return invoke();
+    }
+
+    // 删自定义物体要作者点头：引用和同步调用一样查，只差作者时去问，作者答了这次调用才完。等的时候不占着写入口。
+    void InvokeDeleteAsync(const QString& name, const QJsonObject& arguments, std::function<void(QJsonObject)> done) {
+        const auto meta = toolMeta_.value(name);
+        AsyncCallContext call{QUuid::createUuid().toString(QUuid::WithoutBraces), name, meta.title, meta.maxResponseBytes, {}};
+        call.timer.start();
+        call.argumentNames = arguments.keys();
+        const auto owner = ownerHandle_;
+        emit owner->Activity(QJsonObject{{"type", "tool_start"}, {"id", call.id}, {"tool_name", call.name}, {"title", call.title}});
+        if (!owner || shuttingDown_) return;
+        auto expanded = arguments;
+        if (const auto rejected = ExpandBindingToken(name, expanded, meta.withBinding, meta.tokenFields); !rejected.isEmpty()) {
+            FinishAsyncTool(call, rejected, std::move(done));
+            return;
+        }
+        std::optional<ObjectDeletionRequest> request;
+        auto refused = ObjectTool(name, expanded, true, &request);
+        if (!request) { FinishAsyncTool(call, std::move(refused), std::move(done)); return; }
+        // 删掉以后就读不到了，先记下是哪几个。已经不在的物体不带 object_id，改动行上就没有跳不过去的“转到”。
+        QJsonArray deleted, items;
+        for (const auto& row : request->assessments) {
+            const auto id = QString::fromStdString(row.subject.rawcode);
+            const auto label = ResolveProjectObjectPresentation(project_, row.subject).name;
+            const auto* document = project_.objectDocuments_[static_cast<std::size_t>(row.subject.type)].get();
+            const auto* record = document ? document->FindObject(row.subject) : nullptr;
+            deleted.append(id);
+            items.append(QJsonObject{{"kind", "object"}, {"object_id", ""}, {"object_kind", arguments.value("kind")},
+                {"title", label.isEmpty() ? id : label}, {"target", id}, {"before", QJsonObject{{"id", id}, {"name", label},
+                    {"parent_id", QString::fromStdString(record ? record->parentRawcode.value_or(std::string{}) : std::string{})}}},
+                {"after", QJsonValue(QJsonValue::Null)}});
+        }
+        const auto asked = project_.editRevision_.Revision();
+        PinAsyncSnapshot(call, asked);
+        const auto ask = askDeletion_;
+        ask(std::move(*request), [this, alive = alive_, call, asked, refused, deleted, items, kind = arguments.value("kind"),
+                done = std::move(done)](const Status& answer) {
+            if (!alive->load(std::memory_order_acquire) || shuttingDown_ || !ownerHandle_) return;
+            QJsonObject result;
+            auto tokenSource = AsyncToken::Live;
+            if (answer.Succeeded()) {
+                SyncIdentity();
+                result = {{"ok", true}, {"kind", kind}, {"deleted", deleted}, {"changed", true}, {"saved", false},
+                    {"changes", QJsonObject{{"objects", deleted.size()}, {"items", items}}}, {"project_identity", projectIdentity_},
+                    {"revision", QString::number(project_.editRevision_.Revision())}};
+                // 等的时候作者也可能在改，助手没看过：只多了删除这一步才给现在的令牌，不然照问的时候给，再写之前得重新读。
+                if (projectIdentity_ != call.snapshotIdentity || project_.editRevision_.Revision() != asked + 1) {
+                    ApplySnapshotIdentity(result, call);
+                    tokenSource = AsyncToken::Snapshot;
+                }
+            } else {
+                result = Mcp::Failure(answer);
+                for (const auto* key : {"reference_audit", "reference_audits"})
+                    if (refused.contains(QLatin1String(key))) result.insert(QLatin1String(key), refused.value(QLatin1String(key)));
+            }
+            FinishAsyncTool(call, std::move(result), done, tokenSource);
+        });
     }
 
     void InvokeSearchAsync(const QString& name, const QJsonObject& arguments, std::function<void(QJsonObject)> done) {
@@ -3743,18 +3816,7 @@ private:
             const auto name = definition.name;
             const bool write = definition.permission == Mcp::ToolPermission::Edit;
             AddTool(name, definition.description, definition.permission, definition.inputSchema,
-                [this, name, write](const QJsonObject& arguments) {
-                    const auto invoke = [&] {
-                        return InvokeLiveObjectTool(project_, name, arguments, State());
-                    };
-                    if (write) return Write(arguments, false, invoke, false, true);
-                    if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "当前地图正在执行写任务。");
-                    SyncIdentity();
-                    if (!project_.editTrackingReady_ || project_.editTrackingFailed_ ||
-                        (!project_.archiveSession_ && !project_.directorySnapshot_))
-                        return Mcp::Failure("LIVE_EDITOR_NOT_READY", "活动地图缺少可信来源快照或编辑修订。");
-                    return invoke();
-                });
+                [this, name, write](const QJsonObject& arguments) { return ObjectTool(name, arguments, write); });
         }
         auto query = IdentityProperties();
         const auto graphQuery = Mcp::GraphQueryProperties();
@@ -3838,6 +3900,7 @@ private:
     std::function<bool(const std::filesystem::path&, bool, bool, bool)> save_;
     std::function<bool(const std::filesystem::path&)> validationSave_;
     std::function<bool()> beforeWrite_;
+    std::function<void(ObjectDeletionRequest, std::function<void(const Status&)>)> askDeletion_;
     std::function<QJsonObject(bool)> luaTest_;
     std::function<QJsonObject(const QString&, const QJsonObject&)> mapTest_;
     std::function<QJsonObject(const QString&, const QJsonObject&)> worldViewport_;
@@ -3907,6 +3970,9 @@ void LiveEditorTools::SetGameUiHandler(std::function<QJsonObject(const QString&,
     impl_->SetGameUiHandler(std::move(handler));
 }
 void LiveEditorTools::SetBeforeWrite(std::function<bool()> handler) { impl_->SetBeforeWrite(std::move(handler)); }
+void LiveEditorTools::SetDeletionQuestion(std::function<void(ObjectDeletionRequest, std::function<void(const Status&)>)> ask) {
+    impl_->SetDeletionQuestion(std::move(ask));
+}
 void LiveEditorTools::SetProjectSearchQuery(ProjectSearchRevisionQuery revision, ProjectSearchPageQuery query,
     ProjectSearchPrepare prepare, std::function<bool()> current) {
     impl_->SetProjectSearchQuery(std::move(revision), std::move(query), std::move(prepare), std::move(current));

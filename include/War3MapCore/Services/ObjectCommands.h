@@ -129,7 +129,9 @@ struct ObjectCreationBatchPlan {
 [[nodiscard]] Result<ObjectCreationBatchPlan> PlanObjectCreationBatch(
     const ObjectCommandContext& context, std::span<const ObjectCreationRequest> requests,
     std::size_t* failedRequest = nullptr);
-// 当前审计未能证明动态/脚本全覆盖时明确拒绝，不从零静态引用构造删除令牌。
+// 不经作者点头就不删：还在被使用、看不全、原版物体各有各的原因；别的都没有问题、只差作者同意时是 kObjectDeletionNeedsAuthor。
+// 当前审计证明不了代码和运行时算出的编号都查全了，所以没有“不用问就能删”的情况。
+inline constexpr const char* kObjectDeletionNeedsAuthor = "OBJECT_DELETE_NEEDS_AUTHOR";
 [[nodiscard]] Result<ObjectCommandPlan> PlanObjectDeletion(
     const ObjectCommandContext& context, const std::string& id,
     const ObjectDeletionAssessment& assessment);

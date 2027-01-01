@@ -508,10 +508,25 @@ void DeletionRemainsFailClosed() {
         const auto refused = PlanObjectDeletion(context, "U001", assessment);
         Require(!refused.Succeeded(), "caller disposition cannot forge complete deletion proof");
         const bool used = disposition == ObjectDeletionDisposition::BlockedReferences;
-        Require(refused.diagnostics.front().code == (used ? "OBJECT_DELETE_REFERENCED" : "OBJECT_DELETE_COVERAGE_INCOMPLETE")
+        Require(refused.diagnostics.front().code == (used ? "OBJECT_DELETE_REFERENCED" : kObjectDeletionNeedsAuthor)
             && (refused.diagnostics.front().message.find("请作者在物体编辑器里") == std::string::npos) == used, "the refusal says who can delete it");
     }
-    Require(context.document->FindObject(assessment.subject), "rejected deletion preserved exact object");
+    // 作者点头也删不了的各说各的原因，不算“只差作者同意”：宿主不会拿这些去问。
+    const auto code = [&](const std::string& id) { return PlanObjectDeletion(context, id, assessment).diagnostics.front().code; };
+    assessment.coverage = {{"war3map.wtg", ReferenceInputState::Partial, "读到一半"}};
+    Require(code("U001") == "OBJECT_DELETE_COVERAGE_INCOMPLETE", "a source read halfway is not a question");
+    assessment.coverage = {{"war3map.wtg", ReferenceInputState::Ready, {}}, {"war3map.w3q", ReferenceInputState::Missing, {}}};
+    assessment.reasons = {{"something-new", "war3map.wtg", "以后新加的原因"}};
+    Require(code("U001") == "OBJECT_DELETE_COVERAGE_INCOMPLETE", "an unknown reason is not a question");
+    assessment.reasons = {{"possible-script-reference", "war3map.j", "代码里有同样的编号"}};
+    Require(code("U001") == kObjectDeletionNeedsAuthor, "what the author can judge is a question");
+    IndexedObjectReference used; used.rawcode = "U001"; used.targetTypes = {ObjectType::Unit}; used.exactType = true; used.location = "[U002]/uabi";
+    assessment.objectReferences.definite = {used};
+    Require(code("U001") == "OBJECT_DELETE_REFERENCED", "a definite use is not a question");
+    Require(code("U009") == "OBJECT_NOT_IN_MAP", "nothing to delete is not a question");
+    assessment.subject.rawcode = "U002";
+    Require(code("U001") == "OBJECT_DELETE_AUDIT_MISMATCH", "the findings of another object do not count");
+    Require(context.document->FindObject({ObjectType::Unit, "U001"}), "rejected deletion preserved exact object");
 }
 // 科技效果“生命值奖励”，固定值和百分比两种都提醒；别的效果、别的字段不提醒。
 void LifeUpgradesCarryANote() {

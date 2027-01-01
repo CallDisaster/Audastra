@@ -964,13 +964,14 @@
 
 #### `objects_delete`（map.edit）
 
-检查一个自定义对象还有没有被用到，返回确定的引用、可能的引用和查不全的地方。代码里的编号查不全，所以这里不会直接删；要删就请作者在物体编辑器里选中它，看过引用后自己确认。
+删除自定义对象。先查还有没有地方在用：确定在用的不删，返回都在哪里，先改掉那些地方。没有确定的引用时，编辑器弹出窗口，把可能在用的地方列给作者，作者点了“删除”才删，返回 deleted；作者没同意就到此为止，不要再试。要删几个就一次写进 ids，作者只用点一次。插件和外部程序调用时不弹窗，只返回查到的，要删就请作者在物体编辑器里选中它，看过引用后自己确认。
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
 | `expected_revision` | string | 否 |  |
-| `id` | string | 是 |  |
+| `id` | string | 否 |  |
+| `ids` | array（string） | 否 | 一次删几个同类的对象，和 id 写一个 |
 | `kind` | string：`"unit"`、`"item"`、`"ability"`、`"buff"`、`"destructable"`、`"doodad"`、`"upgrade"` | 是 |  |
 | `project_identity` | string | 否 |  |
 
