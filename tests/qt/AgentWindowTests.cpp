@@ -121,6 +121,7 @@ private slots:
     void enterSendsShiftEnterBreaksCtrlEnterQueues();
     void waitingMessagesCanBeSentEditedAndRemoved();
     void steeredAndQueuedMessagesAppearWhereTheyBelong();
+    void whyTheRoundStoppedIsNotAnError();
     void slashCommandsWaitWhenTheyMust();
     void tooLongMessageStaysInTheBox();
     void theHintOnScreenFollowsTheRound();
@@ -564,6 +565,33 @@ void AgentWindowTests::steeredAndQueuedMessagesAppearWhereTheyBelong() {
     QStringList speakers;
     for (const auto* label : conversation->findChildren<QLabel*>(QStringLiteral("agentMessageAnnotation"))) speakers.append(label->text());
     QCOMPARE(speakers, (QStringList{QStringLiteral("你（历史）"), QStringLiteral("Agent 消息（历史）")}));
+}
+
+// 不是作者按的停止：写明原因，标成“提示”，不算出错；再打开这个会话也一样。
+void AgentWindowTests::whyTheRoundStoppedIsNotAnError() {
+    AgentWindow window;
+    window.SetSettings(TestSettings());
+    auto* conversation = window.findChild<AgentConversationView*>(QStringLiteral("agentConversation"));
+    auto* status = window.findChild<QLabel*>(QStringLiteral("agentStatus"));
+    QVERIFY(conversation && status);
+    const auto speakers = [conversation] {
+        QStringList found;
+        for (const auto* label : conversation->findChildren<QLabel*>(QStringLiteral("agentMessageAnnotation"))) found.append(label->text());
+        return found;
+    };
+    const QJsonObject note{{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("notice"), true},
+        {QStringLiteral("text"), QStringLiteral("换了一张地图，这一轮停在这里。")}};
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
+    window.AppendEvent(note);
+    QVERIFY(!status->property("failed").toBool());
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), false}, {QStringLiteral("cancelled"), true}});
+    QCOMPARE(status->text(), QStringLiteral("已停止"));
+    QCOMPARE(speakers(), QStringList{QStringLiteral("提示")});
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("conversation_reset")}});
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("history_restored")}, {QStringLiteral("ui_events"), QJsonArray{note}}});
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCOMPARE(speakers(), QStringList{QStringLiteral("提示")});
+    QVERIFY(conversation->toPlainText().contains(QStringLiteral("换了一张地图")));
 }
 
 void AgentWindowTests::slashCommandsWaitWhenTheyMust() {

@@ -337,7 +337,7 @@ public:
             if (type == QStringLiteral("assistant_message")) answer = said.value(QStringLiteral("text")).toString().trimmed();
         }
         if (!success && answer.isEmpty()) answer = entry.lastError;
-        emit q->RunFinished(entry.controller->CurrentSessionId(), success, answer);
+        emit q->RunFinished(entry.runSession, success, answer); // 换了地图以后控制器已经不在这个会话上
     }
 
     void OnControllerBusy(Entry* entry, bool busy) {
@@ -1132,6 +1132,22 @@ public:
         }
     }
 
+    void FollowMap(QString title, QString identity, QString conversationIdentity) {
+        if (!mapConfigured) { SetActiveMap(std::move(title), std::move(identity), std::move(conversationIdentity)); return; }
+        if (conversationIdentity.isEmpty()) conversationIdentity = identity;
+        mapTitle = std::move(title);
+        mapIdentity = std::move(identity);
+        sessionMap = std::move(conversationIdentity);
+        for (const auto& controller : Controllers()) {
+            const auto* entry = EntryFor(controller);
+            if (!entry) continue;
+            // 换图后还在收尾的那些属于更早的地图，不跟过来。
+            if (entry->retired) controller->SetActiveMap(mapTitle, mapIdentity, sessionMap);
+            else controller->FollowMap(mapTitle, mapIdentity, sessionMap);
+        }
+        ScheduleListRefresh();
+    }
+
     // 停止会回调到 hub（busy 变化、排队答复），先取快照再逐个操作。
     std::vector<QPointer<AgentController>> Controllers() const {
         std::vector<QPointer<AgentController>> controllers;
@@ -1217,6 +1233,10 @@ void AgentHub::SetSettings(const AgentSettings& settings) {
 
 void AgentHub::SetActiveMap(QString title, QString identity, QString conversationIdentity) {
     impl_->SetActiveMap(std::move(title), std::move(identity), std::move(conversationIdentity));
+}
+
+void AgentHub::FollowMap(QString title, QString identity, QString conversationIdentity) {
+    impl_->FollowMap(std::move(title), std::move(identity), std::move(conversationIdentity));
 }
 
 void AgentHub::SetToolDispatcher(std::function<QJsonObject(QString, QJsonObject)> dispatcher) {

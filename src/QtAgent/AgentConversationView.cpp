@@ -378,7 +378,7 @@ public:
         auto* column = new QVBoxLayout(surface);
         column->setContentsMargins(user ? 14 : 0, user ? 9 : 0, user ? 14 : 0, user ? 9 : 0);
         column->setSpacing(4);
-        if (speaker.contains(QStringLiteral("历史")) || speaker == QStringLiteral("错误")) {
+        if (speaker.contains(QStringLiteral("历史")) || speaker == QStringLiteral("错误") || speaker == QStringLiteral("提示")) {
             auto* label = new QLabel(speaker, surface);
             label->setObjectName(QStringLiteral("agentMessageAnnotation"));
             column->addWidget(label);

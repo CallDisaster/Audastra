@@ -273,6 +273,10 @@ private slots:
     void changingTheMapSendsNothing();
     void messagesWrittenWhileTheOldMapWindsDownGoToTheNewOne_data();
     void messagesWrittenWhileTheOldMapWindsDownGoToTheNewOne();
+    void savingUnderAnotherNameKeepsTheRound_data();
+    void savingUnderAnotherNameKeepsTheRound();
+    void aRoundStoppedByTheMapSaysWhy_data();
+    void aRoundStoppedByTheMapSaysWhy();
     void failedRoundIsRetriedWithEverythingSaid();
     void attachedTextIsReadAndStaysOutOfTheLog();
 
@@ -1517,6 +1521,99 @@ void AgentHubTests::messagesWrittenWhileTheOldMapWindsDownGoToTheNewOne() {
     hub.SetActiveMap(QStringLiteral("独立测试地图"), QStringLiteral("map-A"));
     if (hub.ForegroundSessionId() != first) hub.SwitchConversation(first);
     QTRY_COMPARE_WITH_TIMEOUT(Waiting(events), QStringLiteral("旧图的｜停"), 5000);
+}
+
+// 另存为以后还是这份地图：正在跑的一轮接着跑完，会话和排着的话跟到新文件名下；原来那个文件的会话留在原处。
+void AgentHubTests::savingUnderAnotherNameKeepsTheRound_data() {
+    QTest::addColumn<bool>("savedThereBefore");
+    QTest::newRow("new-file") << false;
+    QTest::newRow("over-an-older-copy") << true;
+}
+void AgentHubTests::savingUnderAnotherNameKeepsTheRound() {
+    QFETCH(bool, savedThereBefore);
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const QString history = directory.filePath(QStringLiteral("history")), there = QStringLiteral("map-A2");
+    SseFixture server; QVERIFY(server.Start());
+    AgentHub hub;
+    QSignalSpy events(&hub, &AgentHub::Event), finished(&hub, &AgentHub::RunFinished);
+    std::vector<AgentHub::ToolResultCallback> calls;
+    StartWaitingRound(hub, server, directory.path(), calls);
+    if (QTest::currentTestFailed()) return;
+    const auto session = hub.ForegroundSessionId();
+    const AgentSessionStore store(history);
+    if (savedThereBefore) { // 以前也另存到过那个文件，在那边另外聊过
+        auto older = store.Read(QStringLiteral("map-A"), session);
+        QVERIFY(older);
+        older->mapIdentity = there;
+        older->transcriptLog = QJsonArray{Message(QStringLiteral("user_message"), QStringLiteral("在那边问的"))};
+        QVERIFY(store.Save(*older));
+    }
+    hub.QueuePrompt(QStringLiteral("排队的"), kFixtureProvider, kFixtureModel);
+    events.clear();
+    hub.FollowMap(QStringLiteral("另存的"), QStringLiteral("map-A2|7"), there);
+    QVERIFY(hub.IsForegroundBusy());
+    QCOMPARE(hub.ForegroundSessionId(), session);
+    calls[0](QJsonObject{{QStringLiteral("ok"), true}});
+    QTRY_COMPARE_WITH_TIMEOUT(server.bodies.size(), qsizetype(3), 20000); // 这一轮做完，排着的接着发
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 15000);
+    QCOMPARE(hub.ForegroundSessionId(), session);
+    QVERIFY(!HasEvent(events, QStringLiteral("conversation_reset")) && !HasEvent(events, QStringLiteral("error")));
+    QCOMPARE(finished.size(), 2);
+    for (const auto& round : finished) QVERIFY(round.at(0).toString() == session && round.at(1).toBool());
+
+    const auto stored = StoredTranscript(history, session, there);
+    QVERIFY(Said(stored, QStringLiteral("把北门涂红")) == 1 && Said(stored, QStringLiteral("排队的")) == 1);
+    QVERIFY(AnyEvent(stored, [](const QJsonObject& event) { return event.value(QStringLiteral("type")).toString() == QStringLiteral("tool_end"); }));
+    const auto before = StoredTranscript(history, session);
+    QVERIFY(Said(before, QStringLiteral("把北门涂红")) == 1 && Said(before, QStringLiteral("排队的")) == 0);
+    int older = 0;
+    const auto listed = store.Headings(there);
+    for (const auto& heading : listed) older += Said(StoredTranscript(history, heading.id, there), QStringLiteral("在那边问的"));
+    QCOMPARE(listed.size(), savedThereBefore ? 2 : 1);
+    QCOMPARE(older, savedThereBefore ? 1 : 0);
+}
+
+// 不是作者按的停止：会话里写明为什么，停下那一步也记着。
+void AgentHubTests::aRoundStoppedByTheMapSaysWhy_data() {
+    QTest::addColumn<QString>("identity");
+    QTest::addColumn<QString>("map");
+    QTest::addColumn<QString>("reason");
+    QTest::newRow("another-map") << QStringLiteral("map-B|2") << QStringLiteral("map-B") << QStringLiteral("换了一张地图，这一轮停在这里。");
+    QTest::newRow("opened-again") << QStringLiteral("map-A|2") << QStringLiteral("map-A") << QStringLiteral("地图重新打开了，这一轮停在这里。");
+    QTest::newRow("closed") << QString() << QStringLiteral("no-map") << QStringLiteral("地图关掉了，这一轮停在这里。");
+}
+void AgentHubTests::aRoundStoppedByTheMapSaysWhy() {
+    QFETCH(QString, identity);
+    QFETCH(QString, map);
+    QFETCH(QString, reason);
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    AgentHub hub;
+    QSignalSpy events(&hub, &AgentHub::Event), finished(&hub, &AgentHub::RunFinished);
+    std::vector<AgentHub::ToolResultCallback> calls;
+    StartWaitingRound(hub, server, directory.path(), calls);
+    if (QTest::currentTestFailed()) return;
+    const auto session = hub.ForegroundSessionId();
+    hub.SetActiveMap(QStringLiteral("现在的"), identity, map);
+    const auto note = LastEvent(events, QStringLiteral("error"));
+    QVERIFY(note.value(QStringLiteral("text")).toString() == reason && note.value(QStringLiteral("notice")).toBool());
+    calls[0](QJsonObject{{QStringLiteral("ok"), true}});
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 15000);
+    QCOMPARE(finished.size(), 1);
+    QVERIFY(finished[0].at(0).toString() == session && !finished[0].at(1).toBool());
+    const auto stored = StoredTranscript(directory.filePath(QStringLiteral("history")), session);
+    QVERIFY(AnyEvent(stored, [&reason](const QJsonObject& event) {
+        return event.value(QStringLiteral("notice")).toBool() && event.value(QStringLiteral("text")).toString() == reason;
+    }));
+    QVERIFY(AnyEvent(stored, [](const QJsonObject& event) { return event.value(QStringLiteral("type")).toString() == QStringLiteral("tool_end"); }));
+    QCOMPARE(hub.ForegroundSessionId(), map == QStringLiteral("map-A") ? session : QString());
+
+    // 说一声“继续”：还是这张图就接得上，连停下那一步也知道；另一张图里什么都不带过去。
+    hub.StartPrompt(QStringLiteral("继续"), kFixtureProvider, kFixtureModel);
+    QTRY_COMPARE_WITH_TIMEOUT(server.bodies.size(), qsizetype(2), 15000);
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 15000);
+    QCOMPARE(BodyContains(server.bodies.back(), QStringLiteral("把北门涂红")), map == QStringLiteral("map-A"));
+    QCOMPARE(HasToolResult(server.bodies.back()), map == QStringLiteral("map-A"));
 }
 
 // 一句都没得到回复的一轮：重试时把提问和中途说的话都带上，附件也在。

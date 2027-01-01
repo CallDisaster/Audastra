@@ -800,7 +800,7 @@ private:
     }
 
     // 正在保存、打开、执行写命令，或刚进联机房间还没对照完：这时不读也不写。
-    [[nodiscard]] bool Busy() const { return busy_ || project_.savingMap_ || (joining_ && joining_()); }
+    [[nodiscard]] bool Busy() const { return busy_ || project_.savingMap_ || project_.mapOpening_ > 0 || (joining_ && joining_()); }
     // 后台准备时界面照常处理事件，文件监视可能正好在这期间报一次“可能变化”（比如杀毒软件碰了地图所在的文件夹）。
     // 监视只给出怀疑：回到界面线程后当场核对一遍来源，没变就继续这一笔；真变了由后面的检查照旧拒绝。
     void SettleSourceSuspicion() {

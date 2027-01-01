@@ -37,7 +37,10 @@ void MainWindow::EndOpenNotice(bool opened) {
     if (opened) openedInside_ = true;
     if (--openNesting_ > 0) return;
     openNesting_ = 0;
-    if (std::exchange(openedInside_, false)) NoteMapOpened();
+    const bool anyOpened = std::exchange(openedInside_, false);
+    // 别的程序存过、自己重新载入的，还有 h-Lua 存好再打开的，都还是这份地图：助手正干着活也接着干。
+    RefreshAgentMapContext(anyOpened && (mapReload_ == MapReload::ByItself || hluaOutputAdoption_));
+    if (anyOpened) NoteMapOpened();
 }
 
 void MainWindow::NoteMapOpened() {

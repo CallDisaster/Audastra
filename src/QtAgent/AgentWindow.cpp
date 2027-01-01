@@ -2986,7 +2986,8 @@ void AgentWindow::Private::RenderRestored(qsizetype first, qsizetype last) {
                 const bool isUser = evType == QStringLiteral("user_message");
                 const bool relayed = isUser && ev.value(QStringLiteral("relayed")).toBool();
                 if (isUser && !relayed) text = PromptForDisplay(text);
-                conversation->BeginMessage(evType == QStringLiteral("error") ? QStringLiteral("错误")
+                conversation->BeginMessage(evType == QStringLiteral("error")
+                    ? (ev.value(QStringLiteral("notice")).toBool() ? QStringLiteral("提示") : QStringLiteral("错误"))
                     : relayed ? QStringLiteral("Agent 消息（历史）")
                     : (isUser ? QStringLiteral("你（历史）") : QStringLiteral("助手（历史）")), isUser);
                 if (text.size() <= remaining) { conversation->AppendText(text); remaining -= text.size(); }
@@ -3404,12 +3405,13 @@ void AgentWindow::AppendEvent(const QJsonObject& event) {
         return;
     }
     if (type == QStringLiteral("error")) {
+        const bool notice = event.value(QStringLiteral("notice")).toBool(); // 只是说明发生了什么，不算出错
         d_->Flush();
-        d_->conversation->BeginMessage(QStringLiteral("错误"));
+        d_->conversation->BeginMessage(notice ? QStringLiteral("提示") : QStringLiteral("错误"));
         d_->conversation->AppendText(event.value(QStringLiteral("text")).toString(QStringLiteral("运行失败")));
         d_->conversation->EndMessage();
         d_->assistantOpen = false;
-        d_->SetStatus(QStringLiteral("运行失败"), true);
+        if (!notice) d_->SetStatus(QStringLiteral("运行失败"), true);
         return;
     }
     if (type == QStringLiteral("run_end")) {

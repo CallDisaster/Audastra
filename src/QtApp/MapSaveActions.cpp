@@ -439,6 +439,7 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
     War3Map::QtCommon::DiagnosticTimingScope commitTiming("save-commit");
     War3Map::QtProject::StagePreparedProjectObjectCatalog(*project_, std::move(preparedCatalog));
     const auto saved = project_->CommitMapSave(*job);
+    if (saved && !saved->inPlace) RefreshAgentMapContext(true);
     UpdateEditDirtyFlags();
     if (!saved) {
         if (job->minimapRiskAvailable && job->written.empty()) {
@@ -460,7 +461,7 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
     }
     if (EditsSaved()) DropRecoveryPoints();
     // 先登记章节来源迁移，再显示可能进入嵌套事件循环的保存提示。
-    campaignModule_->NoteChapterSaved(sourceBeforeSave, saved->target);
+    campaignModule_->NoteChapterSaved(sourceBeforeSave, project_->sourceArchivePath_);
     mapDataAction_->setEnabled(project_->mapDocument_ != nullptr);
     objectsModule_->RefreshIcons();
     objectsModule_->EnsureObjectReferenceEntries(); // 提交时的通知已按新来源建好；没建成才在这里补。

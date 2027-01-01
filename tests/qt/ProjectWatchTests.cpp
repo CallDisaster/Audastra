@@ -1,4 +1,6 @@
 #include "MainWindow.h"
+#include "AgentHub.h"
+#include "AgentTestFixtures.h"
 #include "CampaignModule.h"
 #include "LiveEditorTools.h"
 #include "ObjectModule.h"
@@ -141,12 +143,15 @@ private slots:
     void SavingAfterDrawingIgnoresTheCampaignPage();
     void OutsideSaveIsReloadedByItself();
     void OutsideSaveKeepsUnsavedEdits();
+    void SavingDoesNotStopTheAssistant();
+    void OutsideSaveDoesNotStopTheAssistant();
     void MapWhoseFileWentAwayIsWrittenAgain();
     void MapHeldByAnotherProgramIsNamedBeforeSaving();
 private:
     static bool ChangeHealth(MainWindow& window, std::int32_t health);
     static qint32 Health(const MainWindow& window);
     static bool HasCode(const MainWindow& window, const QString& code);
+    static War3Map::Agent::AgentHub* StartAssistant(MainWindow& window, const QString& folder);
 };
 
 qint32 ProjectWatchTests::Health(const MainWindow& window) {
@@ -367,6 +372,69 @@ void ProjectWatchTests::OutsideSaveIsReloadedByItself() {
     QVERIFY(Write(fixture.filePath("open.w3x"), same));
     QTest::qWait(3200);
     QVERIFY(told.isEmpty() && window.project_->archiveSession_.get() == session && window.projectNoticeBar_->isHidden());
+}
+
+// 让助手开始一轮。拿一个只等着输入的系统程序当辅助进程：不联网，也不需要 Node，十五秒内一直算在干活。
+War3Map::Agent::AgentHub* ProjectWatchTests::StartAssistant(MainWindow& window, const QString& folder) {
+    window.SetupAgentWorkspace(false);
+    auto* hub = window.findChild<War3Map::Agent::AgentHub*>();
+    const auto waiting = QDir(folder).filePath("waiting.txt");
+    if (!hub || !Write(waiting, "x")) return nullptr;
+    hub->SetHistoryDirectory(QDir(folder).filePath("history"));
+    hub->SetRuntimePaths(QDir(qEnvironmentVariable("SystemRoot")).filePath("System32/findstr.exe"), waiting);
+    auto settings = AgentTestFixtures::Settings(QStringLiteral("http://127.0.0.1:9/v1"));
+    settings.providers.front().credentialRef.clear();
+    hub->SetSettings(settings);
+    hub->StartPrompt(QStringLiteral("接着干"), settings.providers.front().id, settings.providers.front().models.front().id);
+    return hub->IsForegroundBusy() ? hub : nullptr;
+}
+
+// 助手干着活的时候存图、另存：还是这份地图，这一轮不停，会话也不换。真换了一张才停，并写明为什么。
+void ProjectWatchTests::SavingDoesNotStopTheAssistant() {
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    const auto key = QStringLiteral("mapSave/backupDirectory"); const auto backups = QSettings{}.value(key);
+    const auto restore = qScopeGuard([&] { if (backups.isValid()) QSettings{}.setValue(key, backups); else QSettings{}.remove(key); });
+    QSettings{}.setValue(key, fixture.filePath("backups"));
+    const auto map = NativePath(fixture.filePath("open.w3x")), copy = NativePath(fixture.filePath("copy.w3x")), other = NativePath(fixture.filePath("other.w3x"));
+    QVERIFY(map.wstring().find(L'/') != std::wstring::npos); // “打开”窗口和最近打开给的路径就是这种写法
+    QVERIFY(WriteMap(map, 420) && WriteMap(other, 333));
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    QVERIFY(window.OpenMapArchivePath(map));
+    auto* hub = StartAssistant(window, fixture.path()); QVERIFY(hub);
+    const auto session = hub->ForegroundSessionId(); QVERIFY(!session.isEmpty());
+    QSignalSpy events(hub, &War3Map::Agent::AgentHub::Event);
+    const auto working = [&] {
+        window.RefreshAgentMapContext(); // 平时每半秒核对一次
+        return hub->IsForegroundBusy() && hub->ForegroundSessionId() == session && !AgentTestFixtures::HasEvent(events, "error");
+    };
+    QVERIFY(window.RunMapSave({}, true, false) && working());
+    QCOMPARE(QString::fromStdWString(window.project_->sourceArchivePath_.wstring()), QString::fromStdWString(map.wstring())); // 还是打开时的写法
+    QVERIFY(window.RunMapSave(copy, false, false) && working());
+    QVERIFY(std::filesystem::equivalent(window.project_->sourceArchivePath_, copy));
+    QVERIFY(window.OpenMapArchivePath(other));
+    QVERIFY(!hub->IsForegroundBusy());
+    QCOMPARE(AgentTestFixtures::LastEvent(events, "error").value("text").toString(), QStringLiteral("换了一张地图，这一轮停在这里。"));
+}
+
+// 别的编辑器存了这张图，这边自己重新载入：助手接着干。作者自己再打开一次，才算重新开始。
+void ProjectWatchTests::OutsideSaveDoesNotStopTheAssistant() {
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    const auto map = NativePath(fixture.filePath("open.w3x"));
+    QVERIFY(WriteMap(map, 420));
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    window.reloadMapByItself_ = true;
+    QVERIFY(window.OpenMapArchivePath(map));
+    auto* hub = StartAssistant(window, fixture.path()); QVERIFY(hub);
+    const auto session = hub->ForegroundSessionId(); QVERIFY(!session.isEmpty());
+    QSignalSpy events(hub, &War3Map::Agent::AgentHub::Event);
+    QVERIFY(SaveOutside(map, 731));
+    QTRY_COMPARE_WITH_TIMEOUT(Health(window), 731, 8000);
+    window.RefreshAgentMapContext();
+    QVERIFY(hub->IsForegroundBusy() && hub->ForegroundSessionId() == session && !AgentTestFixtures::HasEvent(events, "error"));
+    QVERIFY(window.OpenMapArchivePath(map));
+    QVERIFY(!hub->IsForegroundBusy());
+    QCOMPARE(AgentTestFixtures::LastEvent(events, "error").value("text").toString(), QStringLiteral("地图重新打开了，这一轮停在这里。"));
+    QCOMPARE(hub->ForegroundSessionId(), session); // 会话还是那一个，说“继续”就接着来
 }
 
 // 这边有没存的修改：什么都不丢，由作者决定留哪一份。

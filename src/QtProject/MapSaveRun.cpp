@@ -532,8 +532,10 @@ std::optional<MapCopySaveResult> EditorProject::CommitMapSave(MapSaveJob& job) {
     std::filesystem::path nextSourcePath, nextLuaSource;
     QtCommon::DiagnosticTimingScope documentTiming("save-commit-document");
     try {
-        nextSourcePath = job.written;
-        if (luaMapTarget_) nextLuaSource = job.written;
+        // 写回原处，地图就还在打开时说的那个地方。写出的路径是系统给的写法，斜杠、大小写、联接目录都可能和打开时不同，
+        // 换过去的话，按路径认地图的地方会以为换了一张图：内置助手正在跑的一轮就会停掉。
+        nextSourcePath = job.inPlace ? sourceArchivePath_ : job.written;
+        if (luaMapTarget_) nextLuaSource = nextSourcePath;
         if (job.terrainSavePlan) {
             if (!mapEdits_)
                 return rejectStaleCommit(tr("TERRAIN_PATHING_COMMIT_STALE"), tr("前台地形会话已失效"));

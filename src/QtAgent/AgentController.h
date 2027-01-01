@@ -24,7 +24,10 @@ public:
     // 会话的界面事件流：有 transcript_log 用它，旧会话从 messages 提取。
     [[nodiscard]] static QJsonArray SessionTranscript(const AgentSession& session);
     void SetSettings(const AgentSettings& settings);
+    // identity 认的是打开着的这份文档，conversationIdentity 认的是文件，会话按它存。换了就停下正在跑的一轮，并在会话里写明原因。
     void SetActiveMap(QString title, QString identity, QString conversationIdentity = {});
+    // 另存为、自己重新载入：还是这份地图。正在跑的一轮接着跑，打开着的会话跟到新文件名下。
+    void FollowMap(QString title, QString identity, QString conversationIdentity = {});
     using ToolResultCallback = std::function<void(QJsonObject)>;
     void SetToolDispatcher(std::function<QJsonObject(QString, QJsonObject)> dispatcher);
     // 异步工具派发器：耗时工具可在后台线程执行，通过 callback 回到控制器线程返回结果，不阻塞界面事件循环。

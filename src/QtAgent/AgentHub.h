@@ -34,6 +34,8 @@ public:
     void SetSettings(const AgentSettings& settings);
     // 地图或会话作用域变化时停止全部运行，后台控制器停止后回收；前台控制器沿用原单会话语义。
     void SetActiveMap(QString title, QString identity, QString conversationIdentity = {});
+    // 另存为、自己重新载入以后还是这份地图：什么都不停，会话和等着发的消息跟着走。
+    void FollowMap(QString title, QString identity, QString conversationIdentity = {});
     void SetToolDispatcher(std::function<QJsonObject(QString, QJsonObject)> dispatcher);
     void SetAsyncToolDispatcher(std::function<void(QString, QJsonObject, ToolResultCallback)> dispatcher);
     // 返回 true 的工具经共用 FIFO 串行派发；未设置时全部串行。外部 MCP 工具可不经 FIFO。

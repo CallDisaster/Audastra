@@ -455,9 +455,10 @@ public:
     }
 
     bool SaveHistory() {
-        if (discardState) return true;
-        if (!pendingState || !IsCompleteAgentTranscript(candidateHistory) || !currentSession || currentSession->id != taskBinding) return false;
-        auto session = *currentSession;
+        // 换了图、还在收尾的一轮：说过的话仍记在它自己那张图的会话里。
+        auto& owner = leavingSession ? leavingSession : currentSession;
+        if (!pendingState || !IsCompleteAgentTranscript(candidateHistory) || !owner || owner->id != taskBinding) return false;
+        auto session = *owner;
         session.providerId = taskProvider; session.modelId = taskModel;
         session.updatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
         session.messages = candidateHistory;
@@ -486,7 +487,9 @@ public:
         if (!AgentSessionStore(historyDirectory).Save(session, nullptr, &writtenLog)) return false;
         session.transcriptLog = writtenLog;
         if (!activeTranscriptLog.isEmpty()) activeTranscriptLog = writtenLog;
-        currentSession = std::move(session); memoryBinding = taskBinding; history = candidateHistory;
+        owner = std::move(session);
+        if (leavingSession) return true;
+        memoryBinding = taskBinding; history = candidateHistory;
         return true;
     }
 
@@ -616,6 +619,7 @@ public:
         ++activeToolToken;
         toolExecuting = false;
         completing = false;
+        leavingSession.reset();
         emit q->BusyChanged(false);
         RefreshConversations(std::exchange(restoreAfterRun, false));
         // 运行中确认未送达的消息要等空闲后才能补投：现在再通知一次宿主。
@@ -625,6 +629,7 @@ public:
     // ---- 转交消息去向 ----
 
     QString TaskSessionMap() const {
+        if (leavingSession) return leavingSession->mapIdentity;
         return currentSession && currentSession->id == taskBinding ? currentSession->mapIdentity : sessionMap;
     }
 
@@ -856,7 +861,7 @@ public:
         taskMap = mapIdentity; taskProvider = providerId; taskModel = modelId; taskBinding = binding;
         taskProviderSettings = *provider;
         compactingTask = false; stepLimitReached = false;
-        discardState = false; stopRequested = false; recordingFailed = false;
+        stopRequested = false; recordingFailed = false;
         pendingToolCalls.clear(); ++activeToolToken; toolExecuting = false;
         dispatchedIds.clear(); toolDurations.clear(); loggedBytes = 0; pendingSteers.clear(); steeredIds.clear(); unrecordedSteers.clear();
         activeThinkingBuffer.clear(); activeAssistantBuffer.clear();
@@ -987,7 +992,7 @@ public:
         taskBinding = currentSession->id;
         if (provider) taskProviderSettings = *provider;
         compactingTask = true; stepLimitReached = false;
-        discardState = false; stopRequested = false; recordingFailed = false;
+        stopRequested = false; recordingFailed = false;
         pendingToolCalls.clear(); ++activeToolToken; toolExecuting = false;
         activeThinkingBuffer.clear(); activeAssistantBuffer.clear();
         activeTranscriptLog = !currentSession->transcriptLog.isEmpty() ? currentSession->transcriptLog : HistoryUiEvents(messages);
@@ -1394,6 +1399,74 @@ public:
         emit q->StopRequested();
     }
 
+    // 不是作者按的停止：在这一轮里写明为什么，不让它看着像自己停了。
+    void StopBecause(const QString& reason) {
+        if (!busy || completing) return;
+        if (!stopRequested) {
+            FlushStreamingTranscriptBuffers();
+            const QJsonObject note{{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("notice"), true}, {QStringLiteral("text"), reason}};
+            auto recorded = note;
+            recorded.insert(QStringLiteral("historical"), true);
+            activeTranscriptLog.append(recorded);
+            Publish(note);
+        }
+        Stop();
+    }
+
+    void SetActiveMap(QString title, QString identity, QString conversationIdentity) {
+        const bool runtimeChanged = mapIdentity != identity, changed = sessionMap != conversationIdentity;
+        if (runtimeChanged) {
+            StopBecause(identity.isEmpty() ? QStringLiteral("地图关掉了，这一轮停在这里。")
+                : changed ? QStringLiteral("换了一张地图，这一轮停在这里。") : QStringLiteral("地图重新打开了，这一轮停在这里。"));
+            if (busy && currentSession && currentSession->id == taskBinding) leavingSession = std::move(currentSession);
+        }
+        if (runtimeChanged || changed) { currentSession.reset(); memoryBinding.clear(); history = {}; }
+        if (runtimeChanged) lateToolNotices.clear();
+        mapTitle = std::move(title); mapIdentity = std::move(identity); sessionMap = std::move(conversationIdentity);
+        if (changed && busy) restoreAfterRun = true;
+        if (changed || runtimeChanged) RefreshConversations(true);
+    }
+
+    static bool StartsWith(const QJsonArray& log, const QJsonArray& beginning) {
+        if (beginning.size() > log.size()) return false;
+        for (qsizetype i = 0; i < beginning.size(); ++i) if (log.at(i) != beginning.at(i)) return false;
+        return true;
+    }
+
+    // 另存为、自己重新载入以后还是这份地图：会话跟着走，正在跑的一轮接着跑。旧的修订号由工具各自核对。
+    void FollowMap(QString title, QString identity, QString conversationIdentity) {
+        bool restore = !currentSession; // 窗口里没有会话：新文件名下要是有，就显示它
+        if (currentSession && sessionMap != conversationIdentity && currentSession->mapIdentity == sessionMap) {
+            const AgentSessionStore store(historyDirectory);
+            auto copy = *currentSession;
+            copy.mapIdentity = conversationIdentity;
+            copy.migratedFrom.clear();
+            // 以前也另存到过那个文件、之后在那边接着聊过：那一份换个编号留着，不盖掉。
+            if (auto there = store.Read(conversationIdentity, copy.id); there && !StartsWith(copy.transcriptLog, there->transcriptLog)) {
+                there->id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                (void)store.Save(*there);
+            }
+            QString error;
+            if (store.Save(copy, &error)) {
+                selectedSessions.insert(conversationIdentity, copy.id);
+                currentSession = std::move(copy);
+            } else {
+                restore = true;
+                Publish({{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("text"), error}});
+            }
+        }
+        if (toolInFlight && toolInFlight->taskMap == mapIdentity) {
+            toolInFlight->taskMap = identity;
+            toolInFlight->sessionMap = conversationIdentity;
+        }
+        for (auto* steers : {&pendingSteers, &unsettledSteers, &droppedSteers, &unrecordedSteers})
+            for (auto& steer : *steers) if (steer.bindingMap == sessionMap) steer.bindingMap = conversationIdentity;
+        if (busy && taskMap == mapIdentity) taskMap = identity;
+        mapTitle = std::move(title); mapIdentity = std::move(identity); sessionMap = std::move(conversationIdentity);
+        if (restore && busy) restoreAfterRun = true;
+        RefreshConversations(restore);
+    }
+
     void NewConversation() {
         if (busy) {
             Publish({{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("text"),
@@ -1564,6 +1637,7 @@ public:
     QJsonArray history, candidateHistory, activeTranscriptLog;
     QString activeThinkingBuffer, activeAssistantBuffer;
     std::optional<AgentSession> currentSession;
+    std::optional<AgentSession> leavingSession; // 换了图以后还在收尾的那一轮所在的会话
     QHash<QString, QString> selectedSessions;
     QSet<QString> toolIds, dispatchedIds;
     QSet<QString> steeredIds;     // 本轮里模型已经看到的作者引导
@@ -1573,7 +1647,7 @@ public:
     QFile eventLog;
     qint64 loggedBytes = 0, eventSequence = 0;
     bool ready = false, busy = false, taskSent = false, stopRequested = false, toolExecuting = false,
-        pendingState = false, discardState = false, recordingFailed = false, completing = false,
+        pendingState = false, recordingFailed = false, completing = false,
         compactingTask = false, stepLimitReached = false;
     bool restoreAfterRun = false; // 运行中换了地图：停下来以后窗口换到新地图的会话
 };
@@ -1621,23 +1695,18 @@ void AgentController::SetSettings(const AgentSettings& settings) {
         && provider.baseUrl == impl_->taskProviderSettings.baseUrl && provider.protocol == impl_->taskProviderSettings.protocol
         && provider.credentialRef == impl_->taskProviderSettings.credentialRef)
         for (const auto& model : provider.models) if (model.id == impl_->taskModel && model.enabled) found = true;
-    if (!available || !found) impl_->Stop();
+    if (!available) impl_->StopBecause(QStringLiteral("内置 AI 关掉了，这一轮停在这里。"));
+    else if (!found) impl_->StopBecause(QStringLiteral("正在用的模型改过或停用了，这一轮停在这里。"));
 }
 
 void AgentController::SetActiveMap(QString title, QString identity, QString conversationIdentity) {
     if (conversationIdentity.isEmpty()) conversationIdentity = identity;
-    const bool runtimeChanged = impl_->mapIdentity != identity;
-    if (runtimeChanged) {
-        impl_->memoryBinding.clear(); impl_->history = {}; impl_->currentSession.reset(); impl_->discardState = true;
-        impl_->lateToolNotices.clear();
-        impl_->Stop();
-    }
-    const bool changed = impl_->sessionMap != conversationIdentity;
-    if (changed) { impl_->currentSession.reset(); impl_->memoryBinding.clear(); impl_->history = {}; }
-    impl_->mapTitle = std::move(title); impl_->mapIdentity = std::move(identity);
-    impl_->sessionMap = std::move(conversationIdentity);
-    if (changed && impl_->busy) impl_->restoreAfterRun = true;
-    if (changed || runtimeChanged) impl_->RefreshConversations(true);
+    impl_->SetActiveMap(std::move(title), std::move(identity), std::move(conversationIdentity));
+}
+
+void AgentController::FollowMap(QString title, QString identity, QString conversationIdentity) {
+    if (conversationIdentity.isEmpty()) conversationIdentity = identity;
+    impl_->FollowMap(std::move(title), std::move(identity), std::move(conversationIdentity));
 }
 
 void AgentController::SetToolDispatcher(std::function<QJsonObject(QString, QJsonObject)> dispatcher) { impl_->dispatcher = std::move(dispatcher); }

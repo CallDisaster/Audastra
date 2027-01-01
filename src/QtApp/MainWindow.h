@@ -286,7 +286,8 @@ private:
     std::function<bool()> productUpdateExit_;
     QThread* productWorker_ = nullptr;
     QPointer<QDialog> productUpdateNotice_;
-    void RefreshAgentMapContext();
+    void RefreshAgentMapContext(bool sameMap = false); // sameMap：刚另存为、自己重新载入，还是这份地图，助手接着干
+    [[nodiscard]] bool AssistantToolRunning() const;
     void StopAgentWorkspace();
     War3Map::Modules::WorldFrameRecorder* worldFrameRecorder_ = nullptr;
     struct ArchiveOpenBinding;

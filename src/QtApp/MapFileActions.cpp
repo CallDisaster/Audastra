@@ -62,7 +62,8 @@ QString MainWindow::WhyKeepMap() const {
 bool MainWindow::BusyForReload() const {
     return QApplication::mouseButtons() != Qt::NoButton || QApplication::activeModalWidget() || QApplication::activePopupWidget()
         || project_->savingMap_ || project_->mapOpening_ > 0 || changesChecking_ || recoveryExitWaiting_
-        || project_->HasPendingTerrainCommit() || EditingCell() || (worldModule_ && !worldModule_->PrepareNavigationLeave());
+        || project_->HasPendingTerrainCommit() || EditingCell() || AssistantToolRunning()
+        || (worldModule_ && !worldModule_->PrepareNavigationLeave());
 }
 
 void MainWindow::ReloadMapWhenFree() {

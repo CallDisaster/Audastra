@@ -527,7 +527,7 @@ void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
     if (readUserConfiguration) state->memory->UseDefaultGlobalMemoryPath();
     state->externalMcp = std::make_unique<War3Map::Agent::ExternalMcpManager>();
     state->externalMcp->SetCredentialStore(&state->credentials);
-    state->hub = std::make_unique<War3Map::Agent::AgentHub>();
+    state->hub = std::make_unique<War3Map::Agent::AgentHub>(state);
     state->hub->SetSystemPrompt(BaseSystemPrompt());
     const auto skills = LoadSkillsPayload();
     state->hub->SetSkillsPrompt(skills.prompt, skills.items);
@@ -664,8 +664,11 @@ void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
     RefreshAgentMapContext();
 }
 
-void MainWindow::RefreshAgentMapContext() {
-    if (!aiWorkspace_) return;
+bool MainWindow::AssistantToolRunning() const { return aiWorkspace_ && aiWorkspace_->tools->Writing(); }
+
+void MainWindow::RefreshAgentMapContext(bool sameMap) {
+    // 正在打开、正在换成刚存好的文件：中间那几步既不是旧图也不是新图，做完再告诉助手。
+    if (!aiWorkspace_ || openNesting_ > 0 || project_->mapOpening_ > 0) return;
     const auto path = project_->sourceArchivePath_.empty() ? project_->projectRoot_ : project_->sourceArchivePath_;
     const auto mapPathString = path.empty() ? QString() : QString::fromStdWString(path.wstring());
     if (aiWorkspace_->memory) aiWorkspace_->memory->SetMapSourcePath(mapPathString);
@@ -674,7 +677,8 @@ void MainWindow::RefreshAgentMapContext() {
         + QString::number(project_->editRevision_.Generation());
     const auto conversationIdentity = path.empty() ? QStringLiteral("forge:no-map")
         : QDir::cleanPath(QFileInfo(mapPathString).absoluteFilePath()).toCaseFolded();
-    aiWorkspace_->hub->SetActiveMap(title, identity, conversationIdentity);
+    if (sameMap) aiWorkspace_->hub->FollowMap(title, identity, conversationIdentity);
+    else aiWorkspace_->hub->SetActiveMap(title, identity, conversationIdentity);
     if (aiWorkspace_->window) {
         aiWorkspace_->window->SetActiveMap(title, identity);
         aiWorkspace_->window->SetMapSummary(statusModCount_ ? statusModCount_->text() : QString());
