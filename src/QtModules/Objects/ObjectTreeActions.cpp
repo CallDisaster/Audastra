@@ -78,9 +78,16 @@ void ObjectModule::RebuildObjectTree() {
             object.searchName = ObjectSearchText(object.name, shown != nullptr ? shown->ownName : U8(entry.nameParts.name));
             if (showRawFields_->isChecked()) object.name = object.id;
             object.iconPath = showRawFields_->isChecked() ? QString{} : shown != nullptr ? shown->iconPath : U8(entry.iconPath);
-            object.folders = ClassifyStandard(entry);
-            object.fallbackIcon = categoryIcon(entry.category);
-            if (object.modified) object.tooltip = tr("已修改 %1 个字段").arg(record->modifications.size());
+            if (object.modified) {
+                // 和原版编辑器一样按改过以后的值分文件夹：种族改成兽族的圣骑士就在兽族里。
+                const auto chain = ResolveObjectInheritance(*document, entry.key, catalog);
+                object.folders = ClassifyCustom(chain, type, entry.key.rawcode);
+                object.fallbackIcon = categoryIcon(CategoryCode(type, CustomLookup(chain)));
+                object.tooltip = tr("已修改 %1 个字段").arg(record->modifications.size());
+            } else {
+                object.folders = ClassifyStandard(entry);
+                object.fallbackIcon = categoryIcon(entry.category);
+            }
             objects.push_back(std::move(object));
         }
     }

@@ -239,6 +239,7 @@ private slots:
     void StockTableListsFieldsTheGameLeavesOut();
     void NewObjectsAreNamedLikeInTheWorldEditor();
     void ObjectsAreFoundByTheirOwnNameToo();
+    void ChangedStockObjectsMoveToTheirNewFolder();
     void ToolFolderTipIsShownWithTheAbility();
     void GeneratedDocumentReplacementPreservesSelectionAndRebindsUndo();
     void MapFieldNamesUseSharedStringResolutionWithoutWritingRawValues();
@@ -779,6 +780,47 @@ void ObjectDirectEditTests::ObjectsAreFoundByTheirOwnNameToo() {
     const ObjectKey created{ObjectType::Unit, "u000"};
     QVERIFY(project.objectDocuments_[0]->FindObject(created));
     QCOMPARE(ResolveProjectObjectPresentation(project, created).name, own + QStringLiteral(" (测试)"));
+}
+
+// 原版物体改了种族、改成特殊单位，目录里就换到新的文件夹，还选着、看得见；撤销以后回到原来的地方。
+void ObjectDirectEditTests::ChangedStockObjectsMoveToTheirNewFolder() {
+    War3Map::Tests::ObjectCommandsFixture fixture(false, false, true);
+    QTemporaryDir workspace;
+    QVERIFY(workspace.isValid());
+    War3Map::QtProject::EditorProject project;
+    QVERIFY(InstallSevenKinds(project, fixture, workspace.path()));
+    War3Map::Modules::ObjectModule module(project);
+    auto* page = module.Widget();
+    page->resize(1200, 700);
+    page->show();
+    module.objectFieldModel_->SetContext(project.standardCatalog_.get(), project.objectFieldSchema_.get());
+    module.UpdateObjectReferenceEntries();
+    module.ShowObjectType(0);
+    auto* tree = module.objectTree_;
+    const auto at = [tree] { return tree->Find(QStringLiteral("unit"), QStringLiteral("u001")); };
+    const auto folders = [&at] {
+        QStringList labels;
+        for (auto folder = at().parent(); folder.isValid(); folder = folder.parent())
+            labels.prepend(folder.data().toString().section(QLatin1Char(' '), 0, 0));
+        return labels.join(QLatin1Char('/'));
+    };
+    const auto human = QStringLiteral("标准单位/人族/战役/单位");
+    QCOMPARE(folders(), human);
+    module.standardObjectBrowser_->SetCurrentId(QStringLiteral("u001"));
+
+    QVERIFY(module.CommitStandardFieldValue(QStringLiteral("u001"), QStringLiteral("urac:0:0:0"), QStringLiteral("orc")));
+    QTRY_COMPARE(folders(), QStringLiteral("标准单位/兽族/战役/单位"));
+    QVERIFY(tree->Current() == (std::pair{QStringLiteral("u001"), false}));
+    QVERIFY(tree->View()->isExpanded(at().parent()));
+    // 摆放面板用的是同一套分类。
+    const auto placed = War3Map::QtApp::ResolveObjectViewClassification(project, {ObjectType::Unit, "u001"}).folders;
+    QCOMPARE(placed.join(QLatin1Char('/')), QStringLiteral("兽族/战役/单位"));
+
+    QVERIFY(module.CommitStandardFieldValue(QStringLiteral("u001"), QStringLiteral("uspe:0:0:0"), QStringLiteral("1")));
+    QTRY_COMPARE(folders(), QStringLiteral("标准单位/兽族/战役/特殊"));
+    project.objectUndoStacks_[0]->undo();
+    project.objectUndoStacks_[0]->undo();
+    QTRY_COMPARE(folders(), human);
 }
 
 // 改完值按回车，字段表停在原来的地方：正改的那一行还选着，在屏幕上的位置也没动。
