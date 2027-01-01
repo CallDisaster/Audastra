@@ -29,6 +29,7 @@ struct Fixture {
     std::set<std::string> unclear; // 这些没有确定的引用，只是代码里查不清
     std::vector<ObjectDeletionAssessment> asked; // 宿主要去问作者的
     int asks = 0;
+    std::size_t together = 0; // 查引用时说是和几个一起删
     ObjectToolHost host;
     Fixture() {
         host.identity = [&] { return QJsonObject{{"project_identity", "synthetic-map"}, {"revision", QString::number(revision)}}; };
@@ -41,7 +42,8 @@ struct Fixture {
             *document = plan.after; ++revision; ++commits; return Status::Ok();
         };
         host.needsAuthor = [&](std::vector<ObjectDeletionAssessment> found) { asked = std::move(found); ++asks; };
-        host.audit = [&](const ObjectKey& key) {
+        host.audit = [&](const ObjectKey& key, std::span<const ObjectKey> batch) {
+            together = batch.size();
             ObjectDeletionAssessment audit; audit.subject = key;
             if (unclear.contains(key.rawcode)) {
                 audit.reasons.push_back({"possible-script-reference", "war3map.j", "代码里有同样的编号"});
@@ -357,6 +359,7 @@ void DeletionIsLeftToTheAuthor() {
     const auto both = remove({{"ids", QJsonArray{"U001", "U002", "U001"}}});
     const auto audits = both.value("reference_audits").toArray();
     Require(Code(both) == kObjectDeletionNeedsAuthor && f.asks == 2 && f.asked.size() == 2 && audits.size() == 2, "several are offered together, each one once");
+    Require(f.together == 2, "the search knows that they go together");
     Require(audits[1].toObject().value("id") == "U002" && audits[1].toObject().value("possible_references").toArray().size() == 64
         && audits[1].toObject().value("truncated").toBool() && !both.contains("reference_audit"), "each with its own list");
     const auto mixed = remove({{"ids", QJsonArray{"U001", "U003", "U009"}}});

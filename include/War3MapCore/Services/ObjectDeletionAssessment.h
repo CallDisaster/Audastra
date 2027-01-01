@@ -65,10 +65,12 @@ struct ObjectDeletionAssessment {
 // 无论静态索引是否零命中，当前 ProjectReferenceInputs 均不携带可信的脚本来源/动态值证明，
 // suppliedScripts 仅供定位候选文本，不能证明脚本清单或动态表达式完整。
 // 因此此实现只能返回 BlockedReferences 或 BlockedUnknown，绝不将结果用于取得删除令牌。
+// together：这一次一起删掉的物体。它自己和它们的字段也跟着没了，里面的引用不算还在用。
 [[nodiscard]] ObjectDeletionAssessment AssessObjectDeletion(
     const ProjectReferenceInputs& inputs,
     const ObjectData::ObjectKey& subject,
     std::span<const ScriptSourceInput> suppliedScripts = {},
-    const ObjectDeletionPrebuilt& prebuilt = {});
+    const ObjectDeletionPrebuilt& prebuilt = {},
+    std::span<const ObjectData::ObjectKey> together = {});
 
 } // namespace War3Map::Services

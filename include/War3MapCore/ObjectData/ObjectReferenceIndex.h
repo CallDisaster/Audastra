@@ -40,6 +40,9 @@ enum class IndexedReferenceOrigin : std::uint8_t {
     PlacedInventoryItem,
     PlacedDropItem,
     RandomUnitChoice,
+    Technology,      // 地图设置：各玩家能研究到几级的科技，不能用的单位、物品、技能
+    RandomUnitTable, // 地图设置：随机单位组
+    RandomItemTable, // 地图设置：随机物品表
 };
 
 // targetTypes 是按 ObjectType 排序的候选类型。只有一项且 exactType=true 才是
@@ -52,7 +55,7 @@ struct IndexedObjectReference {
     std::string memberName;
     std::string location;
     // 结构化来源，供界面分组与跳转：物编父对象 / 字段时为所属对象与字段 ID，
-    // 放置实例时为实例序号（特殊装饰物同样使用其序号）。
+    // 放置实例时为实例序号（特殊装饰物同样使用其序号），随机表时 fieldId 是表的名字。
     std::optional<ObjectKey> ownerObject;
     std::string fieldId;
     std::optional<std::size_t> placementIndex;

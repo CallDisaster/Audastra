@@ -4,6 +4,7 @@
 #include "War3MapCore/Services/ObjectCommands.h"
 
 #include <functional>
+#include <span>
 #include <vector>
 
 namespace War3Map::Mcp {
@@ -13,7 +14,8 @@ struct ObjectToolHost {
     std::function<QJsonObject()> identity;
     std::function<Result<Services::ObjectCommandContext>(ObjectData::ObjectType)> context;
     std::function<Status(const Services::ObjectCommandPlan&)> commit;
-    std::function<Services::ObjectDeletionAssessment(const ObjectData::ObjectKey&)> audit;
+    // 第二个参数是这一次要一起删的那一批，它们之间的引用不算。
+    std::function<Services::ObjectDeletionAssessment(const ObjectData::ObjectKey&, std::span<const ObjectData::ObjectKey>)> audit;
     // 要删的都查过，只差作者点头时叫一次，交出查到的；工具照样返回“要作者决定”。没有作者可问的地方不接。
     std::function<void(std::vector<Services::ObjectDeletionAssessment>)> needsAuthor;
     // YDWE / KKWE 目录里带的技能说明；没有时返回空，不接也行。

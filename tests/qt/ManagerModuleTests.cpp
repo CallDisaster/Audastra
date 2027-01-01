@@ -2,13 +2,17 @@
 #include "ManagerModule.h"
 #include "ManagerRows.h"
 #include "Modules/ModuleHost.h"
+#include "UsageText.h"
 
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
+#include "War3MapCore/ObjectData/ObjectFieldSchema.h"
 #include "War3MapCore/MapDocument.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
+#include "War3MapCore/MapData/MapSettings.h"
 #include "War3MapCore/Trigger/TriggerDocument.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
+#include "../MapDataFixtures.h"
 
 #include <QApplication>
 #include <QComboBox>
@@ -30,6 +34,7 @@
 #include <QUndoStack>
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 using namespace War3Map;
@@ -129,6 +134,7 @@ class ManagerModuleTests final : public QObject {
     Q_OBJECT
 private slots:
     void PagesFiltersAndDetail();
+    void ObjectFieldsCountAsUse();
     void ReferenceNavigationRequiresUniqueDefinitionNotResolvedName();
     void NativeObjectsShowResolvedNamesAndCurrentStrings();
     void NavigationBookmarkRestoresExactKeyFilterAndScroll();
@@ -397,6 +403,70 @@ void ManagerModuleTests::NavigationBookmarkBoundsVariableIdentityMetadata() {
     QCOMPARE(module.SaveViewState(), before);
     project.triggerDocument_->variables = base;
     QVERIFY(module.CaptureNavigationBookmark() == saved);
+}
+
+// 别的物体的字段里写着它，就是在用。魔法效果和可破坏物可以是同一个编号，各算各的。
+void ManagerModuleTests::ObjectFieldsCountAsUse() {
+    using ObjectData::ObjectType;
+    QtProject::EditorProject project; Fill(project);
+    const std::string head = "ID;PWXL\nC;X1;Y1;K\"ID\"\nC;X2;K\"field\"\nC;X3;K\"slk\"\nC;X4;K\"type\"\nC;X5;K\"displayName\"\n";
+    const std::string unitFields = head + "C;X1;Y2;K\"uabi\"\nC;X2;K\"abilList\"\nC;X3;K\"UnitAbilities\"\nC;X4;K\"abilityList\"\nC;X5;K\"普通技能\"\nE\n";
+    const std::string abilityFields = head + "C;X1;Y2;K\"abuf\"\nC;X2;K\"BuffID\"\nC;X3;K\"AbilityData\"\nC;X4;K\"buffList\"\nC;X5;K\"附加效果\"\nE\n";
+    ObjectData::ObjectFieldSchemaOptions options;
+    options.sources = {{ObjectType::Unit, "unit.slk"}, {ObjectType::Ability, "ability.slk"}};
+    options.stringFiles.clear(); options.worldEditDataFile.clear(); options.unitEditorDataFile.clear();
+    auto schema = ObjectData::ObjectFieldSchema::Load([&](const std::string& path) {
+        const auto bytes = std::as_bytes(std::span(path == "unit.slk" ? unitFields : abilityFields));
+        return Result<std::vector<std::byte>>::Success({bytes.begin(), bytes.end()});
+    }, options);
+    QVERIFY(schema.Succeeded());
+    project.objectFieldSchema_ = std::make_unique<ObjectData::ObjectFieldSchema>(std::move(*schema.value));
+    const auto install = [&](ObjectType type, std::string_view text) {
+        auto parsed = ObjectData::LniObjectCodec(type).Parse(std::as_bytes(std::span(text.data(), text.size())));
+        project.objectDocuments_[static_cast<std::size_t>(type)].reset(dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.release()));
+    };
+    install(ObjectType::Unit, "[h000]\n_parent=\"hfoo\"\nuabi=\"AInv,A000\"\n");
+    install(ObjectType::Ability, "[A000]\n_parent=\"AHbz\"\nabuf=\"B000\"\n[A001]\n_parent=\"AHbz\"\n");
+    install(ObjectType::Buff, "[B000]\n_parent=\"BHbz\"\n");
+    install(ObjectType::Destructable, "[B000]\n_parent=\"LTlt\"\n");
+    install(ObjectType::Item, "[I000]\n_parent=\"rat9\"\n");
+    auto settings = MapData::MapSettings::Parse(MapDataFixtures::FullMapSettingsV25().bytes);
+    QVERIFY(settings.Succeeded());
+    for (auto& set : settings.value->custom->randomItems.at(0).sets) std::memcpy(set.at(0).id.data(), "I000", 4);
+    const auto settingsBytes = settings.value->Serialize();
+    QVERIFY(settingsBytes.Succeeded());
+    project.mapDocument_ = std::make_unique<MapDocument>(MapDocument::FromMembers(
+        std::vector<MapArchiveMember>{{"war3map.w3i", *settingsBytes.value}}));
+
+    Modules::ManagerModule module(project);
+    auto* page = module.Widget(); page->show();
+    auto* table = page->findChild<QTreeWidget*>("managerTable");
+    auto* filter = page->findChild<QComboBox*>("managerFilter");
+    const auto details = [&] {
+        QStringList text;
+        for (QTreeWidgetItemIterator item(page->findChild<QTreeWidget*>("managerDetail")); *item; ++item) text << (*item)->text(0);
+        return text.join(QLatin1Char('\n'));
+    };
+    const auto unused = [&] { filter->setCurrentIndex(filter->findData("unused")); return Column(table, 1); };
+    QVERIFY(module.Reveal({"manager", "object", "ability:A000", {}}));
+    QVERIFY2(details().contains(QStringLiteral("被引用（1）")) && details().contains(QStringLiteral("字段 普通技能"))
+        && !details().contains(QStringLiteral("可能引用")), qPrintable(details()));
+    QVERIFY2(details().contains(QStringLiteral("使用了（1）")) && details().contains(QStringLiteral("魔法效果 · B000")), qPrintable(details()));
+    QVERIFY(page->findChild<QLabel*>("managerWarning")->text().contains(QStringLiteral("还在被使用，不能删除")));
+    QCOMPARE(unused(), QStringList{"A001"});
+    QVERIFY(module.Reveal({"manager", "object", "buff:B000", {}}));
+    QVERIFY2(details().contains(QStringLiteral("字段 附加效果")), qPrintable(details()));
+    QCOMPARE(unused(), QStringList{});
+    QVERIFY(module.Reveal({"manager", "object", "destructable:B000", {}}));
+    QVERIFY2(details().contains(QStringLiteral("被引用（0）")), qPrintable(details()));
+    QCOMPARE(unused(), QStringList{"B000"});
+    // 地图设置的随机物品表里写着它，也是在用，点过去就是那一页。
+    QVERIFY(module.Reveal({"manager", "object", "item:I000", {}}));
+    QVERIFY2(details().contains(QStringLiteral("被引用（1）")) && details().contains(QStringLiteral("随机物品表 Loot")), qPrintable(details()));
+    const auto uses = project.References().UsagesOf(std::vector<std::string>{"I000"});
+    QVERIFY(uses.size() == 1);
+    const auto target = Modules::UsageTarget(project, *uses[0]);
+    QVERIFY(target && target->module == "map-settings" && target->kind == "tech");
 }
 
 void ManagerModuleTests::ReferenceNavigationRequiresUniqueDefinitionNotResolvedName() {

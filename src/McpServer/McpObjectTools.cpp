@@ -245,20 +245,20 @@ QJsonObject DeletionRefusal(const QJsonObject& arguments, ObjectType type, const
         return Failure("OBJECT_ARGUMENT_REQUIRED", "id 和 ids 写一个：删一个写 id，一次删几个写 ids。");
     if (many.size() > kDeletionsAtOnce)
         return Failure("OBJECT_DELETE_TOO_MANY", "一次最多删 " + std::to_string(kDeletionsAtOnce) + " 个，作者才看得过来；分几次来。");
-    std::vector<std::string> ids;
+    std::vector<ObjectKey> subjects;
     for (const auto& id : many.isEmpty() ? QJsonArray{arguments.value("id")} : many)
-        if (const auto text = id.toString().toStdString(); std::ranges::find(ids, text) == ids.end()) ids.push_back(text);
+        if (const ObjectKey key{type, id.toString().toStdString()}; std::ranges::find(subjects, key) == subjects.end()) subjects.push_back(key);
     std::vector<ObjectDeletionAssessment> audited;
     Status blocked, undecided;
     QJsonArray reports;
-    for (const auto& id : ids) {
-        auto assessment = host.audit({type, id});
-        const auto plan = PlanObjectDeletion(context, id, assessment);
+    for (const auto& subject : subjects) {
+        auto assessment = host.audit(subject, subjects);
+        const auto plan = PlanObjectDeletion(context, subject.rawcode, assessment);
         const bool asks = !plan.diagnostics.empty() && plan.diagnostics.front().code == kObjectDeletionNeedsAuthor;
         auto& list = asks ? undecided : blocked;
         list.diagnostics.insert(list.diagnostics.end(), plan.diagnostics.begin(), plan.diagnostics.end());
-        auto report = AuditJson(assessment, std::max<qsizetype>(8, 128 / static_cast<qsizetype>(ids.size())));
-        report.insert("id", QString::fromStdString(id));
+        auto report = AuditJson(assessment, std::max<qsizetype>(8, 128 / static_cast<qsizetype>(subjects.size())));
+        report.insert("id", QString::fromStdString(subject.rawcode));
         reports.append(report);
         audited.push_back(std::move(assessment));
     }

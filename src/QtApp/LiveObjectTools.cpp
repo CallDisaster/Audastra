@@ -34,9 +34,9 @@ public:
             },
             [this](ObjectType type) { return Context(type); },
             [this](const Services::ObjectCommandPlan& plan) { return Commit(plan); },
-            [this](const ObjectKey& key) {
+            [this](const ObjectKey& key, std::span<const ObjectKey> together) {
                 if (!scripts_) scripts_ = project_.CaptureDeletionScripts(); // 一次删几个时只读一遍
-                return project_.AssessDeletion(key, &*scripts_);
+                return project_.AssessDeletion(key, &*scripts_, together);
             },
             [this](std::vector<Services::ObjectDeletionAssessment> found) {
                 if (needsAuthor_) *needsAuthor_ = ObjectDeletionRequest{std::move(found), scripts_ ? scripts_->unread : QStringList{}};

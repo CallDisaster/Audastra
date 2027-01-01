@@ -83,7 +83,9 @@ struct ResolvedToken {
     QString label;
     Shell::NavigationTarget target;
 };
-[[nodiscard]] std::optional<ResolvedToken> ResolveToken(const QtProject::EditorProject& project, const std::string& token);
+// targets：知道是哪几类物体时只在这几类里找，0 是不知道（触发器、变量也找）。
+[[nodiscard]] std::optional<ResolvedToken> ResolveToken(
+    const QtProject::EditorProject& project, const std::string& token, Services::ObjectTypeSet targets = 0);
 
 // 触发器调用的函数：函数名与调用次数，按名称排序。
 [[nodiscard]] std::vector<std::pair<std::string, std::size_t>> FunctionsCalledBy(

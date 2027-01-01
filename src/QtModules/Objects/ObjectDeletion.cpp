@@ -53,7 +53,13 @@ QString ReferencePlace(const QtProject::EditorProject& project, const IndexedObj
             field = QStringLiteral("%1（%2）").arg(U8(definition->displayName), field);
         return QObject::tr("%1 的字段 %2").arg(owner, field);
     }
-    return U8(reference.location);
+    const auto table = [&] { return U8(ResolveProjectStringText(project, reference.fieldId).value_or(reference.fieldId)); };
+    switch (reference.origin) {
+    case IndexedReferenceOrigin::Technology: return QObject::tr("地图设置的科技可用性");
+    case IndexedReferenceOrigin::RandomUnitTable: return QObject::tr("地图设置的随机单位组“%1”").arg(table());
+    case IndexedReferenceOrigin::RandomItemTable: return QObject::tr("地图设置的随机物品表“%1”").arg(table());
+    default: return U8(reference.location);
+    }
 }
 
 bool Placement(const IndexedObjectReference& reference) {
@@ -105,30 +111,33 @@ std::optional<std::pair<std::uint64_t, std::uint64_t>> ObjectModule::EditStamp()
 
 ObjectModule::Deletion ObjectModule::ReviewDeletion(ObjectType type, const QStringList& targets) const {
     const auto scripts = project_->CaptureDeletionScripts();
+    std::vector<ObjectKey> subjects;
+    for (const auto& id : targets) subjects.push_back({type, id.toStdString()});
     std::vector<Services::ObjectDeletionAssessment> assessments;
-    for (const auto& id : targets) assessments.push_back(project_->AssessDeletion({type, id.toStdString()}, &scripts));
+    for (const auto& subject : subjects) assessments.push_back(project_->AssessDeletion(subject, &scripts, subjects));
     return ReviewDeletion(std::move(assessments), scripts.unread);
 }
 
-// 审计按删除前的整张地图做；同批里互相引用的物体按确定引用拦下，作者分两次删。
 ObjectModule::Deletion ObjectModule::ReviewDeletion(
     std::vector<Services::ObjectDeletionAssessment> assessments, const QStringList& unreadScripts) const {
     Deletion deletion;
     deletion.type = assessments.front().subject.type;
     QStringList possible, gui, scripts;
-    qsizetype possibleTotal = 0, guiTotal = 0, scriptTotal = 0;
+    qsizetype guiTotal = 0, scriptTotal = 0;
     for (const auto& assessment : assessments) {
         deletion.targets << U8(assessment.subject.rawcode);
         const QString label = ObjectLabel(*project_, assessment.subject);
-        qsizetype placed = 0;
-        for (const auto& reference : assessment.objectReferences.definite) {
-            if (Placement(reference)) ++placed;
-            else deletion.refusals << tr("%1：%2").arg(label, ReferencePlace(*project_, reference));
-        }
-        if (placed != 0) deletion.refusals << tr("%1：地图上放置了 %2 处").arg(label).arg(placed);
-        for (const auto& reference : assessment.objectReferences.possible)
-            possible << tr("%1：%2").arg(label, ReferencePlace(*project_, reference));
-        possibleTotal += static_cast<qsizetype>(assessment.objectReferences.possible.size());
+        const auto list = [&](QStringList& rows, const std::vector<IndexedObjectReference>& references) {
+            qsizetype placed = 0;
+            for (const auto& reference : references) {
+                if (Placement(reference)) { ++placed; continue; }
+                const auto row = tr("%1：%2").arg(label, ReferencePlace(*project_, reference));
+                if (!rows.contains(row)) rows << row; // 同一个字段的各级只说一次
+            }
+            if (placed != 0) rows << tr("%1：地图上放置了 %2 处").arg(label).arg(placed);
+        };
+        list(deletion.refusals, assessment.objectReferences.definite);
+        list(possible, assessment.objectReferences.possible);
         std::set<std::string> owners;
         for (const auto& usage : assessment.untypedGuiReferences)
             if (owners.insert(usage.ownerId).second) gui << tr("%1：触发器“%2”").arg(label, U8(usage.owner));
@@ -143,11 +152,11 @@ ObjectModule::Deletion ObjectModule::ReviewDeletion(
         deletion.problem.diagnostics = plan.diagnostics;
         break;
     }
-    if (possibleTotal + guiTotal + scriptTotal == 0) {
+    if (const auto total = possible.size() + guiTotal + scriptTotal; total == 0) {
         deletion.findings = tr("\n\n没有找到引用。");
     } else {
         deletion.findings = tr("\n\n没有找到确定的引用，但下面这些地方出现了同样的编号，不能确定是不是在用它：");
-        AppendList(deletion.findings, possible + gui + scripts, possibleTotal + guiTotal + scriptTotal);
+        AppendList(deletion.findings, possible + gui + scripts, total);
     }
     // 这些地方和具体是哪个物体无关，同一批只列一次。
     if (const auto& any = assessments.front(); any.computedIdCount != 0) {

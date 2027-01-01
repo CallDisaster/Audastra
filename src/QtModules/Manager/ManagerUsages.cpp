@@ -29,10 +29,10 @@ QString U8(std::string_view text) {
 
 } // namespace
 
-std::optional<ResolvedToken> ResolveToken(const QtProject::EditorProject& project, const std::string& token) {
-    const auto resolved = ResolveProjectName(project, token);
-    if (resolved.state == Services::NameResolutionState::Ambiguous) return std::nullopt;
-    if (const auto* document = project.triggerDocument_.get()) {
+std::optional<ResolvedToken> ResolveToken(
+    const QtProject::EditorProject& project, const std::string& token, Services::ObjectTypeSet targets) {
+    if (targets == 0 && ResolveProjectName(project, token).state == Services::NameResolutionState::Ambiguous) return std::nullopt;
+    if (const auto* document = targets == 0 ? project.triggerDocument_.get() : nullptr) {
         if (const auto* trigger = Trigger::TriggerDirectoryEditor::FindTriggerBySymbol(*document, token)) {
             return ResolvedToken{Tr("触发器"), U8(trigger->name.text),
                 {"triggers", "trigger", QString::number(trigger->id), {}}};
@@ -48,6 +48,7 @@ std::optional<ResolvedToken> ResolveToken(const QtProject::EditorProject& projec
         std::optional<ObjectType> candidate;
         for (int type = 0; type < 7; ++type) {
             const auto objectType = static_cast<ObjectType>(type);
+            if (!Services::MayTarget(targets, objectType)) continue;
             const auto& source = sources[static_cast<std::size_t>(type)];
             const auto records = std::count_if(source.records.begin(), source.records.end(), [&](const auto& record) {
                 return record.key == ObjectData::ObjectKey{objectType, token};

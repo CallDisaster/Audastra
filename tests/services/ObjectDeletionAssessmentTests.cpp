@@ -71,6 +71,32 @@ void TestKnownParentReferenceBlocks() {
         "known reference must identify its source");
 }
 
+// 自己写着自己、和一起删掉的互相写着：字段也跟着没了，不算还在用。
+void TestReferencesThatGoAwayTogether() {
+    auto self = Custom("H000");
+    ObjectModification field;
+    field.key.fieldId = "test";
+    field.value = RawcodeListValue{{"H000"}};
+    self.modifications.push_back(field);
+    const std::vector<ObjectRecord> units{self, Custom("H001", "H000"), Custom("H002", "H000")};
+    const auto sources = Sources(units);
+    const MapDocument map = MapDocument::FromMembers({});
+    ProjectReferenceInputs inputs;
+    inputs.objects = sources;
+    inputs.map = &map;
+    const std::array<ObjectKey, 3> batch{units[0].key, units[1].key, units[2].key};
+    const auto assess = [&](std::size_t together) {
+        return AssessObjectDeletion(inputs, batch[0], {}, {}, std::span(batch).first(together));
+    };
+    const auto alone = assess(0);
+    Expect(alone.objectReferences.possible.empty(), "its own field is no reference");
+    Expect(alone.objectReferences.definite.size() == 2 && alone.disposition == ObjectDeletionDisposition::BlockedReferences, "two others use it");
+    Expect(assess(2).objectReferences.definite.size() == 1, "the one that stays still uses it");
+    const auto all = assess(3);
+    Expect(all.objectReferences.definite.empty() && all.disposition == ObjectDeletionDisposition::BlockedUnknown
+        && !HasReason(all, "definite-object-reference"), "nothing is left that uses it");
+}
+
 void TestZeroStaticMatchesNeverAuthorizesDeletion() {
     const std::vector<ObjectRecord> units{Custom("H000")};
     const auto sources = Sources(units);
@@ -327,6 +353,7 @@ int main() {
         TestKnownParentReferenceBlocks();
         TestZeroStaticMatchesNeverAuthorizesDeletion();
         TestPossibleReferenceAndIncompleteObjectField();
+        TestReferencesThatGoAwayTogether();
         TestCustomTextDynamicValueAndGuiToken();
         TestComputedIdsFromTriggers();
         TestComputedIdsInScripts();

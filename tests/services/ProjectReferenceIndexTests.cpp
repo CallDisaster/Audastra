@@ -1,9 +1,14 @@
 #include "War3MapCore/Services/ProjectReferenceIndex.h"
 #include "War3MapCore/MapData/MapPlacements.h"
+#include "War3MapCore/MapData/MapSettings.h"
 #include "War3MapCore/MapDocument.h"
+#include "War3MapCore/ObjectData/ObjectFieldSchema.h"
 #include "War3MapCore/Trigger/TriggerDocument.h"
 
+#include "../MapDataFixtures.h"
+
 #include <iostream>
+#include <span>
 #include <stdexcept>
 #include <string>
 
@@ -134,6 +139,46 @@ void TestTriggerAndObjectReferences() {
     Expect(!index.Coverage().empty(), "coverage is reported");
 }
 
+// 魔法效果和可破坏物都从 B 开始编号，同一个编号两类都有很常见：分得清指的是哪一类。同一个字段的各级只算一处。
+void TestFieldsKnowWhichKindTheyMean() {
+    using namespace ObjectData;
+    const std::string metadata = "ID;PWXL\nC;X1;Y1;K\"ID\"\nC;X2;K\"field\"\nC;X3;K\"slk\"\nC;X4;K\"type\"\nC;X5;K\"repeat\"\n"
+        "C;X1;Y2;K\"abuf\"\nC;X2;K\"BuffID\"\nC;X3;K\"AbilityData\"\nC;X4;K\"buffList\"\nC;X5;K4\nE\n";
+    ObjectFieldSchemaOptions options;
+    options.sources = {{ObjectType::Ability, "ability.slk"}};
+    options.stringFiles.clear(); options.worldEditDataFile.clear(); options.unitEditorDataFile.clear();
+    const auto schema = ObjectFieldSchema::Load([&](const std::string& path) {
+        const auto bytes = std::as_bytes(std::span(metadata));
+        return path == "ability.slk" ? Result<std::vector<std::byte>>::Success({bytes.begin(), bytes.end()})
+                                     : Result<std::vector<std::byte>>::Failure("Test", "missing", path);
+    }, options);
+    Expect(schema.Succeeded(), "synthetic ability metadata");
+
+    ObjectRecord ability;
+    ability.key = {ObjectType::Ability, "A000"};
+    ability.parentRawcode = "AHbz";
+    for (const std::uint32_t level : {1U, 2U, 3U}) {
+        ObjectModification field;
+        field.key.fieldId = "abuf"; field.key.level = level; field.key.dataIndex = 0;
+        field.value = std::string(level == 3 ? "B000,B001" : "B000");
+        ability.modifications.push_back(field);
+    }
+    const std::vector abilities{ability};
+    const std::vector<ObjectRecordSource> sources{{ObjectType::Ability, "war3map.w3a", ReferenceInputState::Ready, abilities}};
+    ProjectReferenceInputs inputs;
+    inputs.objects = sources;
+    inputs.schema = &*schema.value;
+    const auto index = ProjectReferenceIndex::Build(inputs);
+    const std::string buff = "B000";
+    const auto uses = index.UsagesOf(std::span(&buff, 1));
+    Expect(uses.size() == 1 && uses[0]->detail == "abuf" && !uses[0]->possible, "three levels of one field are one place");
+    Expect(MayTarget(uses[0]->targets, ObjectType::Buff) && !MayTarget(uses[0]->targets, ObjectType::Destructable), "a buff, not a destructable");
+    const auto& used = index.Outgoing(ObjectOwnerId(ability.key));
+    Expect(used.size() == 3 && used.contains("B001") && MayTarget(used.at(buff), ObjectType::Buff)
+        && !MayTarget(used.at(buff), ObjectType::Destructable), "what the ability uses, with its kind");
+    Expect(MayTarget(0, ObjectType::Doodad), "unknown means any kind");
+}
+
 // 放置引用带建索引时的完整实例身份，世界页据此选中；序号错位时身份不再吻合。
 void TestPlacementIdentity() {
     MapData::UnitPlacements units;
@@ -157,12 +202,36 @@ void TestPlacementIdentity() {
         "placement identity matches the indexed record");
 }
 
+// 地图设置的随机表里写着它就是在用，说得出哪一张；同一张表里写了几行只算一处。
+void TestSettingsCountAsUse() {
+    auto settings = MapData::MapSettings::Parse(MapDataFixtures::FullMapSettingsV25().bytes);
+    Expect(settings.Succeeded() && settings.value->custom, "synthetic settings parse");
+    auto& loot = settings.value->custom->randomItems.at(0);
+    loot.sets.at(1).push_back({10, loot.sets.at(0).at(0).id});
+    const auto bytes = settings.value->Serialize();
+    Expect(bytes.Succeeded(), "synthetic settings serialize");
+    const auto map = MapDocument::FromMembers(std::vector<MapArchiveMember>{{"war3map.w3i", *bytes.value}});
+    ProjectReferenceInputs inputs;
+    inputs.map = &map;
+    const auto index = ProjectReferenceIndex::Build(inputs);
+    const auto uses = index.UsagesOf(std::vector<std::string>{"phea"});
+    Expect(uses.size() == 2 && uses[0]->module == UsageModule::MapSettings && uses[1]->module == UsageModule::MapSettings, "one place per table");
+    const auto& items = uses[0]->place == UsagePlace::RandomItems ? *uses[0] : *uses[1];
+    const auto& units = uses[0]->place == UsagePlace::RandomItems ? *uses[1] : *uses[0];
+    Expect(items.place == UsagePlace::RandomItems && items.detail == "Loot" && units.place == UsagePlace::RandomUnits
+        && units.detail == "Patrol" && !items.possible && !units.possible, "the tables are named");
+    const auto upgrade = index.UsagesOf(std::vector<std::string>{"Rhme"});
+    Expect(upgrade.size() == 1 && upgrade[0]->place == UsagePlace::Technology, "availability of an upgrade");
+}
+
 } // namespace
 
 int main() {
     try {
         TestTriggerAndObjectReferences();
+        TestFieldsKnowWhichKindTheyMean();
         TestPlacementIdentity();
+        TestSettingsCountAsUse();
         std::cout << "ProjectReferenceIndex tests passed\n";
         return 0;
     } catch (const std::exception& error) {

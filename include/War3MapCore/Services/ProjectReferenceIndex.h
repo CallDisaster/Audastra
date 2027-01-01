@@ -38,10 +38,19 @@ enum class UsagePlace : std::uint8_t {
     CustomCode,    // 自定义代码里写着：detail 是行号；整张图共用的那段的 ownerId 是 kHeaderOwnerId
     SoundFile,     // 声音定义的文件
     LoadingScreen, // 载入画面
+    Technology,    // 地图设置的科技可用性
+    RandomUnits,   // 地图设置的随机单位组：detail 是名字
+    RandomItems,   // 地图设置的随机物品表：detail 是名字
     File,          // 图里的另一个文件：detail 是写了几次
 };
 
 inline constexpr std::string_view kHeaderOwnerId = "trigger:header";
+
+// 引用指向哪几类物体，按 ObjectType 的位记；0 是没有记，比如触发器参数。不同类的物体可以用同一个编号（魔法效果和可破坏物都从 B 开始）。
+using ObjectTypeSet = std::uint8_t;
+[[nodiscard]] constexpr bool MayTarget(ObjectTypeSet types, ObjectData::ObjectType type) noexcept {
+    return types == 0 || (types >> static_cast<unsigned>(type) & 1U) != 0;
+}
 
 struct Usage {
     UsageModule module = UsageModule::Triggers;
@@ -69,6 +78,7 @@ struct Usage {
     bool disabled = false;
     // 目标类型不唯一（例如放置文件不区分单位与物品）：界面标为“可能引用”。
     bool possible = false;
+    ObjectTypeSet targets = 0;
 };
 
 struct ProjectReferenceInputs {
@@ -91,8 +101,8 @@ public:
     [[nodiscard]] std::vector<const Usage*> CallsOf(std::string_view function) const;
     // 触发器中出现过的全部函数名（函数页目录）。
     [[nodiscard]] std::vector<std::string> CalledFunctions() const;
-    // 某个引用者使用到的记号（“使用了”列表）；未知引用者返回空集合。
-    [[nodiscard]] const std::set<std::string>& Outgoing(std::string_view ownerId) const;
+    // 某个引用者使用到的记号和它们指向的物体类型（“使用了”列表）；未知引用者返回空集合。
+    [[nodiscard]] const std::map<std::string, ObjectTypeSet>& Outgoing(std::string_view ownerId) const;
     // 物编与放置输入的覆盖情况（来自 ObjectReferenceIndex）。
     [[nodiscard]] std::span<const ObjectData::ReferenceInputCoverage> Coverage() const noexcept { return coverage_; }
 
@@ -103,7 +113,7 @@ private:
     std::vector<Usage> usages_;
     std::unordered_map<std::string, std::vector<std::size_t>> tokens_;
     std::map<std::string, std::vector<std::size_t>> functions_;
-    std::unordered_map<std::string, std::set<std::string>> outgoing_;
+    std::unordered_map<std::string, std::map<std::string, ObjectTypeSet>> outgoing_;
     std::vector<ObjectData::ReferenceInputCoverage> coverage_;
 };
 

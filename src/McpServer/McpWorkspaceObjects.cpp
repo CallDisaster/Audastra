@@ -170,7 +170,7 @@ Status McpWorkspace::ApplyObjectPlan(const Services::ObjectCommandPlan& plan) {
     return Status::Ok();
 }
 
-Services::ObjectDeletionAssessment McpWorkspace::AssessObjectDeletion(const ObjectKey& key) {
+Services::ObjectDeletionAssessment McpWorkspace::AssessObjectDeletion(const ObjectKey& key, std::span<const ObjectKey> together) {
     std::vector<ObjectRecordSource> sources;
     std::vector<Services::ScriptSourceInput> scripts;
     for (std::size_t index = 0; index < objectState_->mapInputs.size(); ++index) {
@@ -182,7 +182,8 @@ Services::ObjectDeletionAssessment McpWorkspace::AssessObjectDeletion(const Obje
     }
     for (std::size_t index = 0; index < objectState_->scriptNames.size(); ++index)
         scripts.push_back({objectState_->scriptNames[index], objectState_->scriptBytes[index]});
-    return Services::AssessObjectDeletion({&VisibleDocument(), &catalog_, sources, objectState_->map.get(), &objectState_->schema}, key, scripts);
+    return Services::AssessObjectDeletion(
+        {&VisibleDocument(), &catalog_, sources, objectState_->map.get(), &objectState_->schema}, key, scripts, {}, together);
 }
 
 Result<std::vector<std::shared_ptr<const Services::ObjectTransactionSnapshot>>> McpWorkspace::FreezeObjectTransactions(

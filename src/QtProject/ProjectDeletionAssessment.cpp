@@ -24,8 +24,8 @@ EditorProject::DeletionScripts EditorProject::CaptureDeletionScripts() const {
     return scripts;
 }
 
-Services::ObjectDeletionAssessment EditorProject::AssessDeletion(
-    const ObjectData::ObjectKey& subject, const DeletionScripts* scripts) const {
+Services::ObjectDeletionAssessment EditorProject::AssessDeletion(const ObjectData::ObjectKey& subject,
+    const DeletionScripts* scripts, std::span<const ObjectData::ObjectKey> together) const {
     std::vector<ObjectData::ObjectRecordSource> objects;
     for (std::size_t i = 0; i < objectDocuments_.size(); ++i) {
         const auto type = static_cast<ObjectData::ObjectType>(i);
@@ -61,7 +61,7 @@ Services::ObjectDeletionAssessment EditorProject::AssessDeletion(
     }
     std::vector<Services::ScriptSourceInput> supplied;
     if (scripts) for (const auto& [name, bytes] : scripts->files) supplied.push_back({name, bytes});
-    return Services::AssessObjectDeletion(inputs, subject, supplied, prebuilt);
+    return Services::AssessObjectDeletion(inputs, subject, supplied, prebuilt, together);
 }
 
 } // namespace War3Map::QtProject

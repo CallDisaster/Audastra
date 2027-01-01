@@ -389,14 +389,14 @@ public:
     // 工程级引用索引（ProjectReferences.cpp）：文档替换或撤销栈变化后在下次查询时重建。
     [[nodiscard]] const Services::ProjectReferenceIndex& References() const;
     // 删除物体前的引用检查（ProjectDeletionAssessment.cpp）。要连导入的脚本一起查时，先取一次 CaptureDeletionScripts 传进来；
-    // 只在列表里看一眼的场合不传，免得每次都读脚本。
+    // 只在列表里看一眼的场合不传，免得每次都读脚本。一次删几个时把这一批都写进 together，它们之间的引用不算。
     struct DeletionScripts {
         std::vector<std::pair<std::string, std::vector<std::byte>>> files;
         QStringList unread;
     };
     [[nodiscard]] DeletionScripts CaptureDeletionScripts() const;
-    [[nodiscard]] Services::ObjectDeletionAssessment AssessDeletion(
-        const ObjectData::ObjectKey& subject, const DeletionScripts* scripts = nullptr) const;
+    [[nodiscard]] Services::ObjectDeletionAssessment AssessDeletion(const ObjectData::ObjectKey& subject,
+        const DeletionScripts* scripts = nullptr, std::span<const ObjectData::ObjectKey> together = {}) const;
     [[nodiscard]] qint64 LastReferenceBuildMs() const noexcept { return referenceBuildMs_; }
     // 每次重建递增；视图据此判断缓存的行是否过期。
     [[nodiscard]] std::uint64_t ReferenceGeneration() const { (void)References(); return referenceGeneration_; }

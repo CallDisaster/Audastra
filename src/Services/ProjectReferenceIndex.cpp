@@ -7,6 +7,7 @@
 #include "War3MapCore/Text/TextUtil.h"
 
 #include <algorithm>
+#include <tuple>
 
 namespace War3Map::Services {
 namespace {
@@ -23,6 +24,16 @@ const char* PlacementDetail(IndexedReferenceOrigin origin) {
     case IndexedReferenceOrigin::PlacedDropItem: return "掉落物品";
     case IndexedReferenceOrigin::RandomUnitChoice: return "随机单位候选";
     default: return "放置实例";
+    }
+}
+
+// 地图设置里的引用放在哪一块；不是地图设置的为空。
+std::optional<UsagePlace> SettingsPlace(IndexedReferenceOrigin origin) {
+    switch (origin) {
+    case IndexedReferenceOrigin::Technology: return UsagePlace::Technology;
+    case IndexedReferenceOrigin::RandomUnitTable: return UsagePlace::RandomUnits;
+    case IndexedReferenceOrigin::RandomItemTable: return UsagePlace::RandomItems;
+    default: return std::nullopt;
     }
 }
 
@@ -70,7 +81,9 @@ std::size_t ProjectReferenceIndex::Add(Usage usage) {
 void ProjectReferenceIndex::Link(std::size_t usage, const std::string& token) {
     auto& list = tokens_[token];
     if (list.empty() || list.back() != usage) list.push_back(usage);
-    outgoing_[usages_[usage].ownerId].insert(token);
+    const auto targets = usages_[usage].targets;
+    const auto [known, added] = outgoing_[usages_[usage].ownerId].try_emplace(token, targets);
+    if (!added) known->second = known->second == 0 || targets == 0 ? 0 : static_cast<ObjectTypeSet>(known->second | targets);
 }
 
 ProjectReferenceIndex ProjectReferenceIndex::Build(const ProjectReferenceInputs& inputs) {
@@ -107,9 +120,11 @@ ProjectReferenceIndex ProjectReferenceIndex::Build(const ProjectReferenceInputs&
     const auto objects = ObjectData::ObjectReferenceIndex::Build(
         inputs.objects, inputs.map != nullptr ? *inputs.map : empty, inputs.schema);
     index.coverage_.assign(objects.Coverage().begin(), objects.Coverage().end());
+    std::set<std::tuple<std::string, UsagePlace, std::string, std::string>> once; // 一个字段的各级、一张表的各行写着同一个编号，只算一处
     for (const auto& reference : objects.References()) {
         Usage usage;
         usage.possible = !reference.exactType;
+        for (const auto type : reference.targetTypes) usage.targets |= static_cast<ObjectTypeSet>(1U << static_cast<unsigned>(type));
         if (reference.ownerObject) {
             usage.module = UsageModule::Objects;
             usage.ownerId = ObjectOwnerId(*reference.ownerObject);
@@ -117,6 +132,11 @@ ProjectReferenceIndex ProjectReferenceIndex::Build(const ProjectReferenceInputs&
             usage.ownerObject = reference.ownerObject;
             usage.place = reference.origin == IndexedReferenceOrigin::ObjectParent
                 ? UsagePlace::ObjectParent : UsagePlace::ObjectField;
+            usage.detail = reference.fieldId;
+        } else if (const auto place = SettingsPlace(reference.origin)) {
+            usage.module = UsageModule::MapSettings;
+            usage.ownerId = "settings";
+            usage.place = *place;
             usage.detail = reference.fieldId;
         } else {
             usage.module = UsageModule::World;
@@ -127,6 +147,7 @@ ProjectReferenceIndex ProjectReferenceIndex::Build(const ProjectReferenceInputs&
             usage.placementIndex = reference.placementIndex;
             usage.placement = PlacementOf(inputs.map, reference.origin, reference.placementIndex);
         }
+        if (usage.module != UsageModule::World && !once.emplace(usage.ownerId, usage.place, usage.detail, reference.rawcode).second) continue;
         index.Link(index.Add(std::move(usage)), reference.rawcode);
     }
     return index;
@@ -164,8 +185,8 @@ std::vector<std::string> ProjectReferenceIndex::CalledFunctions() const {
     return names;
 }
 
-const std::set<std::string>& ProjectReferenceIndex::Outgoing(std::string_view ownerId) const {
-    static const std::set<std::string> kEmpty;
+const std::map<std::string, ObjectTypeSet>& ProjectReferenceIndex::Outgoing(std::string_view ownerId) const {
+    static const std::map<std::string, ObjectTypeSet> kEmpty;
     const auto found = outgoing_.find(std::string(ownerId));
     return found == outgoing_.end() ? kEmpty : found->second;
 }

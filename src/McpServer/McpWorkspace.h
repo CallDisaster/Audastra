@@ -136,7 +136,8 @@ public:
     [[nodiscard]] Result<MapData::TerrainStrokeResult> ApplyTerrainPlan(
         const Services::PreparedTerrainEdit& plan,
         const std::function<Status(const MapData::MapDataEditSession::EditReceipt&)>& prepublish = {});
-    [[nodiscard]] Services::ObjectDeletionAssessment AssessObjectDeletion(const ObjectData::ObjectKey& key);
+    [[nodiscard]] Services::ObjectDeletionAssessment AssessObjectDeletion(
+        const ObjectData::ObjectKey& key, std::span<const ObjectData::ObjectKey> together = {});
 
     [[nodiscard]] Result<TransactionId> BeginEdit(
         const ProjectRevision& expectedRevision);

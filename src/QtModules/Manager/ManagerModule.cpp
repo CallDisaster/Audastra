@@ -668,8 +668,8 @@ void ManagerModule::ShowDetail() {
     if (placeable) AddUsageSection(tr("放置在地图上"), row->placed, tr("没有放置在地图上"));
     if (!row->outgoingOwner.empty()) {
         std::vector<Manager::ResolvedToken> used;
-        for (const auto& token : project_.References().Outgoing(row->outgoingOwner)) {
-            if (auto resolved = Manager::ResolveToken(project_, token); resolved && resolved->target.id != row->open->id) {
+        for (const auto& [token, targets] : project_.References().Outgoing(row->outgoingOwner)) {
+            if (auto resolved = Manager::ResolveToken(project_, token, targets); resolved && resolved->target.id != row->open->id) {
                 used.push_back(std::move(*resolved));
             }
         }

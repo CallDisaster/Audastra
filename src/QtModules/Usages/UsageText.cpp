@@ -41,6 +41,9 @@ QString PlaceLabel(UsagePlace place) {
     case UsagePlace::VariableInitial: return Tr("初始值");
     case UsagePlace::SoundFile: return Tr("声音文件");
     case UsagePlace::LoadingScreen: return Tr("载入画面");
+    case UsagePlace::Technology: return Tr("科技可用性");
+    case UsagePlace::RandomUnits: return Tr("随机单位组");
+    case UsagePlace::RandomItems: return Tr("随机物品表");
     default: return {};
     }
 }
@@ -131,6 +134,7 @@ QString UsageText(const QtProject::EditorProject& project, const Usage& usage, b
     case UsageModule::Sounds:
     case UsageModule::MapSettings:
         text = PlaceLabel(usage.place);
+        if (!usage.detail.empty()) text += QLatin1Char(' ') + U8(ResolveProjectStringText(project, usage.detail).value_or(usage.detail));
         break;
     }
     if (usage.disabled) text += Tr("（已禁用，不生成代码）");
@@ -166,7 +170,7 @@ std::optional<Shell::NavigationTarget> UsageTarget(const QtProject::EditorProjec
     case UsageModule::Sounds:
         return Shell::NavigationTarget{"sounds", "sound", U8(usage.owner), {{"sourceIndex", QString::number(usage.placementIndex.value_or(0))}}};
     case UsageModule::MapSettings:
-        return Shell::NavigationTarget{"map-settings", "loading", {}, {}};
+        return Shell::NavigationTarget{"map-settings", usage.place == UsagePlace::LoadingScreen ? "loading" : "tech", {}, {}};
     case UsageModule::Files: {
         const auto path = U8(usage.owner);
         // 地图自己的数据文件（war3mapSkin.txt、地图脚本）没有打开它的页面。

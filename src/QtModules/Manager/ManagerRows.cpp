@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <set>
+#include <span>
 
 namespace War3Map::Modules::Manager {
 namespace {
@@ -61,6 +62,11 @@ std::vector<Row> ObjectRows(const QtProject::EditorProject& project, ObjectType 
     const auto* catalog = project.standardCatalog_.get();
     std::set<std::string> own;
     const QString kind = U8(ObjectData::ToString(type));
+    const auto usagesOf = [&](const std::string& rawcode, std::string_view owner) {
+        auto all = index.UsagesOf(std::span(&rawcode, 1), owner);
+        std::erase_if(all, [&](const Usage* usage) { return !Services::MayTarget(usage->targets, type); });
+        return all;
+    };
     const auto finish = [&](Row row, const std::string& rawcode) {
         row.cells = {row.title, U8(rawcode), row.subtitle};
         if (Placeable(page)) row.cells << QString::number(row.placed.size());
@@ -85,9 +91,8 @@ std::vector<Row> ObjectRows(const QtProject::EditorProject& project, ObjectType 
                 row.subtitle += Tr("（来源未完整）");
                 row.tooltip += Tr("\n物编来源未完整读取，显示与引用统计仅用于排查。");
             }
-            const std::vector<std::string> tokens{record.key.rawcode};
             row.outgoingOwner = Services::ObjectOwnerId(record.key);
-            Split(index.UsagesOf(tokens, row.outgoingOwner), row);
+            Split(usagesOf(record.key.rawcode, row.outgoingOwner), row);
             row.unused = source.state == Services::ProjectSearchState::Ready && custom && row.usages.empty() && row.placed.empty();
             finish(std::move(row), record.key.rawcode);
         }
@@ -106,8 +111,7 @@ std::vector<Row> ObjectRows(const QtProject::EditorProject& project, ObjectType 
         // 地图用到但没有修改的原版物体。
         for (const auto& entry : catalog->Entries()) {
             if (entry.key.type != type || own.contains(entry.key.rawcode)) continue;
-            const std::vector<std::string> tokens{entry.key.rawcode};
-            auto all = index.UsagesOf(tokens);
+            auto all = usagesOf(entry.key.rawcode, {});
             if (all.empty()) continue;
             Row row;
             row.key = U8(entry.key.rawcode);

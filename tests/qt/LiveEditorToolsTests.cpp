@@ -364,6 +364,7 @@ private slots:
     void ObjectToolsShareSchemasAndUndo();
     void MissingObjectsCreateUndoAndPolicy();
     void DeletionWaitsForTheAuthor();
+    void DeletionFindsWhatTheToolsWrote();
     void VariableToolsShareSchemasAndOriginalUndo();
     void VariableFailuresPreserveRevisionAndUndo();
     void EntityFieldsUseOriginalSessionAndAtomicUndo();
@@ -1655,6 +1656,28 @@ void LiveEditorToolsTests::DeletionWaitsForTheAuthor() {
     f.project.objectUndoStacks_[0]->undo(); f.project.objectUndoStacks_[0]->undo(); remove(); QVERIFY(asked);
     f.tools.reset(); reply(Status::Ok()); // 编辑器关了才答：不再叫谁
     QCOMPARE(finished, 6);
+}
+
+// 刚用工具写进技能列表的编号，删那个技能时就算在用；从列表里去掉以后只差作者点头。
+void LiveEditorToolsTests::DeletionFindsWhatTheToolsWrote() {
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error)); QVERIFY2(f.InstallAuxiliary() && f.InstallObjects(true), qPrintable(f.error));
+    const auto call = [&](const char* tool, const char* kind, const QJsonObject& arguments) {
+        auto request = f.Context(); request.insert("kind", kind);
+        for (auto it = arguments.begin(); it != arguments.end(); ++it) request.insert(it.key(), it.value());
+        return f.tools->Invoke(tool, request);
+    };
+    QVERIFY(call("objects_create", "ability", {{"base_id", "A001"}, {"new_id", "A009"}, {"name", "试做的技能"}}).value("ok").toBool());
+    QVERIFY(call("objects_create", "unit", {{"base_id", "u001"}, {"new_id", "U001"}, {"name", "试做的单位"}}).value("ok").toBool());
+    const auto carries = [&](const QJsonArray& abilities) {
+        return call("objects_set_fields", "unit", {{"id", "U001"}, {"changes", QJsonArray{QJsonObject{{"field", "uabi"}, {"value", abilities}}}}});
+    };
+    const auto written = carries({"A001", "A009"}); QVERIFY2(written.value("ok").toBool(), qPrintable(Explain(written)));
+    const auto refused = call("objects_delete", "ability", {{"id", "A009"}});
+    QVERIFY2(ErrorCode(refused) == QLatin1String("OBJECT_DELETE_REFERENCED"), qPrintable(Explain(refused)));
+    const auto places = refused.value("reference_audit").toObject().value("definite_references").toArray();
+    QVERIFY(places.size() == 1 && places[0].toObject().value("field") == "uabi" && places[0].toObject().value("location").toString().contains("U001"));
+    QVERIFY(carries({"A001"}).value("ok").toBool());
+    QCOMPARE(ErrorCode(call("objects_delete", "ability", {{"id", "A009"}})), QString::fromLatin1(Services::kObjectDeletionNeedsAuthor));
 }
 
 void LiveEditorToolsTests::VariableToolsShareSchemasAndOriginalUndo() {

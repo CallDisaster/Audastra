@@ -73,7 +73,8 @@ ObjectDeletionAssessment AssessObjectDeletion(
     const ProjectReferenceInputs& inputs,
     const ObjectData::ObjectKey& subject,
     std::span<const ScriptSourceInput> suppliedScripts,
-    const ObjectDeletionPrebuilt& prebuilt) {
+    const ObjectDeletionPrebuilt& prebuilt,
+    std::span<const ObjectData::ObjectKey> together) {
     ObjectDeletionAssessment result;
     result.subject = subject;
 
@@ -109,6 +110,12 @@ ObjectDeletionAssessment AssessObjectDeletion(
         inputs.objects, inputs.map != nullptr ? *inputs.map : emptyMap, inputs.schema));
     const auto& staticIndex = prebuilt.objects ? *prebuilt.objects : *ownIndex;
     result.objectReferences = staticIndex.Find(subject);
+    const auto goesToo = [&](const ObjectData::IndexedObjectReference& reference) {
+        return reference.ownerObject && (*reference.ownerObject == subject
+            || std::find(together.begin(), together.end(), *reference.ownerObject) != together.end());
+    };
+    std::erase_if(result.objectReferences.definite, goesToo);
+    std::erase_if(result.objectReferences.possible, goesToo);
     result.coverage.assign(staticIndex.Coverage().begin(), staticIndex.Coverage().end());
     for (const auto& coverage : result.coverage) {
         if (coverage.state == ObjectData::ReferenceInputState::Ready) continue;

@@ -2,6 +2,7 @@
 #include "ObjectModule.h"
 #include "ObjectModels.h"
 #include "ObjectNames.h"
+#include "ObjectPlanCommit.h"
 #include "ObjectViewEntries.h"
 #include "SyntheticObjectCatalogFixture.h"
 #include "Fonts/FontLoader.h"
@@ -13,6 +14,7 @@
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "../MapDataFixtures.h"
 #include "../support/PluginPackageFixture.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
@@ -24,6 +26,8 @@
 #include "War3MapCore/Services/ObjectCommands.h"
 #include "War3MapCore/MapDocument.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
+#include "War3MapCore/MapData/MapPlacements.h"
+#include "War3MapCore/MapData/MapSettings.h"
 #include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/Game/ObjectTips.h"
 #include "War3MapCore/Game/WorldEditStrings.h"
@@ -58,6 +62,7 @@
 #include <QVBoxLayout>
 
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -71,9 +76,11 @@ std::vector<std::byte> Bytes(std::string_view value) {
     return {begin, begin + value.size()};
 }
 
+const std::string kTwoUnits = "ID;PWXL\nC;X1;Y1;K\"alias\"\nC;X2;K\"HP\"\n"
+    "C;X1;Y2;K\"hfoo\"\nC;X2;K200\nC;X1;Y3;K\"hrif\"\nC;X2;K180\nE\n";
+
 bool InstallSyntheticDefinitions(War3Map::QtProject::EditorProject& project,
-    const std::string& units = "ID;PWXL\nC;X1;Y1;K\"alias\"\nC;X2;K\"HP\"\n"
-        "C;X1;Y2;K\"hfoo\"\nC;X2;K200\nC;X1;Y3;K\"hrif\"\nC;X2;K180\nE\n",
+    const std::string& units = kTwoUnits,
     const std::string& fields = "ID;PWXL\nC;X1;Y1;K\"ID\"\nC;X2;K\"field\"\n"
         "C;X3;K\"slk\"\nC;X4;K\"type\"\nC;X5;K\"displayName\"\n"
         "C;X6;K\"category\"\nC;X7;K\"minVal\"\nC;X8;K\"maxVal\"\n"
@@ -247,6 +254,7 @@ private slots:
     void TreeMultiSelectClonesAsOneUndoAndPrefillsBatch();
     void DeleteCustomObjectsAfterConfirmation();
     void AssistantAsksBeforeDeleting();
+    void DeletionKnowsFieldsAndPlacements();
     void FarDoodadToggleFollowsPluginSwitch();
 };
 
@@ -1473,6 +1481,87 @@ void ObjectDirectEditTests::AssistantAsksBeforeDeleting() {
     ask({QStringLiteral("h002")});
     module.ResetView();
     QVERIFY(settled("OBJECT_DELETE_WITHDRAWN", 9));
+}
+
+// 还在用的认得出来：别的物体的字段里写着它、放在地图上。自己写着自己、和一起删的互相写着，不算。
+void ObjectDirectEditTests::DeletionKnowsFieldsAndPlacements() {
+    using namespace War3Map;
+    QTemporaryDir root;
+    QtProject::EditorProject project;
+    QVERIFY(InstallDeletionMap(project, root));
+    QVERIFY(InstallSyntheticDefinitions(project, kTwoUnits, "ID;PWXL\nC;X1;Y1;K\"ID\"\nC;X2;K\"field\"\nC;X3;K\"slk\"\nC;X4;K\"type\"\n"
+        "C;X5;K\"displayName\"\nC;X1;Y2;K\"utra\"\nC;X2;K\"Trains\"\nC;X3;K\"Profile\"\nC;X4;K\"unitList\"\nC;X5;K\"可训练单位\"\nE\n"));
+    auto parsed = LniObjectCodec(ObjectType::Unit).Parse(Bytes("[h001]\n_parent=\"hfoo\"\nutra=\"h001\"\n"
+        "[h002]\n_parent=\"hrif\"\nutra=\"hfoo,h001\"\n[h003]\n_parent=\"hfoo\"\n"));
+    project.objectDocuments_[0].reset(dynamic_cast<LniObjectDocument*>(parsed.document.release()));
+    MapData::UnitPlacements placed;
+    for (int i = 0; i < 2; ++i) { MapData::UnitPlacement unit; unit.rawcode = "h003"; unit.creationId = i; placed.units.push_back(unit); }
+    auto settings = MapData::MapSettings::Parse(MapDataFixtures::FullMapSettingsV25().bytes);
+    QVERIFY(settings.Succeeded());
+    std::memcpy(settings.value->custom->randomUnits.at(0).rows.at(0).ids.at(0).data(), "h003", 4);
+    const auto bytes = placed.Serialize(), settingsBytes = settings.value->Serialize();
+    QVERIFY(bytes.Succeeded() && settingsBytes.Succeeded());
+    project.mapDocument_ = std::make_unique<MapDocument>(MapDocument::FromMembers(
+        std::vector<MapArchiveMember>{{"war3mapUnits.doo", *bytes.value}, {"war3map.w3i", *settingsBytes.value}}));
+
+    Modules::ObjectModule module(project);
+    (void)module.Widget();
+    module.objectFieldModel_->SetContext(project.standardCatalog_.get(), project.objectFieldSchema_.get());
+    module.UpdateObjectReferenceEntries();
+    module.ShowObjectType(0);
+    QString body;
+    int questions = 0;
+    module.SetConfirmHandler([&](const QString&, const QString& text, bool question) { body = text; questions += question; return true; });
+    const auto remove = [&](const QStringList& ids) {
+        std::vector<std::pair<QString, bool>> chosen;
+        for (const auto& id : ids) chosen.emplace_back(id, true);
+        module.objectTree_->SelectObjects(chosen, std::pair{ids.last(), true});
+        module.DeleteSelectedObject();
+    };
+    const auto& units = project.objectDocuments_[0];
+    const auto untouched = units->DocumentFingerprint();
+    remove({QStringLiteral("h001")});
+    QVERIFY2(questions == 0 && body.contains(QStringLiteral("h002")) && body.contains(QStringLiteral("可训练单位（utra）")), qPrintable(body));
+    remove({QStringLiteral("h003")});
+    QVERIFY2(questions == 0 && body.contains(QStringLiteral("地图上放置了 2 处"))
+        && body.contains(QStringLiteral("地图设置的随机单位组“Patrol”")), qPrintable(body));
+    QCOMPARE(units->DocumentFingerprint(), untouched);
+    remove({QStringLiteral("h001"), QStringLiteral("h002")});
+    QCOMPARE(questions, 1);
+    QVERIFY(units->Objects().size() == 1 && project.objectUndoStacks_[0]->count() == 1);
+    project.objectUndoStacks_[0]->undo();
+    QCOMPARE(units->DocumentFingerprint(), untouched);
+
+    // 助手问着的时候，原版单位的列表里加上了它：点“删除”也不删，说得出在哪里。这张图省掉了设置里的那几张表。
+    module.SetConfirmHandler({});
+    auto omitted = MapDataFixtures::FullMapSettingsV25();
+    omitted.bytes.resize(omitted.offsets.at("upgrades"));
+    omitted.Byte(0xff);
+    project.mapDocument_ = std::make_unique<MapDocument>(MapDocument::FromMembers(
+        std::vector<MapArchiveMember>{{"war3map.w3i", omitted.bytes}}));
+    QVERIFY(project.mapDocument_->Settings() && project.mapDocument_->Settings()->OmitsCustomTables());
+    const auto scripts = project.CaptureDeletionScripts();
+    QWidget host;
+    std::optional<Status> answer;
+    module.AskToDelete(&host, {project.AssessDeletion({ObjectType::Unit, "h003"}, &scripts)}, scripts.unread, [&](const Status& status) { answer = status; });
+    QVERIFY(!answer);
+    Services::ObjectCommandContext context;
+    context.type = ObjectType::Unit; context.document = context.documents[0] = units.get();
+    context.standard = project.standardCatalog_.get(); context.schema = project.objectFieldSchema_.get();
+    const std::vector<Services::ObjectFieldChange> changes{{"utra", {}, {}, RawcodeListValue{{"hfoo", "h003"}}}};
+    const auto plan = Services::PlanObjectFieldChanges(context, "hrif", changes);
+    QVERIFY(plan.Succeeded() && QtProject::CommitObjectCommandPlan(project, *plan.value).Succeeded());
+    host.findChild<QPushButton*>(QStringLiteral("deletionAgree"))->click();
+    QVERIFY(answer && !answer->Succeeded());
+    QCOMPARE(QString::fromStdString(answer->diagnostics.front().code), QStringLiteral("OBJECT_DELETE_REFERENCED"));
+    const auto why = QString::fromStdString(answer->diagnostics.front().message);
+    QVERIFY2(why.contains(QStringLiteral("hrif")) && why.contains(QStringLiteral("可训练单位")), qPrintable(why));
+    QVERIFY(units->FindObject({ObjectType::Unit, "h003"}));
+    // 列表里去掉以后没人用它了，作者点头就能删。
+    project.objectUndoStacks_[0]->undo();
+    module.SetConfirmHandler([&](const QString&, const QString& text, bool question) { body = text; questions += question; return true; });
+    remove({QStringLiteral("h003")});
+    QVERIFY2(questions == 2 && !units->FindObject({ObjectType::Unit, "h003"}), qPrintable(body));
 }
 
 QTEST_MAIN(ObjectDirectEditTests)

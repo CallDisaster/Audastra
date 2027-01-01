@@ -168,7 +168,9 @@ void RegisterObjectTools(McpServer& server) {
             };
             host.context = [workspace](ObjectData::ObjectType type) { return workspace->ObjectContext(type); };
             host.commit = [workspace](const Services::ObjectCommandPlan& plan) { return workspace->ApplyObjectPlan(plan); };
-            host.audit = [workspace](const ObjectData::ObjectKey& key) { return workspace->AssessObjectDeletion(key); };
+            host.audit = [workspace](const ObjectData::ObjectKey& key, std::span<const ObjectData::ObjectKey> together) {
+                return workspace->AssessObjectDeletion(key, together);
+            };
             auto result = InvokeObjectTool(name, arguments, host);
             if (result.value("ok").toBool() && (name == "objects_list" || name == "objects_get")) {
                 const auto captured = workspace->EffectiveObjectSources();
