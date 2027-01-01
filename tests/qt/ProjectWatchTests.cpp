@@ -3,6 +3,7 @@
 #include "AgentTestFixtures.h"
 #include "CampaignModule.h"
 #include "LiveEditorTools.h"
+#include "ObjectModels.h"
 #include "ObjectModule.h"
 #include "MapFileWatch.h"
 #include "MapSaveJob.h"
@@ -27,11 +28,14 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStatusBar>
+#include <QTableView>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QToolBar>
@@ -142,6 +146,7 @@ private slots:
     void SavingAskedForWhileDrawingRunsAfterwards();
     void SavingAfterDrawingIgnoresTheCampaignPage();
     void OutsideSaveIsReloadedByItself();
+    void OutsideSaveWaitsForHalfWrittenText();
     void OutsideSaveKeepsUnsavedEdits();
     void SaveAsRenamesTheTopBar();
     void SavingDoesNotStopTheAssistant();
@@ -373,6 +378,56 @@ void ProjectWatchTests::OutsideSaveIsReloadedByItself() {
     QVERIFY(Write(fixture.filePath("open.w3x"), same));
     QTest::qWait(3200);
     QVERIFY(told.isEmpty() && window.project_->archiveSession_.get() == session && window.projectNoticeBar_->isHidden());
+}
+
+// 物编里开着写说明的小窗口，字还没应用：地图里看不出有没存的修改，也不能把它换掉。关了小窗口再换。
+void ProjectWatchTests::OutsideSaveWaitsForHalfWrittenText() {
+    using namespace War3Map::ObjectData;
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    const auto map = NativePath(fixture.filePath("open.w3x"));
+    QVERIFY(WriteMap(map, 420));
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    window.reloadMapByItself_ = true;
+    window.resize(1280, 800); window.show(); // 小窗口贴着字段表，表没显示出来它就自己关掉
+    QVERIFY(window.OpenMapArchivePath(map));
+    QVERIFY(War3Map::Tests::InstallOwnedGameBase(*window.project_, ObjectType::Unit, "hfoo"));
+    ObjectFieldSchemaOptions options;
+    options.sources = {{ObjectType::Unit, "fields.slk"}};
+    options.stringFiles.clear(); options.worldEditDataFile.clear(); options.unitEditorDataFile.clear();
+    auto schema = ObjectFieldSchema::Load([](const std::string&) {
+        return War3Map::Result<std::vector<std::byte>>::Success(War3Map::Tests::ObjectBytes(War3Map::Tests::ObjectTable({
+            {{"ID", "utub"}, {"field", "Ubertip"}, {"slk", "Profile"}, {"type", "string"}, {"index", "0"}, {"displayName", "说明"}}})));
+    }, options);
+    QVERIFY(schema.Succeeded());
+    window.project_->objectFieldSchema_ = std::make_unique<ObjectFieldSchema>(std::move(*schema.value));
+    window.ActivateModule("objects");
+    auto& objects = *window.objectsModule_;
+    auto& model = *objects.objectFieldModel_;
+    model.SetContext(window.project_->standardCatalog_.get(), window.project_->objectFieldSchema_.get());
+    objects.SelectMapObject(0, "hfoo");
+    auto* fields = objects.FieldTable();
+    int row = 0;
+    while (row < model.rowCount() && (!model.DefinitionAt(row) || model.DefinitionAt(row)->fieldId != "utub")) ++row;
+    QVERIFY(row < model.rowCount() && fields->model() == &model);
+    fields->setCurrentIndex(model.index(row, 3));
+    QTest::keyClick(fields, Qt::Key_F2);
+    const QPointer<QWidget> writing = window.findChild<QWidget*>(QStringLiteral("objectMultilineEditor"));
+    QVERIFY(writing && writing->isVisible());
+    auto* text = writing->findChild<QPlainTextEdit*>(QStringLiteral("objectMultilineText")); QVERIFY(text);
+    text->setPlainText(QStringLiteral("写了一半的说明"));
+    QVERIFY(window.EditsSaved());
+
+    QVERIFY(SaveOutside(map, 731));
+    QTRY_VERIFY_WITH_TIMEOUT(!writing || !window.projectNoticeBar_->isHidden(), 8000);
+    QVERIFY2(writing, "the half written text was thrown away");
+    QCOMPARE(window.projectNoticeText_->text(), QStringLiteral("地图被别的程序改过"));
+    QTest::qWait(1200);
+    QVERIFY(writing && writing->isVisible());
+    QCOMPARE(text->toPlainText(), QStringLiteral("写了一半的说明"));
+    QCOMPARE(Health(window), 420);
+    writing->close();
+    QTRY_COMPARE_WITH_TIMEOUT(Health(window), 731, 8000);
+    QVERIFY(window.projectNoticeBar_->isHidden() && window.CurrentModule() == "objects");
 }
 
 // 让助手开始一轮。拿一个只等着输入的系统程序当辅助进程：不联网，也不需要 Node，十五秒内一直算在干活。

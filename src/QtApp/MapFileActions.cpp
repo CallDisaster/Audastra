@@ -6,11 +6,11 @@
 #include "TriggerModule.h"
 #include "WorldModule.h"
 #include "../QtCommon/OwnedWork.h"
+#include "Widgets/DraftInput.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/IO/FileHolders.h"
 #include "War3MapCore/Script/MapTestToolchain.h"
 
-#include <QAbstractItemView>
 #include <QApplication>
 #include <QMessageBox>
 #include <QPointer>
@@ -25,17 +25,6 @@
 // 打开着的地图文件被别的程序存过、移走了。图整份在内存里，哪种情形都能接着编辑：
 // 这边没有没存的修改就自己重新载入，有就在提示条上说一声，由作者决定；保存之前文件已经不是打开时的，先问留哪一份。
 using War3Map::SourceFileState;
-
-namespace {
-// 正在列表里改一格字：重新载入会把没打完的字丢掉
-bool EditingCell() {
-    const auto* focus = QApplication::focusWidget();
-    for (const auto* widget = focus; widget; widget = widget->parentWidget())
-        if (const auto* view = qobject_cast<const QAbstractItemView*>(widget))
-            return widget != focus && view->viewport()->isAncestorOf(focus);
-    return false;
-}
-} // namespace
 
 void MainWindow::SetupMapFileWatch() {
     reloadMapByItself_ = startupMode_ == StartupMode::Normal;
@@ -60,9 +49,11 @@ QString MainWindow::WhyKeepMap() const {
 }
 
 bool MainWindow::BusyForReload() const {
+    // 正在改的一格、写了一半的输入框、开着的小窗口（长说明、技能列表等）：里面的字还没进地图，重新载入就没了。
     return QApplication::mouseButtons() != Qt::NoButton || QApplication::activeModalWidget() || QApplication::activePopupWidget()
+        || War3Map::UiKit::CellEditorOpen() || War3Map::UiKit::DraftInputOpen()
         || project_->savingMap_ || project_->mapOpening_ > 0 || changesChecking_ || recoveryExitWaiting_
-        || project_->HasPendingTerrainCommit() || EditingCell() || AssistantToolRunning()
+        || project_->HasPendingTerrainCommit() || AssistantToolRunning()
         || (worldModule_ && !worldModule_->PrepareNavigationLeave());
 }
 
