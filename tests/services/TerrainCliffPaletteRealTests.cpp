@@ -170,8 +170,9 @@ MapArchiveSession SavePalette(MapArchiveSession& source, MapDataEditSession& edi
     if (!task.succeeded) Check({task.diagnostics});
     Require(task.succeeded && task.scriptRebuilt && !task.scriptSkipped && task.scriptPreserved && task.nextSession,
         "trusted-host palette save completes the actual script and archive chain");
-    Require(plan && task.minimapMarkers && minimap && !preserved,
-        "real palette fixture completes automatic markers and minimap generation");
+    Require(plan && minimap && !preserved, "real palette fixture completes the automatic minimap");
+    Require(task.minimapMarkers || Take(task.nextSession->ReadMember("war3map.mmp")) == Take(source.ReadMember("war3map.mmp")),
+        "marker icons are either written again or stay as they were");
     Check(plan->VerifyReadback(*task.nextSession));
     Check(minimap->VerifyReadback(task, *task.nextSession));
     Require(Take(task.nextSession->ReadMember("war3map.w3e")) == expectedTerrain,

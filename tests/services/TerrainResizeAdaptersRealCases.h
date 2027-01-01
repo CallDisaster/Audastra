@@ -14,6 +14,7 @@
 #include <array>
 #include <iostream>
 #include <iterator>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -93,6 +94,21 @@ inline Bytes Shadow(const Bytes& source, bool expanded) {
     }
     return output;
 }
+// 扩大出来的地面，地面和悬崖的花样写在同一个字节里，都是随机挑的：看过真的各有好几种以后，
+// 换成独立算的那份，别的字节照样逐个比。
+inline Bytes IgnoreNewVariations(Bytes got, const Bytes& want) {
+    Require(got.size() == want.size(), "expanded W3E has the expected size");
+    std::set<std::byte> ground, cliffs;
+    for (std::size_t y = 0; y < 97; ++y) for (std::size_t x = 0; x < 97; ++x) {
+        if (x >= 32 && y >= 32) continue; // 原来的 65×65 个顶点
+        const auto at = 69 + (y * 97 + x) * 7 + 5;
+        ground.insert(got[at] & std::byte{0x1f});
+        cliffs.insert(got[at] & std::byte{0xe0});
+        got[at] = want[at];
+    }
+    Require(ground.size() > 1 && cliffs.size() > 1, "new ground does not repeat one variation");
+    return got;
+}
 struct Invocation { int exit; std::string output, diagnostics; };
 inline Invocation Invoke(std::vector<std::wstring> arguments) {
     std::vector<wchar_t*> argv; for (auto& argument : arguments) argv.push_back(argument.data());
@@ -141,11 +157,15 @@ inline void CheckRealCanvasResizeSave(const MapArchiveSession& original, const s
             std::wstring(source.SourceSha256().begin(), source.SourceSha256().end()), std::wstring(terrainSha.begin(), terrainSha.end()),
             tool.wstring(), game.wstring(), target.wstring(), L"--terrain-resize",
             // 第二笔相对扩展后的西南角；[32,32,96,96]才恢复原64×64地格。
-            expanded ? L"-32" : L"32", expanded ? L"-32" : L"32", expanded ? L"64" : L"96", expanded ? L"64" : L"96"};
+            expanded ? L"-32" : L"32", expanded ? L"-32" : L"32", expanded ? L"64" : L"96", expanded ? L"64" : L"96",
+            L"--terrain-resize-keep-playable"};
         const auto invoked = R::Invoke(std::move(args));
         if (invoked.exit) throw std::runtime_error("real canvas CLI save failed: " + invoked.diagnostics);
         auto saved = R::Take(MapArchiveSession::Open(target));
-        R::Require(R::Take(saved.ReadMember("war3map.w3e")) == R::Terrain(originalTerrain, expanded), "real resize entire W3E matches independent literal");
+        const auto wantedTerrain = R::Terrain(originalTerrain, expanded);
+        auto savedTerrain = R::Take(saved.ReadMember("war3map.w3e"));
+        if (expanded) savedTerrain = R::IgnoreNewVariations(std::move(savedTerrain), wantedTerrain);
+        R::Require(savedTerrain == wantedTerrain, "real resize entire W3E matches independent literal");
         R::Require(R::Take(saved.ReadMember("war3map.wpm")) == R::Pathing(seedWpm, ground, expanded), "real resize entire WPM preserves original P0 at world positions");
         R::Require(R::Take(saved.ReadMember("war3map.shd")) == R::Shadow(seedShadow, expanded), "real resize SHD rebases world pixels and writes native 00/FF");
         auto expectedSettings = settings;
@@ -169,7 +189,8 @@ inline void CheckRealCanvasResizeSave(const MapArchiveSession& original, const s
         const auto terrainSha = R::Take(Sha256(R::Take(base.ReadMember("war3map.w3e"))));
         return std::vector<std::wstring>{L"AudastraCli", L"map-edit-save", base.SourcePath().wstring(),
             std::wstring(initialSha.begin(), initialSha.end()), std::wstring(terrainSha.begin(), terrainSha.end()),
-            tool.wstring(), game.wstring(), target.wstring(), L"--terrain-resize", L"-32", L"-32", L"64", L"64"};
+            tool.wstring(), game.wstring(), target.wstring(), L"--terrain-resize", L"-32", L"-32", L"64", L"64",
+            L"--terrain-resize-keep-playable"};
     };
     const auto checkSharedOutputs = [&](const MapArchiveSession& saved) {
         R::Require(R::Take(saved.ReadMember("war3map.wpm")) == R::Pathing(seedWpm, ground, true),
@@ -201,7 +222,8 @@ inline void CheckRealCanvasResizeSave(const MapArchiveSession& original, const s
         if (invoked.exit) throw std::runtime_error("real resize plus settings CLI save failed: " + invoked.diagnostics);
         const auto saved = R::Take(MapArchiveSession::Open(target));
         const auto terrainBytes = R::Take(saved.ReadMember("war3map.w3e"));
-        R::Require(terrainBytes == R::Terrain(originalTerrain, true),
+        const auto wantedTerrain = R::Terrain(originalTerrain, true);
+        R::Require(R::IgnoreNewVariations(terrainBytes, wantedTerrain) == wantedTerrain,
             "map-name composition cannot replace resized geometry with the original source W3E");
         const auto geometry = R::Take(MapData::ParseMapTerrain(terrainBytes));
         const auto finalSettingsBytes = R::Take(saved.ReadMember("war3map.w3i"));
@@ -243,7 +265,7 @@ inline void CheckRealCanvasResizeSave(const MapArchiveSession& original, const s
             && expectedTerrain.at(second) == std::byte{0} && expectedTerrain.at(second + 1) == std::byte{0x20},
             "independent current-frame height literals start at the actual raw height 8192");
         expectedTerrain[first] = std::byte{4}; expectedTerrain[second] = std::byte{8};
-        R::Require(R::Take(saved.ReadMember("war3map.w3e")) == expectedTerrain,
+        R::Require(R::IgnoreNewVariations(R::Take(saved.ReadMember("war3map.w3e")), expectedTerrain) == expectedTerrain,
             "complete real W3E changes only raw heights at the two requested current-frame vertices");
         R::Require(R::Take(saved.ReadMember("war3map.w3i")) == R::Take(expandedSettings.Serialize())
             && R::Take(saved.ReadMember("war3map.j")) == originalScript,
