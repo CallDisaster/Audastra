@@ -45,5 +45,7 @@ struct ButtonPosition {
 
 // 把这一项填成负数会怎样，没有要说的为空。按钮位置写的是怎样藏图标、超出格子会怎样；其余写会出的问题，都在游戏里（1.27a）逐个试过。
 [[nodiscard]] std::string_view NegativeValueTip(const ObjectFieldDefinition& field);
+// 这一项填的是 value 时要留意的事，不是填错了；没有要说的为空。同样只写在游戏里试过的。
+[[nodiscard]] std::string_view ValueTip(const ObjectFieldDefinition& field, const Value& value);
 
 } // namespace War3Map::ObjectData

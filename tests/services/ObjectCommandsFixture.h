@@ -76,7 +76,12 @@ struct ObjectCommandsFixture {
                 for (const auto& [field, value] : {std::array{"levels", "3"}, std::array{"targs1", "ground"}, std::array{"targs2", "ground"}}) data.front()[field] = value;
             std::vector<ObjectRow> metadata{{{"ID", kind.nameField}, {"field", nameField}, {"slk", "Profile"},
                 {"index", "0"}, {"type", "string"}, {"displayName", "名称"}}};
-            if (kind.type == ObjectType::Upgrade) metadata.front()["repeat"] = "1";
+            if (kind.type == ObjectType::Upgrade) {
+                metadata.front()["repeat"] = "1";
+                // 科技的效果：编号与游戏的相同，“生命值奖励”有专门的提醒。
+                data.front()["effect1"] = "rhpx";
+                metadata.push_back({{"ID", "gef1"}, {"field", "effect1"}, {"slk", "UpgradeData"}, {"type", "upgradeEffect"}, {"displayName", "效果"}});
+            }
             if (kind.type == ObjectType::Unit) {
                 metadata.push_back({{"ID", "uhpm"}, {"field", "HP"}, {"slk", "UnitBalance"}, {"type", "int"},
                     {"displayName", "生命上限"}, {"minVal", "1"}, {"maxVal", "1000"}});

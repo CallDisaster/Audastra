@@ -280,6 +280,8 @@ void ObjectModule::ShowStandardObject(const ObjectViewEntry& entry) {
         if (!object->nativeOverridesSupported) tip += tr("\n地图/战役 SLK 基础数据只读，未授予原生覆盖写回资格");
         if (definition) tip += tr("\n字段 ID：%1\n类型：%2\n来源：%3")
             .arg(U8(definition->fieldId), U8(definition->valueType), U8(definition->sourceTable));
+        if (const auto note = definition ? ValueTip(*definition, Value{value}) : std::string_view{}; !note.empty())
+            tip += tr("\n\n注意: %1").arg(U8(std::string(note)));
         const bool changeable = writable && definition && !address.isEmpty();
         const bool picked = changeable && (!definition->referenceTypes.empty()
             || (resourcePickerFactory_ && Services::DescribeObjectResourceField(*definition).has_value()));

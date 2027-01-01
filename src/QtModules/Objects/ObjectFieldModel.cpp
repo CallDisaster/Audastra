@@ -415,6 +415,8 @@ QVariant ObjectFieldModel::data(const QModelIndex& index, int role) const {
             if (const auto limits = LimitsOf(*field->definition); limits && !limits->Empty())
                 tooltip += tr("\n范围: %1").arg(ToQString(LimitsText(*limits)));
         if (const auto text = risk(); !text.isEmpty()) tooltip += tr("\n\n注意: %1").arg(text);
+        if (const auto tip = field->definition ? ValueTip(*field->definition, field->effective.value) : std::string_view{}; !tip.empty())
+            tooltip += tr("\n\n注意: %1").arg(ToQString(std::string(tip)));
         if (IsMultilineTextField(field->definition, EditorValueAt(index.row()))) {
             const auto referenced = ReferencedTextAt(index.row());
             tooltip += tr("\n\n完整内容:\n%1").arg(ToQString(referenced ? *referenced : ValueToDisplayString(field->effective.value)));

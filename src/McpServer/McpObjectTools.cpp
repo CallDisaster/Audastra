@@ -96,6 +96,8 @@ QJsonObject FieldJson(const ObjectFieldRow& row) {
         result.insert("ordered_list", field->isList);
         if (const auto tip = NegativeValueTip(*field); !tip.empty())
             result.insert("negative_value", QString::fromUtf8(tip.data(), static_cast<qsizetype>(tip.size())));
+        if (const auto tip = row.value ? ValueTip(*field, *row.value) : std::string_view{}; !tip.empty())
+            result.insert("note", QString::fromUtf8(tip.data(), static_cast<qsizetype>(tip.size())));
     }
     return result;
 }
@@ -108,7 +110,7 @@ NameResolutionContext FormattedStrings(const ObjectCommandContext& context) {
     return names;
 }
 // 改完后要提醒的事：原来上了颜色的文字现在没有颜色了；数值填成负数，而游戏里试过会出问题；按钮位置会让游戏崩溃，
-// 或者图标藏起来了、技能开着时显示的那一个还在。
+// 或者图标藏起来了、技能开着时显示的那一个还在；新填的值本身有要留意的（ValueTip）。
 QJsonArray EditNotes(const ObjectCommandPlan& plan, const ObjectCommandContext& context) {
     auto beforeContext = context; beforeContext.document = &plan.before;
     auto afterContext = context; afterContext.document = &plan.after;
@@ -124,6 +126,8 @@ QJsonArray EditNotes(const ObjectCommandPlan& plan, const ObjectCommandContext& 
         if (!row.definition || !row.value || (old != beforeRows.value->end() && old->value == row.value)) continue;
         auto label = QString::fromStdString(row.definition->displayName);
         if (row.key.level && *row.key.level > 0) label += QStringLiteral("（等级 %1）").arg(*row.key.level);
+        if (const auto tip = ValueTip(*row.definition, *row.value); !tip.empty())
+            notes.append(QStringLiteral("%1：%2").arg(label, QString::fromUtf8(tip.data(), static_cast<qsizetype>(tip.size()))));
         if (const auto kind = ButtonOf(*row.definition)) {
             if (!placed.insert(*kind).second) continue;
             const auto position = ReadButton(*afterRows.value, *kind), closed = ReadButton(*afterRows.value, ButtonKind::Closed);

@@ -54,6 +54,10 @@ constexpr FieldTip kNegativeValues[]{
 constexpr std::string_view kToggledButton = "要藏图标，X 填 0、Y 填 -11，两个一起填。别的填法，X 超出 0 到 3 或者 Y 超出 0 到 2，"
     "游戏一要显示这个按钮就会崩溃（比如选中单位时）。能开关、能自动施放的技能，开着的时候显示的是“按钮位置 - 关闭”，那一对也要填。";
 constexpr std::string_view kButton = kToggledButton.substr(0, kToggledButton.find("能开关"));
+// 科技效果“生命值奖励”，固定值（rhpx）和百分比（rhpo）两种。游戏在单位换主人时按原主人当时的生命上限把它减掉，
+// 加的时候按的却是早先的上限。“设置生命上限”是触发器动作的名字。
+constexpr std::string_view kLifeUpgrade = "玩家有了这个科技以后，触发器再调高他的“设置生命上限”，已经在场的单位一换主人"
+    "（被操纵死尸复活、改变所有者），生命就会多扣，能扣成负数，打不死。先设置生命上限，再给科技，之后不要再改。";
 constexpr std::int32_t kPanelColumns = 4;
 constexpr std::int32_t kPanelRows = 3;
 
@@ -118,6 +122,12 @@ std::string_view NegativeValueTip(const ObjectFieldDefinition& field) {
     if (field.objectType != ObjectType::Ability) return {};
     for (const auto& tip : kNegativeValues) if (tip.field == field.fieldId) return tip.text;
     return {};
+}
+
+std::string_view ValueTip(const ObjectFieldDefinition& field, const Value& value) {
+    if (field.objectType != ObjectType::Upgrade || Text::LowerAscii(field.valueType) != "upgradeeffect") return {};
+    const auto* effect = std::get_if<std::string>(&value);
+    return effect && (*effect == "rhpx" || *effect == "rhpo") ? kLifeUpgrade : std::string_view{};
 }
 
 } // namespace War3Map::ObjectData

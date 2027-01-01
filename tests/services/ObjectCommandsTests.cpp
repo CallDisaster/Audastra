@@ -513,6 +513,16 @@ void DeletionRemainsFailClosed() {
     }
     Require(context.document->FindObject(assessment.subject), "rejected deletion preserved exact object");
 }
+// 科技效果“生命值奖励”，固定值和百分比两种都提醒；别的效果、别的字段不提醒。
+void LifeUpgradesCarryANote() {
+    ObjectFieldDefinition effect; effect.objectType = ObjectType::Upgrade; effect.valueType = "upgradeEffect";
+    for (const char* code : {"rhpx", "rhpo"})
+        Require(ValueTip(effect, Value{std::string(code)}).find("设置生命上限") != std::string_view::npos, "both life effects are explained");
+    Require(ValueTip(effect, Value{std::string("rarm")}).empty() && ValueTip(effect, Value{std::int32_t{1}}).empty(), "other effects are not");
+    effect.valueType = "string"; Require(ValueTip(effect, Value{std::string("rhpx")}).empty(), "a text that looks the same is not");
+    effect.valueType = "upgradeEffect"; effect.objectType = ObjectType::Unit;
+    Require(ValueTip(effect, Value{std::string("rhpx")}).empty(), "only upgrades have effects");
+}
 // 原始物体找不到的自定义物体：直接找不到、隔着图里另一个物体找不到、绕成一圈都算；改原版物体的、找得到的不算。
 void ObjectsWithoutAnOriginalAreFound() {
     ObjectCommandsFixture fixture;
@@ -589,7 +599,7 @@ void CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly() {
 }
 }
 int main() {
-    try { AllKindsReadCreateAndRoundtrip(); ListedNamesAreTheEditorsAndTheirOwn(); DoodadColoursPerVariation(); NewBuffsNeverShareIdsWithAbilities(); NewIdsAvoidTheKindThatSharesThem(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); FieldsWithoutAValue(); TargetsWithoutALevelCoverEveryLevel(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); ObjectsWithoutAnOriginalAreFound(); SeveralLinesUseTheEditorsLineBreaks(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
+    try { AllKindsReadCreateAndRoundtrip(); ListedNamesAreTheEditorsAndTheirOwn(); DoodadColoursPerVariation(); NewBuffsNeverShareIdsWithAbilities(); NewIdsAvoidTheKindThatSharesThem(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); FieldsWithoutAValue(); TargetsWithoutALevelCoverEveryLevel(); ValuesBeyondTheListedRange(); ButtonPositionsAreJudgedInPairs(); ObjectsWithoutAnOriginalAreFound(); SeveralLinesUseTheEditorsLineBreaks(); CompactTextRoundtrip(); DeletionRemainsFailClosed(); LifeUpgradesCarryANote(); CopyModifiedStandardObjectWithMismatchedWireTypeProjectsCleanly();
         std::cout << "ObjectCommands tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "ObjectCommands test failure: " << error.what() << '\n'; return 1; }
 }

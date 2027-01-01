@@ -325,6 +325,22 @@ void PolicyAndDeletionCoverage() {
     Require(audit.value("definite_references").toArray().size() == 1 && audit.value("coverage").toArray()[0].toObject().value("state") == "partial" && !audit.value("complete").toBool(), "deletion returns exact location and partial coverage");
     Require(f.objects.documents[0]->FindObject({ObjectType::Unit, "U001"}) != nullptr && f.commits == 1, "deletion does not change state");
 }
+// 填的值本身有要留意的：读的时候写着，改成它的时候再说一次。
+void ValuesThatNeedCareSaySo() {
+    Fixture f;
+    auto request = f.Request(ObjectType::Upgrade); request.insert("id", "R001"); request.insert("fields", QJsonArray{"gef1"});
+    const auto read = f.Invoke("objects_get", request).value("fields").toArray().first().toObject();
+    Require(read.value("value") == "rhpx" && read.value("note").toString().contains(QStringLiteral("设置生命上限")), "the stock value already says so");
+    const auto write = [&](const char* value) {
+        request = f.Request(ObjectType::Upgrade, true); request.insert("id", "R001");
+        request.insert("changes", QJsonArray{QJsonObject{{"field", "gef1"}, {"value", value}}});
+        const auto written = f.Invoke("objects_set_fields", request);
+        Require(written.value("ok").toBool(), "the effect is an ordinary value");
+        return QJsonDocument(written.value("notes").toArray()).toJson();
+    };
+    Require(!write("rarm").contains("设置生命上限"), "another effect has nothing to say");
+    Require(write("rhpo").contains("设置生命上限"), "choosing the effect says so again");
+}
 void QueriedScalarAddressesRemainWritable() {
     Fixture f;
     for (const auto& kind : Tests::ObjectCommandsFixture::kinds) {
@@ -359,7 +375,7 @@ void QueriedScalarAddressesRemainWritable() {
 }
 }
 int main() {
-    try { SevenKindsAndSharedSchemas(); NamesAsTheEditorShowsThem(); SetOptionsRevisionAndAtomicity(); CompactTextTools(); FieldsWithoutAValue(); NumbersBeyondTheRange(); ButtonsAreHiddenByBothFields(); TextKeepsItsColourCodes(); EmptyOptionalsCountAsMissing(); PolicyAndDeletionCoverage(); QueriedScalarAddressesRemainWritable();
+    try { SevenKindsAndSharedSchemas(); NamesAsTheEditorShowsThem(); SetOptionsRevisionAndAtomicity(); CompactTextTools(); FieldsWithoutAValue(); NumbersBeyondTheRange(); ButtonsAreHiddenByBothFields(); TextKeepsItsColourCodes(); EmptyOptionalsCountAsMissing(); PolicyAndDeletionCoverage(); ValuesThatNeedCareSaySo(); QueriedScalarAddressesRemainWritable();
         std::cout << "McpObjectTools tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "McpObjectTools test failure: " << error.what() << '\n'; return 1; }
 }
